@@ -70,4 +70,15 @@ describe('Password Policy Validator (8-72 chars, a-z, A-Z, 0-9)', () => {
       expect(errors.length).toBeGreaterThan(0);
     }
   });
+
+  it('should reject compromised or dictionary passwords in blocklist', async () => {
+    const dto = new ResetPasswordDto();
+    dto.password = '09876543210987Access';
+
+    const errors = await validate(dto);
+    expect(errors.length).toBeGreaterThan(0);
+    expect(errors[0].constraints?.isStrongNistPassword).toContain(
+      'Tidak boleh menggunakan kata sandi umum atau terkompromi',
+    );
+  });
 });

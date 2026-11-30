@@ -48,9 +48,7 @@ export function IsStrongNistPassword(validationOptions?: ValidationOptions) {
         },
         defaultMessage(args: ValidationArguments) {
           const violations = getPasswordPolicyViolations(args.value);
-          return violations.length > 0
-            ? `Syarat password belum terpenuhi: ${violations.join(', ')}.`
-            : 'Password harus 8-72 karakter serta mengandung huruf kecil (a-z), huruf besar (A-Z), dan angka (0-9).';
+          return `Syarat password belum terpenuhi: ${violations.join(', ')}.`;
         },
       },
     });
