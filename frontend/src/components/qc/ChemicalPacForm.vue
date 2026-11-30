@@ -7,12 +7,12 @@
           <span class="material-icons text-xl">science</span>
         </div>
         <div>
-          <h4 class="text-sm font-black text-slate-800 uppercase tracking-wider">Analisis PA — Bahan Kimia PAC</h4>
+          <h4 class="text-sm font-black text-slate-800 uppercase tracking-wider">PA Analysis — PAC Chemical</h4>
           <p class="text-[11px] text-slate-500 font-medium">PAC 280 AC / POLYCOR P9 / IPAC CIP A200 (SOP-GSP-2026.1)</p>
         </div>
       </div>
       <span class="px-3 py-1 rounded-full text-xs font-black bg-sky-100 text-sky-800 border border-sky-300">
-        Uji Tunggal Sebelum Bongkar
+        Single Pre-Unloading Test
       </span>
     </div>
 
@@ -20,22 +20,22 @@
     <div class="space-y-3">
       <h5 class="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-2">
         <span class="w-2 h-2 rounded-full bg-sky-600"></span>
-        1. Pemeriksaan Visual & Sensori (Authoritative Laboratory Sheet)
+        1. Visual & Sensory Inspection (Authoritative Laboratory Sheet)
       </h5>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <!-- Visual -->
         <div>
-          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Kondisi Visual *</label>
+          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Visual Condition *</label>
           <select
             v-model="formData.sensory.visual"
             id="select-pac-visual"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isVisualValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           >
-            <option value="Kuning">Kuning (Sesuai)</option>
-            <option value="Coklat Jernih">Coklat Jernih (Sesuai)</option>
-            <option value="Keruh">Keruh (OOS)</option>
-            <option value="Hitam Pekat">Hitam Pekat (OOS)</option>
+            <option value="Kuning">Yellow (In Spec)</option>
+            <option value="Coklat Jernih">Clear Brown (In Spec)</option>
+            <option value="Keruh">Cloudy (OOS)</option>
+            <option value="Hitam Pekat">Pitch Black (OOS)</option>
           </select>
         </div>
 
@@ -48,22 +48,22 @@
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isForeignMattersValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           >
-            <option value="Tidak ada kontaminasi">Tidak ada kontaminasi (Sesuai)</option>
-            <option value="Ada kontaminasi">Ada kontaminasi (OOS)</option>
+            <option value="Tidak ada kontaminasi">No contamination (In Spec)</option>
+            <option value="Ada kontaminasi">Contamination detected (OOS)</option>
           </select>
         </div>
 
-        <!-- Kemasan -->
+        <!-- Packaging -->
         <div>
-          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Integritas Kemasan *</label>
+          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Packaging Integrity *</label>
           <select
             v-model="formData.sensory.packagingLabel"
             id="select-pac-packaging"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isPackagingValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           >
-            <option value="Kemasan & label tidak rusak">Kemasan & label tidak rusak (Sesuai)</option>
-            <option value="Kemasan rusak / Segel terbuka">Kemasan rusak / Segel terbuka (OOS)</option>
+            <option value="Kemasan & label tidak rusak">Packaging & label intact (In Spec)</option>
+            <option value="Kemasan rusak / Segel terbuka">Packaging damaged / Seal broken (OOS)</option>
           </select>
         </div>
       </div>
@@ -74,23 +74,23 @@
       <div class="flex items-center justify-between">
         <h5 class="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
           <span class="material-icons text-base text-sky-600">biotech</span>
-          2. Parameter Fisika-Kimia Laboratorium
+          2. Laboratory Physicochemical Parameters
         </h5>
-        <span class="text-[10px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">Metode Uji Standar</span>
+        <span class="text-[10px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">Standard Test Method</span>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
         <!-- pH -->
         <div>
           <div class="flex justify-between items-center mb-1">
-            <label class="text-[11px] font-black text-slate-600 uppercase">pH (1% Solusi, 25°C) *</label>
+            <label class="text-[11px] font-black text-slate-600 uppercase">pH (1% Solution, 25°C) *</label>
             <span class="text-[10px] font-bold text-slate-400">Std: 3.50 - 5.00</span>
           </div>
           <input
             type="text"
             inputmode="decimal"
             v-model="formData.ph"
-            placeholder="Contoh: 4.20"
+            placeholder="Example: 4.20"
             id="input-pac-ph"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isPhValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
@@ -107,7 +107,7 @@
             type="text"
             inputmode="decimal"
             v-model="formData.density"
-            placeholder="Contoh: 1.210"
+            placeholder="Example: 1.210"
             id="input-pac-density"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isDensityValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
@@ -118,11 +118,11 @@
 
     <!-- Notes -->
     <div>
-      <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Catatan Analis</label>
+      <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Analyst Notes</label>
       <textarea
         v-model="formData.notes"
         rows="2"
-        placeholder="Keterangan tambahan atau nomor batch COA supplier..."
+        placeholder="Additional remarks or supplier COA batch number..."
         class="w-full p-3 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#4A8BDF]"
       ></textarea>
     </div>
@@ -139,7 +139,7 @@
         id="btn-pac-release"
       >
         <span class="material-icons text-base">send</span>
-        <span>Kirim Hasil Analisis PA (Sesuai Spesifikasi)</span>
+        <span>Submit PA Analysis Result (In Spec)</span>
       </button>
 
       <!-- OOS Submission (Requires GSP Disposition) -->
@@ -152,7 +152,7 @@
         id="btn-pac-reject"
       >
         <span class="material-icons text-base">warning</span>
-        <span>Kirim Hasil Analisis PA (OOS — Disposisi Gudang GSP)</span>
+        <span>Submit PA Analysis Result (OOS — GSP Disposition)</span>
       </button>
     </div>
   </div>

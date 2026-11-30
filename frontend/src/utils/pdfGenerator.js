@@ -18,7 +18,7 @@ const escapeHtml = (str) => {
 
 const formatWeight = (val) => {
   if (val === null || val === undefined || val === '' || isNaN(Number(val))) return '—'
-  return Number(val).toLocaleString('id-ID') + ' kg'
+  return Number(val).toLocaleString('en-GB') + ' kg'
 }
 
 const formatPercentage = (val) => {
@@ -31,7 +31,7 @@ const formatDateTime = (val) => {
   if (!val) return '—'
   const d = new Date(val)
   if (isNaN(d.getTime())) return '—'
-  return d.toLocaleString('id-ID', {
+  return d.toLocaleString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -63,7 +63,7 @@ export const generatePrintHTML = (truckList) => {
   const list = Array.isArray(truckList) ? truckList : [truckList]
 
   let html = `<!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="UTF-8">
   <title>PT Santos Jaya Abadi - GMS Truck Audit Report</title>
@@ -423,8 +423,8 @@ export const generatePrintHTML = (truckList) => {
     const deviationPct = isUomDiff ? null : (t.fraud?.deviationPercent ?? (netWeight && whRealization ? ((whRealization - netWeight) / netWeight) * 100 : null))
     const deviationDirection = isUomDiff ? '' : (t.fraud?.direction || (whRealization !== null && netWeight !== null ? (whRealization > netWeight ? '+' : whRealization < netWeight ? '-' : '=') : ''))
     const devDirLabel = isUomDiff
-      ? 'Deviasi belum dapat dihitung — satuan timbangan (KG) dan penerimaan (LITER) berbeda.'
-      : (deviationDirection === '+' ? 'Overage / Kelebihan' : deviationDirection === '-' ? 'Shortage / Susut' : (deviationKg === 0 ? 'Matched / Sesuai' : '—'))
+      ? 'Deviation cannot be calculated yet — weighbridge (KG) and receiving (LITER) units differ.'
+      : (deviationDirection === '+' ? 'Overage / Excess' : deviationDirection === '-' ? 'Shortage / Loss' : (deviationKg === 0 ? 'Matched' : '—'))
 
     // QC & Checks Extraction
     const qcDetails = t.qcDetails || {}
@@ -461,7 +461,7 @@ export const generatePrintHTML = (truckList) => {
     const preUnloadChecklist = whProc.checklistItems || t.preUnloadChecklist || {}
     const checklistItems = Array.isArray(preUnloadChecklist.items) ? preUnloadChecklist.items : []
     const checklistDisposition = preUnloadChecklist.disposition || t.checklistDisposition || null
-    const checklistInspector = preUnloadChecklist.inspectorName || preUnloadChecklist.inspectedBy || whProc.inspectorName || 'Gudang GSP'
+    const checklistInspector = preUnloadChecklist.inspectorName || preUnloadChecklist.inspectedBy || whProc.inspectorName || 'GSP Warehouse'
     const checklistInspectedAt = preUnloadChecklist.inspectedAt || whProc.checklistCompletedAt || whProc.startedAt
 
     // GBJ Vehicle Checklist Items
@@ -520,7 +520,7 @@ export const generatePrintHTML = (truckList) => {
           </td>
           <td class="doc-badge">
             <h2 class="doc-title">TRUCK AUDIT DOSSIER</h2>
-            <div class="doc-meta">ID: ${escapeHtml(t.id)} &bull; ${escapeHtml(pType)} HUB${arrivalSeqNumber ? ` &bull; <strong>NO. URUT: ${escapeHtml(arrivalSeqNumber)}</strong>` : ''}</div>
+            <div class="doc-meta">ID: ${escapeHtml(t.id)} &bull; ${escapeHtml(pType)} HUB${arrivalSeqNumber ? ` &bull; <strong>QUEUE NO.: ${escapeHtml(arrivalSeqNumber)}</strong>` : ''}</div>
           </td>
         </tr>
       </table>
@@ -541,11 +541,11 @@ export const generatePrintHTML = (truckList) => {
               <span class="data-value font-mono-val" style="color: #3730a3; font-weight: 900; font-size: 11px;">${escapeHtml(arrivalSeqNumber)}</span>
             </div>` : ''}
             <div class="data-row">
-              <span class="data-label">Plate Number (Nopol)</span>
+              <span class="data-label">Plate Number</span>
               <span class="data-value font-mono-val" style="font-size: 11px;">${escapeHtml(plate)}</span>
             </div>
             <div class="data-row">
-              <span class="data-label">Driver Name (Supir)</span>
+              <span class="data-label">Driver Name</span>
               <span class="data-value">${escapeHtml(t.driverName)}</span>
             </div>
             <div class="data-row">
@@ -557,7 +557,7 @@ export const generatePrintHTML = (truckList) => {
               <span class="data-value font-mono-val">${escapeHtml(t.guestId || t.guestIdNumber)}</span>
             </div>
             <div class="data-row">
-              <span class="data-label">Vehicle Type (Jenis Armada)</span>
+              <span class="data-label">Vehicle Type</span>
               <span class="data-value">${escapeHtml(t.vehicleType)}</span>
             </div>
           </div>
@@ -568,11 +568,11 @@ export const generatePrintHTML = (truckList) => {
               <span class="data-value">${escapeHtml(vendor)}</span>
             </div>
             <div class="data-row">
-              <span class="data-label">Destination Hub (Tujuan)</span>
+              <span class="data-label">Destination Hub</span>
               <span class="data-value badge badge-slate">${escapeHtml(pType)} Warehouse</span>
             </div>
             <div class="data-row">
-              <span class="data-label">Delivery Note (Surat Jalan)</span>
+              <span class="data-label">Delivery Note (SJ)</span>
               <span class="data-value font-mono-val">${escapeHtml(t.suratJalanNumber || t.deliveryNoteNumber || t.doNumber)}</span>
             </div>
             <div class="data-row">
@@ -640,32 +640,32 @@ export const generatePrintHTML = (truckList) => {
           <div class="metric-card" style="background: #f0fdf4; border-color: #bbf7d0;">
             <div class="metric-label" style="color: #166534;">Net Weighbridge</div>
             <div class="metric-val" style="color: #14532d;">${formatWeight(netWeight)}</div>
-            <div class="metric-sub" style="color: #15803d;">Timbangan Jembatan</div>
+            <div class="metric-sub" style="color: #15803d;">Weighbridge Net</div>
           </div>
           <div class="metric-card" style="background: #eff6ff; border-color: #bfdbfe;">
             <div class="metric-label" style="color: #1e40af;">Warehouse Realization</div>
             <div class="metric-val" style="color: #1e3a8a;">${whRealization !== null ? Number(whRealization).toLocaleString('id-ID') + ' ' + (isGsp ? gspReceiptUnit : 'kg') : '—'}</div>
-            <div class="metric-sub" style="color: #2563eb;">Realisasi Gudang</div>
+            <div class="metric-sub" style="color: #2563eb;">Warehouse Realization</div>
           </div>
         </div>
 
         <div class="card-box">
           ${isUomDiff ? `
           <div class="data-row" style="background: #f0f9ff; padding: 6px 8px; border-radius: 4px;">
-            <span class="data-label" style="color: #0369a1; font-weight: 700;">Informasi Satuan Berbeda</span>
+            <span class="data-label" style="color: #0369a1; font-weight: 700;">Unit Mismatch Notice</span>
             <span class="data-value" style="color: #0c4a6e; font-weight: 700;">
-              Deviasi belum dapat dihitung — satuan timbangan (KG) dan penerimaan (LITER) berbeda.
+              Deviation cannot be calculated yet — weighbridge (KG) and receiving (LITER) units differ.
             </span>
           </div>
           ` : `
           <div class="data-row">
-            <span class="data-label">Scale Variance (Selisih kg)</span>
+            <span class="data-label">Scale Variance (kg)</span>
             <span class="data-value font-mono-val" style="color: ${deviationKg && deviationKg > 50 ? '#b91c1c' : '#0f172a'};">
               ${deviationKg !== null ? formatWeight(deviationKg) : '—'}
             </span>
           </div>
           <div class="data-row">
-            <span class="data-label">Percentage Variance (Deviasi %)</span>
+            <span class="data-label">Percentage Variance (Deviation %)</span>
             <span class="data-value font-mono-val" style="color: ${deviationPct && Math.abs(deviationPct) > 0.5 ? '#b91c1c' : '#0f172a'};">
               ${formatPercentage(deviationPct)} (${devDirLabel})
             </span>
@@ -673,7 +673,7 @@ export const generatePrintHTML = (truckList) => {
           <div class="data-row">
             <span class="data-label">Scale Audit & Integrity Verdict</span>
             <span class="data-value" style="font-weight: 800;">
-              ${escapeHtml(t.fraud?.details || t.fraud?.notes || (deviationKg === 0 ? 'Toleransi Timbangan Sesuai (Zero Anomaly)' : devDirLabel))}
+              ${escapeHtml(t.fraud?.details || t.fraud?.notes || (deviationKg === 0 ? 'Within Weighbridge Tolerance (Zero Anomaly)' : devDirLabel))}
             </span>
           </div>
           `}
@@ -702,21 +702,21 @@ export const generatePrintHTML = (truckList) => {
           </thead>
           <tbody>
             <tr>
-              <td>Vehicle Cleanliness (Kebersihan Box)</td>
+              <td>Vehicle Cleanliness</td>
               <td style="text-align: center;"><span class="badge ${vCleanliness === 'PASS' ? 'badge-safe' : 'badge-critical'}">${escapeHtml(vCleanliness)}</span></td>
-              <td>Door Seal Intact (Kondisi Segel Pintu)</td>
+              <td>Door Seal Intact</td>
               <td style="text-align: center;"><span class="badge ${vSeal === 'PASS' ? 'badge-safe' : 'badge-critical'}">${escapeHtml(vSeal)}</span></td>
             </tr>
             <tr>
-              <td>Odor & Hygiene Check (Aroma / Bebas Bau)</td>
+              <td>Odor & Hygiene Check</td>
               <td style="text-align: center;"><span class="badge ${vOdor === 'PASS' ? 'badge-safe' : 'badge-critical'}">${escapeHtml(vOdor)}</span></td>
-              <td>Pest & Animal Control (Bebas Hama/Kutu)</td>
+              <td>Pest & Animal Control</td>
               <td style="text-align: center;"><span class="badge ${vPest === 'PASS' ? 'badge-safe' : 'badge-critical'}">${escapeHtml(vPest)}</span></td>
             </tr>
             <tr>
-              <td>Document Completeness (CoA & Surat Jalan)</td>
+              <td>Document Completeness (CoA &amp; SJ)</td>
               <td style="text-align: center;"><span class="badge ${vDoc === 'PASS' ? 'badge-safe' : 'badge-critical'}">${escapeHtml(vDoc)}</span></td>
-              <td>Vehicle Floor Condition (Lantai Rata / Bebas Bocor)</td>
+              <td>Vehicle Floor Condition</td>
               <td style="text-align: center;"><span class="badge ${vCond === 'PASS' ? 'badge-safe' : 'badge-critical'}">${escapeHtml(vCond)}</span></td>
             </tr>
             <tr>
@@ -734,7 +734,7 @@ export const generatePrintHTML = (truckList) => {
         <!-- GBJ Finished Goods Dispatch & Delivery Checklist -->
         <div style="margin-top: 6px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
-            <span style="font-weight: 800; text-transform: uppercase; font-size: 8px; color: #4338ca; letter-spacing: 0.04em;">
+            <span style="font-weight: 800; text-transform: uppercase; font-size: 8px; color: #3A6ABF; letter-spacing: 0.04em;">
               Finished Goods Dispatch &amp; Delivery Checklist
             </span>
             <span style="font-size: 8px; color: #64748b;">
@@ -762,43 +762,43 @@ export const generatePrintHTML = (truckList) => {
         </div>
         ` : ''}
         ` : pType === 'GSP' ? `
-        <!-- GSP Product Analysis (PAC / Rapid Klen / Batubara) -->
+        <!-- GSP Product Analysis (PAC / Rapid Klen / Coal) -->
         <div style="margin-bottom: 6px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
             <span style="font-weight: 800; text-transform: uppercase; font-size: 8px; color: #475569; letter-spacing: 0.04em;">
-              Product Analysis (PA) Laboratorium GSP ${latestPa ? `&bull; Ronde ${latestPa.testRound || 1}` : ''}
+              GSP Laboratory Product Analysis (PA) ${latestPa ? `&bull; Round ${latestPa.testRound || 1}` : ''}
             </span>
             <span style="font-size: 8px; color: #64748b;">
-              Analis: <strong>${escapeHtml(latestPa?.testedBy?.name || latestPa?.testedById || labPic)}</strong> &bull; ${formatDateTime(latestPa?.testedAt || latestPa?.createdAt || qcEndTime)}
+              Analyst: <strong>${escapeHtml(latestPa?.testedBy?.name || latestPa?.testedById || labPic)}</strong> &bull; ${formatDateTime(latestPa?.testedAt || latestPa?.createdAt || qcEndTime)}
             </span>
           </div>
 
-          <table class="table-custom"><thead><tr><th>Parameter PA</th><th>Fakta tersimpan</th><th>Basis spesifikasi versi ini</th></tr></thead><tbody>
+          <table class="table-custom"><thead><tr><th>PA Parameter</th><th>Stored Value</th><th>Specification Basis (This Version)</th></tr></thead><tbody>
             ${paFacts.map(fact => `<tr><td>${escapeHtml(fact.label)}${fact.conflict ? ` (${escapeHtml(fact.source)})` : ''}</td><td>${escapeHtml(fact.value)}</td><td>${escapeHtml(fact.specText)}${fact.isOk === null ? '' : fact.isOk ? ' — PASS' : ' — OOS'}</td></tr>`).join('')}
           </tbody></table>
-          <div>Hasil tersimpan: ${escapeHtml(latestPa?.result)} / ${escapeHtml(latestPa?.status)}${latestPa?.dispositionRequiresReview ? ' — Disposisi memerlukan review' : ''}</div>
+          <div>Stored result: ${escapeHtml(latestPa?.result)} / ${escapeHtml(latestPa?.status)}${latestPa?.dispositionRequiresReview ? ' — Disposition requires review' : ''}</div>
 
 
           ${latestDisposedPa ? `
           <div style="background-color: #fffbeb; border: 1px solid #fde68a; border-radius: 4px; padding: 6px 8px; margin-top: 4px; font-size: 8.5px;">
             <div style="display: flex; justify-content: space-between; font-weight: 700; color: #92400e; margin-bottom: 2px;">
-              <span>Disposisi Mutu PA: ${escapeHtml(latestDisposedPa.dispositionAction === 'ACCEPT_WITH_NOTE' ? 'TERIMA DENGAN CATATAN (KONSESI MUTU)' : latestDisposedPa.dispositionAction === 'REQUEST_RETEST' ? 'UJI ULANG (RETEST)' : 'TOLAK MUATAN')}</span>
-              <span>Oleh: ${escapeHtml(latestDisposedPa.dispositionBy?.name || latestDisposedPa.dispositionById || 'Gudang GSP')} &bull; ${formatDateTime(latestDisposedPa.dispositionAt)}</span>
+              <span>PA Quality Disposition: ${escapeHtml(latestDisposedPa.dispositionAction === 'ACCEPT_WITH_NOTE' ? 'ACCEPT WITH NOTE (QUALITY CONCESSION)' : latestDisposedPa.dispositionAction === 'REQUEST_RETEST' ? 'REQUEST RETEST' : 'REJECT CARGO')}</span>
+              <span>By: ${escapeHtml(latestDisposedPa.dispositionBy?.name || latestDisposedPa.dispositionById || 'GSP Warehouse')} &bull; ${formatDateTime(latestDisposedPa.dispositionAt)}</span>
             </div>
-            <div style="color: #78350f;"><strong>Alasan Disposisi:</strong> "${escapeHtml(latestDisposedPa.dispositionReason || '—')}"</div>
-            ${latestDisposedPa.dispositionAction === 'ACCEPT_WITH_NOTE' ? '<div style="color: #b45309; font-style: italic; margin-top: 2px;">Catatan Integritas: Hasil teknis laboratorium tetap tercatat REJECT secara faktual. Penerimaan muatan merupakan konsesi operasional bersyarat.</div>' : ''}
+            <div style="color: #78350f;"><strong>Disposition Reason:</strong> "${escapeHtml(latestDisposedPa.dispositionReason || '—')}"</div>
+            ${latestDisposedPa.dispositionAction === 'ACCEPT_WITH_NOTE' ? '<div style="color: #b45309; font-style: italic; margin-top: 2px;">Integrity Note: Technical laboratory results remain factually recorded as REJECT. Acceptance constitutes a conditional operational concession.</div>' : ''}
           </div>
           ` : ''}
         </div>
 
-        <!-- GSP Pemeriksaan Pra-Bongkar (9 Parameter) -->
+        <!-- GSP Pre-Unloading Inspection (9 Parameters) -->
         <div style="margin-top: 6px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 3px;">
             <span style="font-weight: 800; text-transform: uppercase; font-size: 8px; color: #475569; letter-spacing: 0.04em;">
-              Pemeriksaan Pra-Bongkar GSP (9 Parameter Fisik &amp; Dokumen)
+              GSP Pre-Unloading Inspection (9 Physical &amp; Document Parameters)
             </span>
             <span style="font-size: 8px; color: #64748b;">
-              Pemeriksa: <strong>${escapeHtml(checklistInspector)}</strong> &bull; ${formatDateTime(checklistInspectedAt)}
+              Inspector: <strong>${escapeHtml(checklistInspector)}</strong> &bull; ${formatDateTime(checklistInspectedAt)}
             </span>
           </div>
 
@@ -807,10 +807,10 @@ export const generatePrintHTML = (truckList) => {
             <thead>
               <tr>
                 <th style="width: 24px; text-align: center;">#</th>
-                <th>Parameter Pemeriksaan</th>
-                <th style="width: 70px; text-align: center;">Hasil</th>
-                <th>Catatan Lapangan</th>
-                <th style="width: 70px; text-align: center;">Bukti Foto</th>
+                <th>Inspection Parameter</th>
+                <th style="width: 70px; text-align: center;">Result</th>
+                <th>Field Notes</th>
+                <th style="width: 70px; text-align: center;">Photo Proof</th>
               </tr>
             </thead>
             <tbody>
@@ -827,7 +827,7 @@ export const generatePrintHTML = (truckList) => {
                   ${escapeHtml(item.notes || '—')}
                 </td>
                 <td style="text-align: center; font-size: 8px;">
-                  ${item.photoUrl ? '<span style="color: #0369a1; font-weight: 700;">&#128247; Terlampir</span>' : '—'}
+                  ${item.photoUrl ? '<span style="color: #0369a1; font-weight: 700;">&#128247; Attached</span>' : '—'}
                 </td>
               </tr>
               `).join('')}
@@ -835,18 +835,18 @@ export const generatePrintHTML = (truckList) => {
           </table>
           ` : `
           <div style="background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 4px; padding: 6px; text-align: center; color: #64748b; font-size: 8.5px;">
-            Belum ada rekaman pemeriksaan pra-bongkar pada transaksi ini.
+            No pre-unloading inspection record logged for this transaction yet.
           </div>
           `}
 
           ${checklistDisposition ? `
           <div style="background-color: ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '#fffbeb' : '#fef2f2'}; border: 1px solid ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '#fde68a' : '#fecaca'}; border-radius: 4px; padding: 6px 8px; margin-top: 4px; font-size: 8.5px;">
             <div style="display: flex; justify-content: space-between; font-weight: 700; color: ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '#92400e' : '#991b1b'}; margin-bottom: 2px;">
-              <span>Keputusan Checklist Pra-Bongkar: ${escapeHtml(checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? 'TERIMA DENGAN CATATAN (KONSESI PRA-BONGKAR)' : 'TOLAK MUATAN')}</span>
-              <span>Oleh: ${escapeHtml(checklistDisposition.decidedByName || checklistDisposition.decidedById || 'Gudang GSP')} &bull; ${formatDateTime(checklistDisposition.decidedAt)}</span>
+              <span>Pre-Unloading Checklist Decision: ${escapeHtml(checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? 'ACCEPT WITH NOTE (PRE-UNLOAD CONCESSION)' : 'REJECT CARGO')}</span>
+              <span>By: ${escapeHtml(checklistDisposition.decidedByName || checklistDisposition.decidedById || 'GSP Warehouse')} &bull; ${formatDateTime(checklistDisposition.decidedAt)}</span>
             </div>
-            <div style="color: ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '#78350f' : '#7f1d1d'};"><strong>Alasan Keputusan:</strong> "${escapeHtml(checklistDisposition.reason || '—')}"</div>
-            ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '<div style="color: #b45309; font-style: italic; margin-top: 2px;">Catatan Integritas: Hasil checklist fisik tetap tercatat NOT OK secara faktual; muatan diterima atas dasar konsesi penerimaan GSP.</div>' : ''}
+            <div style="color: ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '#78350f' : '#7f1d1d'};"><strong>Decision Reason:</strong> "${escapeHtml(checklistDisposition.reason || '—')}"</div>
+            ${checklistDisposition.action === 'ACCEPT_WITH_NOTE' ? '<div style="color: #b45309; font-style: italic; margin-top: 2px;">Integrity Note: Physical checklist items remain factually recorded as NOT OK; cargo was accepted under a GSP receiving concession.</div>' : ''}
           </div>
           ` : ''}
         </div>
@@ -855,9 +855,9 @@ export const generatePrintHTML = (truckList) => {
         <table class="table-custom">
           <thead>
             <tr>
-              <th>Moisture (Kadar Air)</th>
+              <th>Moisture</th>
               <th>Foreign Matter (FM)</th>
-              <th>Bean Condition (Biji Baik)</th>
+              <th>Good Beans</th>
               <th>Defect / Broken</th>
               <th>Water Activity (Aw)</th>
               <th>QC Inspector / PIC</th>
@@ -875,7 +875,7 @@ export const generatePrintHTML = (truckList) => {
             <tr>
               <td colspan="6" style="background-color: #f8fafc; padding: 6px 8px;">
                 <div style="display: flex; justify-content: space-between; font-size: 8.5px;">
-                  <span><strong>Initial Sampling:</strong> Kadar Air: ${escapeHtml(initMoisture ? initMoisture + '%' : '—')} &bull; Visual: ${escapeHtml(initVisual)} &bull; Odor: ${escapeHtml(initOdor)} (${escapeHtml(initVerdict)})</span>
+                  <span><strong>Initial Sampling:</strong> Moisture: ${escapeHtml(initMoisture ? initMoisture + '%' : '—')} &bull; Visual: ${escapeHtml(initVisual)} &bull; Odor: ${escapeHtml(initOdor)} (${escapeHtml(initVerdict)})</span>
                   <span><strong>QA Lab Concession / Notes:</strong> ${escapeHtml(labNotes)}</span>
                 </div>
               </td>
@@ -983,36 +983,36 @@ export const generatePrintHTML = (truckList) => {
         </div>
         <div class="sig-grid">
           <div class="sig-box">
-            <span class="sig-title">1. Pos Security</span>
+            <span class="sig-title">1. Security Post</span>
             <div class="sig-space"></div>
-            <span class="sig-name">( Petugas Gate In/Out )</span>
+            <span class="sig-name">( Gate In/Out Officer )</span>
           </div>
           <div class="sig-box">
             <span class="sig-title">2. Weighbridge Op.</span>
             <div class="sig-space"></div>
-            <span class="sig-name">( Operator Timbangan )</span>
+            <span class="sig-name">( Scale Operator )</span>
           </div>
           <div class="sig-box">
             <span class="sig-title">3. QC Inspection / Lab</span>
             <div class="sig-space"></div>
-            <span class="sig-name">${labPic ? `( ${escapeHtml(labPic)} )` : '( Petugas QC )'}</span>
+            <span class="sig-name">${labPic ? `( ${escapeHtml(labPic)} )` : '( QC Inspector )'}</span>
           </div>
           <div class="sig-box">
             <span class="sig-title">4. Warehouse Officer</span>
             <div class="sig-space"></div>
-            <span class="sig-name">( Kepala Gudang )</span>
+            <span class="sig-name">( Warehouse Head )</span>
           </div>
           <div class="sig-box">
             <span class="sig-title">5. Driver / Transporter</span>
             <div class="sig-space"></div>
-            <span class="sig-name">( ${escapeHtml(t.driverName || 'Pengemudi')} )</span>
+            <span class="sig-name">( ${escapeHtml(t.driverName || 'Driver')} )</span>
           </div>
         </div>
       </div>
 
       <!-- FOOTER -->
       <div class="footer">
-        <span>Printed on: ${new Date().toLocaleString('id-ID')} &bull; PT Santos Jaya Abadi GMS Intelligence System</span>
+        <span>Printed on: ${new Date().toLocaleString('en-GB')} &bull; PT Santos Jaya Abadi GMS Intelligence System</span>
         <span>CONFIDENTIAL ENTERPRISE AUDIT RECORD &bull; ALL RIGHTS RESERVED</span>
       </div>
     </div>
@@ -1030,7 +1030,7 @@ export const printTruckReport = (truckListOrSingle) => {
   const list = Array.isArray(truckListOrSingle) ? truckListOrSingle : [truckListOrSingle]
   const printWindow = window.open('', '_blank')
   if (!printWindow) {
-    alert('Popup terblokir oleh browser. Izinkan popup untuk mencetak laporan PDF.')
+    alert('Popup blocked by browser. Allow popups to print the PDF report.')
     return
   }
 

@@ -211,7 +211,7 @@ describe('GSPProcess.vue — Canonical Pre-Unloading Checklist & Material-Specif
           ]),
         },
       })
-      expect(mockToast.warning).toHaveBeenCalledWith(expect.stringContaining('Hasil NOT_OK tercatat, bongkar ditahan'))
+      expect(mockToast.warning).toHaveBeenCalledWith(expect.stringContaining('NOT_OK result recorded, unloading held'))
     })
 
     it('P0-02: does NOT claim NOT_OK is saved when API fails with server error or network failure', async () => {
@@ -245,7 +245,7 @@ describe('GSPProcess.vue — Canonical Pre-Unloading Checklist & Material-Specif
 
       // Crucial: Must show error toast, NOT false success/warning claiming NOT_OK was recorded!
       expect(mockToast.warning).not.toHaveBeenCalled()
-      expect(mockToast.error).toHaveBeenCalledWith(expect.stringContaining('Gagal mencatat audit checklist'))
+      expect(mockToast.error).toHaveBeenCalledWith(expect.stringContaining('Failed to record audit checklist'))
     })
 
     it('P1 Reliable Audit: does NOT claim NOT_OK is saved when API returns PREUNLOAD_CHECKLIST_AUDIT_LOG_FAILED', async () => {
@@ -501,17 +501,17 @@ describe('GSPProcess.vue — Canonical Pre-Unloading Checklist & Material-Specif
       // Scale > 3 (4 decimals) -> invalid
       await qtyInput.setValue('8000.2507')
       expect(submitBtn.attributes('disabled')).toBeDefined()
-      expect(wrapper.text()).toContain('Maksimal 3 angka di belakang koma')
+      expect(wrapper.text()).toContain('Maximum 3 decimal places')
 
       // Comma -> invalid
       await qtyInput.setValue('8,000.25')
       expect(submitBtn.attributes('disabled')).toBeDefined()
-      expect(wrapper.text()).toContain('Gunakan titik (.)')
+      expect(wrapper.text()).toContain('Use a dot (.)')
 
       // Exponent -> invalid
       await qtyInput.setValue('1e3')
       expect(submitBtn.attributes('disabled')).toBeDefined()
-      expect(wrapper.text()).toContain('Notasi eksponensial')
+      expect(wrapper.text()).toContain('Scientific/exponential notation is not allowed')
 
       // Negative -> invalid
       await qtyInput.setValue('-50')

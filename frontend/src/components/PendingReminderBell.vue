@@ -4,9 +4,9 @@
     <button
       id="pending-reminder-bell-btn"
       @click="toggleDropdown"
-      class="relative w-12 h-12 flex items-center justify-center rounded-2xl bg-white border border-slate-100 text-slate-500 hover:text-indigo-600 hover:border-indigo-100 hover:shadow-lg transition-all duration-300 active:scale-90 group"
+      class="relative w-12 h-12 flex items-center justify-center rounded-2xl bg-white border border-slate-100 text-slate-500 hover:text-[#3A6ABF] hover:border-[#CCE0F5] hover:shadow-lg transition-all duration-300 active:scale-90 group"
       :class="{ 'border-amber-200 bg-amber-50/30 text-amber-600': reminderStore.overdueCount > 0 }"
-      title="Pengingat Tugas Tertunda"
+      title="Pending Task Reminders"
     >
       <span class="material-icons text-2xl group-hover:rotate-12 transition-transform">
         {{ reminderStore.needActionCount > 0 ? 'notifications_active' : 'notifications_none' }}
@@ -43,75 +43,85 @@
       <div
         v-if="isOpen"
         id="pending-reminder-dropdown"
-        class="absolute right-0 mt-3 w-96 sm:w-[440px] max-w-[calc(100vw-24px)] bg-white rounded-3xl shadow-2xl border border-slate-100 overflow-hidden z-50 flex flex-col max-h-[85vh]"
-        style="box-shadow: 0 20px 45px -10px rgba(15, 23, 42, 0.18);"
+        class="absolute right-0 mt-3 w-96 sm:w-[440px] max-w-[calc(100vw-24px)] bg-white rounded-2xl border border-slate-200/90 overflow-hidden z-50 flex flex-col max-h-[85vh]"
+        style="box-shadow: 0 20px 45px -10px rgba(15, 23, 42, 0.16);"
       >
-        <!-- Panel Header -->
-        <div class="p-4 bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white shrink-0">
+        <div class="h-1 w-full bg-gradient-to-r from-[#4A8BDF] via-[#3A6ABF] to-[#A0006D] shrink-0"></div>
+
+        <!-- Panel Header (Light Architectural Surface) -->
+        <div class="p-4 bg-slate-50/90 border-b border-slate-200/80 shrink-0">
           <div class="flex items-center justify-between">
             <div class="flex items-center gap-2.5">
-              <div class="w-8 h-8 rounded-xl bg-indigo-500/20 border border-indigo-400/30 flex items-center justify-center text-indigo-300">
+              <div class="w-8 h-8 rounded-lg bg-[#E6F0FA] border border-[#CCE0F5] flex items-center justify-center text-[#3A6ABF]">
                 <span class="material-icons text-lg">alarm</span>
               </div>
               <div>
-                <h4 class="text-xs font-black tracking-wider uppercase text-white">Tugas Tertunda</h4>
-                <p class="text-[10px] text-slate-300 font-medium">Transaksi yang butuh tindakan operasional</p>
+                <h4 class="text-xs font-bold tracking-wider uppercase text-slate-900">Pending Tasks</h4>
+                <p class="text-[11px] text-slate-500 font-medium">Transactions requiring operational action</p>
               </div>
             </div>
             <div class="flex items-center gap-1">
               <button
                 @click="refresh"
                 :disabled="reminderStore.isLoading"
-                class="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
-                title="Refresh Pengingat"
+                class="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 transition-colors"
+                title="Refresh Reminders"
               >
                 <span class="material-icons text-sm" :class="{ 'animate-spin': reminderStore.isLoading }">refresh</span>
               </button>
               <button
                 v-if="reminderStore.needActionCount > 0"
                 @click="reminderStore.markAllAsRead"
-                class="px-2 py-1 rounded-lg text-[10px] font-bold text-indigo-200 hover:text-white hover:bg-white/10 transition-colors"
+                class="px-2 py-1 rounded-lg text-[10px] font-bold text-[#3A6ABF] hover:text-[#2A4A9F] hover:bg-[#E6F0FA] transition-colors"
               >
-                Tandai Dibaca
+                Mark as Read
               </button>
             </div>
           </div>
 
-          <!-- Summary Pills -->
-          <div class="grid grid-cols-4 gap-1.5 mt-3 pt-3 border-t border-white/10 text-center">
-            <div class="p-1.5 rounded-xl bg-white/5 border border-white/5">
-              <div class="text-[9px] uppercase tracking-wider text-rose-300 font-bold">Tindakan</div>
-              <div class="text-sm font-black text-white mt-0.5">{{ reminderStore.summary.needAction }}</div>
+          <!-- Summary Strip -->
+          <div class="grid grid-cols-4 divide-x divide-slate-200 mt-3 rounded-xl bg-white border border-slate-200 text-center overflow-hidden">
+            <div class="p-2">
+              <div class="flex items-center justify-center gap-1 text-[9px] uppercase tracking-wider text-slate-500 font-bold">
+                <span class="w-1.5 h-1.5 rounded-full bg-rose-600"></span><span>Action</span>
+              </div>
+              <div class="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">{{ reminderStore.summary.needAction }}</div>
             </div>
-            <div class="p-1.5 rounded-xl bg-white/5 border border-white/5">
-              <div class="text-[9px] uppercase tracking-wider text-amber-300 font-bold">Berjalan</div>
-              <div class="text-sm font-black text-white mt-0.5">{{ reminderStore.summary.inProgress }}</div>
+            <div class="p-2">
+              <div class="flex items-center justify-center gap-1 text-[9px] uppercase tracking-wider text-slate-500 font-bold">
+                <span class="w-1.5 h-1.5 rounded-full bg-[#4A8BDF]"></span><span>Active</span>
+              </div>
+              <div class="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">{{ reminderStore.summary.inProgress }}</div>
             </div>
-            <div class="p-1.5 rounded-xl bg-white/5 border border-white/5">
-              <div class="text-[9px] uppercase tracking-wider text-sky-300 font-bold">Menunggu</div>
-              <div class="text-sm font-black text-white mt-0.5">{{ reminderStore.summary.waitingOther }}</div>
+            <div class="p-2">
+              <div class="flex items-center justify-center gap-1 text-[9px] uppercase tracking-wider text-slate-500 font-bold">
+                <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span><span>Waiting</span>
+              </div>
+              <div class="text-sm font-bold text-slate-900 font-mono tabular-nums mt-0.5">{{ reminderStore.summary.waitingOther }}</div>
             </div>
-            <div class="p-1.5 rounded-xl bg-white/5 border border-white/5">
-              <div class="text-[9px] uppercase tracking-wider text-red-300 font-bold">SLA Lewat</div>
-              <div class="text-sm font-black text-white mt-0.5">{{ reminderStore.summary.overdue }}</div>
+            <div class="p-2">
+              <div class="flex items-center justify-center gap-1 text-[9px] uppercase tracking-wider text-slate-500 font-bold">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-600"></span><span>Overdue</span>
+              </div>
+              <div class="text-sm font-bold font-mono tabular-nums mt-0.5" :class="reminderStore.summary.overdue > 0 ? 'text-rose-700' : 'text-slate-900'">{{ reminderStore.summary.overdue }}</div>
             </div>
           </div>
         </div>
 
         <!-- Filter Tabs -->
-        <div class="flex items-center px-3 py-2 bg-slate-50/80 border-b border-slate-100 gap-1 overflow-x-auto text-[11px] font-bold shrink-0 hide-scrollbar">
+        <div class="flex items-center px-3 py-2 bg-slate-50/70 border-b border-slate-200/80 gap-1 overflow-x-auto text-[11px] font-bold shrink-0 hide-scrollbar">
           <button
             v-for="tab in tabs"
             :key="tab.key"
             @click="activeTab = tab.key"
             class="px-2.5 py-1 rounded-lg transition-all shrink-0 flex items-center gap-1.5"
-            :class="activeTab === tab.key ? 'bg-white text-indigo-700 shadow-xs border border-indigo-100' : 'text-slate-500 hover:text-slate-800'"
+            :class="activeTab === tab.key ? 'bg-white text-[#2A4A9F] shadow-xs border border-[#CCE0F5]' : 'text-slate-500 hover:text-slate-800'"
           >
             <span>{{ tab.label }}</span>
             <span
               v-if="tab.count > 0"
-              class="px-1.5 py-0.2 rounded-full text-[9px] font-black"
-              :class="activeTab === tab.key ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-200 text-slate-600'"
+              class="px-1.5 py-0.2 rounded-full text-[9px] font-black tabular-nums"
+              :class="activeTab === tab.key ? 'bg-[#E6F0FA] text-[#2A4A9F]' : 'bg-slate-200 text-slate-600'"
             >
               {{ tab.count }}
             </span>
@@ -121,33 +131,33 @@
         <!-- Reminder Cards List -->
         <div class="flex-1 overflow-y-auto p-3 space-y-2.5 bg-slate-50/40">
           <div v-if="filteredReminders.length === 0" class="py-10 text-center">
-            <div class="w-12 h-12 mx-auto rounded-2xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center mb-2.5">
+            <div class="w-12 h-12 mx-auto rounded-xl bg-emerald-50 text-emerald-600 border border-emerald-100 flex items-center justify-center mb-2.5">
               <span class="material-icons text-2xl">task_alt</span>
             </div>
-            <p class="text-xs font-bold text-slate-700">Tidak ada tugas pada kategori ini</p>
-            <p class="text-[11px] text-slate-400 mt-0.5">Semua tahapan operasional berada dalam kendali.</p>
+            <p class="text-xs font-bold text-slate-700">No tasks in this category</p>
+            <p class="text-[11px] text-slate-400 mt-0.5">All operational stages are under control.</p>
           </div>
 
           <div
             v-for="item in filteredReminders"
             :key="item.id"
-            class="p-3 rounded-2xl border transition-all duration-200 bg-white shadow-xs hover:shadow-md relative overflow-hidden group"
+            class="p-3 rounded-xl border transition-all duration-200 bg-white shadow-xs hover:shadow-md relative overflow-hidden group"
             :class="[
               item.isOverdue
-                ? 'border-red-200 hover:border-red-300'
+                ? 'border-rose-200 hover:border-rose-300'
                 : item.category === 'NEED_ACTION'
-                ? 'border-indigo-100 hover:border-indigo-300'
-                : 'border-slate-100 hover:border-slate-200'
+                ? 'border-[#CCE0F5] hover:border-[#99C1EB]'
+                : 'border-slate-200 hover:border-slate-300'
             ]"
           >
-            <!-- Overdue indicator accent bar -->
+            <!-- Overdue / Action indicator accent bar -->
             <div
               v-if="item.isOverdue"
-              class="absolute top-0 left-0 bottom-0 w-1 bg-red-500"
+              class="absolute top-0 left-0 bottom-0 w-1 bg-rose-600"
             ></div>
             <div
               v-else-if="item.category === 'NEED_ACTION'"
-              class="absolute top-0 left-0 bottom-0 w-1 bg-indigo-500"
+              class="absolute top-0 left-0 bottom-0 w-1 bg-[#4A8BDF]"
             ></div>
 
             <div class="pl-2">
@@ -156,8 +166,8 @@
                 <div class="flex items-center gap-2 flex-wrap">
                   <span
                     v-if="item.dailySequence"
-                    class="px-2 py-0.5 rounded-lg bg-indigo-50 border border-indigo-200 text-indigo-700 font-mono text-[11px] font-black tracking-tight"
-                    title="Nomor Urut Kedatangan"
+                    class="px-2 py-0.5 rounded-md bg-[#E6F0FA] border border-[#CCE0F5] text-[#2A4A9F] font-mono tabular-nums text-[11px] font-bold tracking-tight"
+                    title="Arrival Queue Number"
                   >
                     {{ formatSeq(item.dailySequence) }}
                   </span>
@@ -175,24 +185,24 @@
                 <!-- Overdue Pill -->
                 <span
                   v-if="item.isOverdue"
-                  class="px-1.5 py-0.5 rounded-md bg-red-50 text-red-700 border border-red-200 text-[9px] font-black tracking-wider uppercase flex items-center gap-1"
+                  class="px-1.5 py-0.5 rounded-md bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-bold tracking-wider uppercase flex items-center gap-1 font-mono tabular-nums"
                 >
                   <span class="material-icons text-[10px]">warning</span>
-                  SLA Lewat ({{ item.durationMinutes }}m)
+                  SLA Overdue ({{ formatAge(item.durationMinutes) }})
                 </span>
                 <span
                   v-else
-                  class="text-[10px] font-semibold text-slate-400"
+                  class="text-[10px] font-semibold font-mono tabular-nums text-slate-500"
                 >
-                  {{ item.durationMinutes }}m
-                  <span v-if="item.slaMinutes" class="text-slate-300">/ SLA: {{ item.slaMinutes }}m</span>
+                  {{ formatAge(item.durationMinutes) }}
+                  <span v-if="item.slaMinutes" class="text-slate-400">/ SLA: {{ item.slaMinutes }}m</span>
                 </span>
               </div>
 
               <!-- Main Task Description -->
               <div class="mb-2">
                 <h5 class="text-xs font-bold text-slate-800 leading-snug">
-                  {{ item.pendingTask }}
+                  {{ formatTask(item.pendingTask) }}
                 </h5>
                 <p class="text-[10px] text-slate-400 font-mono mt-0.5">
                   {{ item.transactionNumber }} · Status: <span class="font-medium text-slate-600">{{ item.status }}</span>
@@ -200,15 +210,15 @@
               </div>
 
               <!-- Bottom Row: PIC info + Action Button + Snooze -->
-              <div class="flex items-center justify-between pt-2 border-t border-slate-50 gap-2">
-                <div class="text-[10px] text-slate-400 flex items-center gap-1.5">
+              <div class="flex items-center justify-between pt-2 border-t border-slate-100 gap-2">
+                <div class="text-[10px] text-slate-500 flex items-center gap-1.5">
                   <span>PIC: </span>
-                  <span class="font-bold text-slate-600">{{ item.responsibleRole }}</span>
+                  <span class="font-bold text-slate-700">{{ item.responsibleRole }}</span>
                   <span
                     v-if="reminderStore.isSnoozed(item.id)"
                     class="px-1.5 py-0.2 rounded bg-amber-50 border border-amber-200 text-amber-700 text-[9px] font-bold"
                   >
-                    Ditunda
+                    Snoozed
                   </span>
                 </div>
 
@@ -218,23 +228,23 @@
                     @click.stop="reminderStore.unsnoozeReminder(item.id)"
                     class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 text-[10px] font-bold transition-colors"
                   >
-                    Batal Tunda
+                    Unsnooze
                   </button>
                   <button
                     v-else
                     @click.stop="reminderStore.snoozeReminder(item.id, 30)"
-                    class="px-2 py-1 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 text-[10px] font-semibold transition-colors"
-                    title="Tunda notifikasi ini selama 30 menit"
+                    class="px-2 py-1 rounded-lg text-slate-500 hover:text-slate-800 hover:bg-slate-100 text-[10px] font-semibold transition-colors"
+                    title="Snooze this notification for 30 minutes"
                   >
-                    Tunda 30m
+                    Snooze 30m
                   </button>
 
                   <button
                     @click="navigateToTransaction(item)"
-                    class="px-3 py-1 rounded-xl text-[11px] font-bold text-white transition-all duration-200 flex items-center gap-1 shadow-xs active:scale-95"
-                    :class="item.category === 'NEED_ACTION' ? 'bg-indigo-600 hover:bg-indigo-700' : 'bg-slate-700 hover:bg-slate-800'"
+                    class="px-3 py-1 rounded-lg text-[11px] font-bold text-white transition-all duration-200 flex items-center gap-1 shadow-xs active:scale-[0.98]"
+                    :class="item.category === 'NEED_ACTION' ? 'bg-[#3A6ABF] hover:bg-[#2A4A9F]' : 'bg-slate-700 hover:bg-slate-800'"
                   >
-                    <span>Buka Transaksi</span>
+                    <span>Open Transaction</span>
                     <span class="material-icons text-xs">arrow_forward</span>
                   </button>
                 </div>
@@ -244,13 +254,13 @@
         </div>
 
         <!-- Panel Footer -->
-        <div class="p-2.5 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-[11px] text-slate-500 shrink-0">
-          <span class="font-medium">Total: {{ reminderStore.summary.total }} aktif</span>
+        <div class="p-2.5 bg-slate-50 border-t border-slate-200/80 flex items-center justify-between text-[11px] text-slate-500 shrink-0">
+          <span class="font-medium">Total: {{ reminderStore.summary.total }} active</span>
           <button
             @click="isOpen = false"
             class="px-2.5 py-1 text-slate-600 hover:text-slate-900 font-bold"
           >
-            Tutup
+            Close
           </button>
         </div>
       </div>
@@ -266,6 +276,7 @@ import { useAuthStore } from '../stores/authStore'
 import { useToast } from '../composables/useToast'
 import { navigateToReminder } from '../services/reminderNavigation'
 import { formatArrivalSequence } from '../utils/arrivalSequence'
+import { formatPendingTask, formatReminderDuration } from '../utils/reminderDisplay'
 
 const router = useRouter()
 const reminderStore = useReminderStore()
@@ -276,11 +287,11 @@ const bellContainer = ref(null)
 let pollTimer = null
 
 const tabs = computed(() => [
-  { key: 'NEED_ACTION', label: 'Tindakan', count: reminderStore.summary.needAction },
-  { key: 'IN_PROGRESS', label: 'Berjalan', count: reminderStore.summary.inProgress },
-  { key: 'WAITING_OTHER_PROCESS', label: 'Menunggu', count: reminderStore.summary.waitingOther },
-  { key: 'OVERDUE', label: 'SLA Lewat', count: reminderStore.summary.overdue },
-  { key: 'ALL', label: 'Semua', count: reminderStore.summary.total }
+  { key: 'NEED_ACTION', label: 'Action Needed', count: reminderStore.summary.needAction },
+  { key: 'IN_PROGRESS', label: 'In Progress', count: reminderStore.summary.inProgress },
+  { key: 'WAITING_OTHER_PROCESS', label: 'Waiting', count: reminderStore.summary.waitingOther },
+  { key: 'OVERDUE', label: 'Overdue', count: reminderStore.summary.overdue },
+  { key: 'ALL', label: 'All', count: reminderStore.summary.total }
 ])
 
 const filteredReminders = computed(() => {
@@ -297,6 +308,8 @@ const filteredReminders = computed(() => {
 })
 
 const formatSeq = (seq) => formatArrivalSequence(seq)
+const formatTask = (task) => formatPendingTask(task)
+const formatAge = (minutes) => formatReminderDuration(minutes)
 
 const toggleDropdown = () => {
   isOpen.value = !isOpen.value

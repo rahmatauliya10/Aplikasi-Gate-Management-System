@@ -67,7 +67,7 @@
               @click="showAddGspModal = true"
               class="px-3.5 py-1.5 bg-emerald-500 hover:bg-emerald-600 text-white rounded-lg text-xs font-bold transition-all shadow flex items-center"
             >
-              <span class="material-icons text-sm mr-1">add</span> Tambah Produk GSP
+              <span class="material-icons text-sm mr-1">add</span> Add GSP Product
             </button>
           </div>
 
@@ -88,7 +88,7 @@
                     <h3 class="text-xs font-black text-slate-800 uppercase tracking-wider">{{ catName }}</h3>
                   </div>
                   <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-600">
-                    {{ getGspProductsByCategory(catName).length }} Produk
+                    {{ getGspProductsByCategory(catName).length }} Products
                   </span>
                 </div>
 
@@ -136,7 +136,7 @@
                         </span>
 
                         <span class="text-[9px] text-slate-500 font-mono">
-                          {{ prod.isPaRequired ? 'QC PA Wajib' : 'PA Exempt' }}
+                          {{ prod.isPaRequired ? 'QC PA Required' : 'PA Exempt' }}
                         </span>
                       </div>
                     </div>
@@ -153,7 +153,7 @@
                             : 'bg-slate-200 text-slate-600 hover:bg-slate-300',
                           ((!prod.gspAnalysisProfile || !prod.receiptUnit) && !prod.isActive) ? 'opacity-40 cursor-not-allowed' : ''
                         ]"
-                        :title="(!prod.gspAnalysisProfile || !prod.receiptUnit) ? 'Wajib assign Analysis Profile & Receipt Unit sebelum aktivasi' : 'Ubah status aktif'"
+                        :title="(!prod.gspAnalysisProfile || !prod.receiptUnit) ? 'Analysis Profile & Receipt Unit must be assigned before activation' : 'Toggle active status'"
                       >
                         {{ prod.isActive ? 'Active' : 'Inactive' }}
                       </button>
@@ -161,7 +161,7 @@
                       <button
                         @click="handleDeleteGsp(prod)"
                         class="w-7 h-7 flex items-center justify-center rounded text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors"
-                        title="Hapus / Nonaktifkan produk"
+                        title="Delete / Deactivate product"
                       >
                         <span class="material-icons text-[16px]">delete</span>
                       </button>
@@ -172,7 +172,7 @@
                     v-if="getGspProductsByCategory(catName).length === 0"
                     class="py-4 text-center text-xs text-slate-400 italic"
                   >
-                    Belum ada material terdaftar di kategori ini.
+                    No materials registered in this category yet.
                   </div>
                 </div>
               </div>
@@ -186,7 +186,7 @@
             <div class="p-3 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-blue-900 text-xs">
               <div class="flex items-center space-x-2">
                 <span class="material-icons text-blue-600 text-sm">info</span>
-                <span>Mode Kompatibilitas Legacy untuk <strong>{{ selectedProcess }}</strong>. Konfigurasi kargo dipertahankan tanpa perubahan destruktif.</span>
+                <span>Legacy Compatibility Mode for <strong>{{ selectedProcess }}</strong>. Cargo configuration preserved without destructive changes.</span>
               </div>
               <button @click="masterStore.saveCargoSubTypes()" :disabled="masterStore.saving" class="px-3 py-1 bg-blue-600 text-white rounded-lg text-xs font-bold hover:bg-blue-700 transition-colors">
                 {{ masterStore.saving ? 'Saving...' : 'Save Legacy Config' }}
@@ -237,7 +237,7 @@
                 </div>
                 <div v-else class="flex-1 flex flex-col items-center justify-center text-slate-400 text-xs">
                   <span class="material-icons text-3xl mb-1 text-slate-300">category</span>
-                  Pilih cargo type di samping untuk melihat sub types.
+                  Select a cargo type on the left to view sub types.
                 </div>
               </div>
             </div>
@@ -265,7 +265,7 @@
               </button>
             </div>
             <div v-if="masterStore.vendors.length === 0" class="text-slate-400 text-xs w-full text-center mt-10">
-              Belum ada vendor terdaftar.
+              No vendors registered yet.
             </div>
           </div>
           
@@ -294,7 +294,7 @@
         <div class="flex justify-between items-center border-b border-slate-100 pb-3">
           <div class="flex items-center space-x-2">
             <span class="material-icons text-emerald-600">add_box</span>
-            <h3 class="text-base font-black text-slate-800">Tambah Produk Master GSP</h3>
+            <h3 class="text-base font-black text-slate-800">Add GSP Master Product</h3>
           </div>
           <button @click="showAddGspModal = false" class="w-8 h-8 rounded-full hover:bg-slate-100 flex items-center justify-center text-slate-400">
             <span class="material-icons text-lg">close</span>
@@ -310,7 +310,7 @@
 
           <!-- Cargo Type (Category) -->
           <div>
-            <label class="block font-black text-slate-700 uppercase tracking-widest mb-1 text-[10px]">Cargo Type (Kategori) *</label>
+            <label class="block font-black text-slate-700 uppercase tracking-widest mb-1 text-[10px]">Cargo Type (Category) *</label>
             <select v-model="newGspForm.category" class="w-full h-10 px-3 rounded-lg border border-slate-200 font-bold text-slate-800 focus:border-emerald-500 outline-none">
               <option value="Coal">Coal</option>
               <option value="Fuel">Fuel</option>
@@ -334,25 +334,25 @@
           <!-- Analysis Profile -->
           <div>
             <label class="block font-black text-slate-700 uppercase tracking-widest mb-1 text-[10px]">
-              Analysis Profile <span class="text-amber-600">(Wajib Dipilih untuk Aktivasi)</span>
+              Analysis Profile <span class="text-amber-600">(Required for Activation)</span>
             </label>
             <select v-model="newGspForm.gspAnalysisProfile" class="w-full h-10 px-3 rounded-lg border border-slate-200 font-bold text-slate-800 focus:border-emerald-500 outline-none">
-              <option :value="null">-- Belum Ditetapkan (Tetap Inactive) --</option>
-              <option value="COAL_PA">COAL_PA (Uji Batubara Lab)</option>
-              <option value="PA_EXEMPT">PA_EXEMPT (Bebas Analisis PA)</option>
-              <option value="PAC_PA">PAC_PA (Uji PAC & Coagulant Lab)</option>
-              <option value="RAPID_KLEN_PA">RAPID_KLEN_PA (Uji Rapid Klen & Sanitizer Lab)</option>
+              <option :value="null">-- Not Assigned Yet (Remains Inactive) --</option>
+              <option value="COAL_PA">COAL_PA (Coal Lab Test)</option>
+              <option value="PA_EXEMPT">PA_EXEMPT (Exempt from PA Analysis)</option>
+              <option value="PAC_PA">PAC_PA (PAC &amp; Coagulant Lab Test)</option>
+              <option value="RAPID_KLEN_PA">RAPID_KLEN_PA (Rapid Klen &amp; Sanitizer Lab Test)</option>
             </select>
           </div>
 
           <!-- Receipt Unit (UOM) -->
           <div>
             <label class="block font-black text-slate-700 uppercase tracking-widest mb-1 text-[10px]">
-              Satuan Penerimaan / Receipt Unit * <span class="text-amber-600">(KG atau LITER)</span>
+              Receipt Unit (UOM) * <span class="text-amber-600">(KG or LITER)</span>
             </label>
             <select v-model="newGspForm.receiptUnit" id="select-gsp-receipt-unit" class="w-full h-10 px-3 rounded-lg border border-slate-200 font-bold text-slate-800 focus:border-emerald-500 outline-none">
-              <option value="KG">KG (Batubara)</option>
-              <option value="LITER">LITER (Solar, PAC, Rapid Klen, Chemical)</option>
+              <option value="KG">KG (Coal)</option>
+              <option value="LITER">LITER (Diesel, PAC, Rapid Klen, Chemical)</option>
             </select>
           </div>
 
@@ -365,9 +365,9 @@
           <!-- Active Switch -->
           <div class="pt-1 flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
             <div>
-              <span class="block font-black text-slate-800">Status Aktif Produk</span>
+              <span class="block font-black text-slate-800">Product Active Status</span>
               <span class="text-[10px] text-slate-500">
-                {{ (!newGspForm.gspAnalysisProfile || !newGspForm.receiptUnit) ? 'Aktivasi dinonaktifkan sampai Analysis Profile dan Receipt Unit dipilih.' : 'Produk siap digunakan untuk registrasi Security.' }}
+                {{ (!newGspForm.gspAnalysisProfile || !newGspForm.receiptUnit) ? 'Activation disabled until Analysis Profile and Receipt Unit are selected.' : 'Product ready for Security registration.' }}
               </span>
             </div>
             <label class="relative inline-flex items-center cursor-pointer">
@@ -385,14 +385,14 @@
         <!-- Footer Actions -->
         <div class="flex justify-end space-x-2 pt-3 border-t border-slate-100">
           <button @click="showAddGspModal = false" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors">
-            Batal
+            Cancel
           </button>
           <button
             @click="submitAddGspProduct"
             :disabled="!canSubmitGsp || masterStore.savingGsp"
             class="px-5 py-2 bg-emerald-500 hover:bg-emerald-600 disabled:opacity-50 disabled:cursor-not-allowed text-white rounded-xl text-xs font-bold transition-all shadow"
           >
-            {{ masterStore.savingGsp ? 'Menyimpan...' : 'Simpan Produk' }}
+            {{ masterStore.savingGsp ? 'Saving...' : 'Save Product' }}
           </button>
         </div>
       </div>
@@ -427,7 +427,7 @@ const getProfileBadgeClass = (profile) => {
     case 'PA_EXEMPT':
       return 'bg-emerald-100 text-emerald-800'
     case 'PAC_PA':
-      return 'bg-indigo-100 text-indigo-800'
+      return 'bg-[#E6F0FA] text-[#2A4A9F]'
     case 'RAPID_KLEN_PA':
       return 'bg-cyan-100 text-cyan-800'
     default:
@@ -440,7 +440,7 @@ const handleToggleActive = async (prod) => {
 }
 
 const handleDeleteGsp = async (prod) => {
-  if (confirm(`Yakin ingin memproses produk "${prod.name}" (${prod.code})? Jika sudah memiliki transaksi, produk akan dinonaktifkan secara aman.`)) {
+  if (confirm(`Are you sure you want to process product "${prod.name}" (${prod.code})? If it already has transactions, it will be safely deactivated.`)) {
     await masterStore.deleteGspProduct(prod.id)
   }
 }

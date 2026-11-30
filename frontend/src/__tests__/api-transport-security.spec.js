@@ -73,7 +73,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       })
 
       await expect(overridePromise).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(dispatchedRequests).toHaveLength(0)
     })
@@ -82,7 +82,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       const attackPromise = api.get('//attacker.com/evil-endpoint')
 
       await expect(attackPromise).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(dispatchedRequests).toHaveLength(0)
     })
@@ -91,7 +91,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       const externalPromise = api.get('https://malicious-site.com/steal')
 
       await expect(externalPromise).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(dispatchedRequests).toHaveLength(0)
     })
@@ -107,7 +107,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       const portAttackUrl = `${originUrl.protocol}//${originUrl.hostname}:${differentPort}/api/leak`
 
       await expect(api.get(portAttackUrl)).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(dispatchedRequests).toHaveLength(0)
     })
@@ -124,7 +124,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
 
       for (const badScheme of invalidSchemes) {
         await expect(api.get(badScheme)).rejects.toThrow(
-          /Permintaan ditolak: Skema protokol URL tidak diizinkan/i
+          /Request rejected: URL protocol scheme is not allowed/i
         )
       }
       expect(dispatchedRequests).toHaveLength(0)
@@ -141,7 +141,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
 
       for (const ambiguousUrl of ambiguousUrls) {
         await expect(api.get(ambiguousUrl)).rejects.toThrow(
-          /Permintaan ditolak: URL memuat karakter tidak valid atau ambigu/i
+          /Request rejected: URL contains invalid or ambiguous characters/i
         )
       }
       expect(dispatchedRequests).toHaveLength(0)
@@ -160,7 +160,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
 
       for (const reqConfig of ambiguousBases) {
         await expect(api.get(reqConfig.url, reqConfig)).rejects.toThrow(
-          /Permintaan ditolak: (URL memuat karakter tidak valid atau ambigu|Skema protokol URL tidak diizinkan)/i
+          /Request rejected: (URL contains invalid or ambiguous characters|URL protocol scheme is not allowed)/i
         )
       }
       expect(dispatchedRequests).toHaveLength(0)
@@ -189,43 +189,43 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
     it('rejects malformed, unsupported, or ambiguous configurations fail-closed', () => {
       // 1. Malformed URL syntax
       expect(() => resolveConfiguredApiOrigin('http://[')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: format URL malformed/i
+        /Invalid VITE_API_BASE_URL configuration: malformed URL format/i
       )
 
       // 2. Unsupported protocol scheme (FTP)
       expect(() => resolveConfiguredApiOrigin('ftp://localhost/api')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: skema protokol/i
+        /Invalid VITE_API_BASE_URL configuration: protocol scheme/i
       )
 
       // 3. Protocol-relative network path
       expect(() => resolveConfiguredApiOrigin('//external.invalid/api')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: bentuk protocol-relative/i
+        /Invalid VITE_API_BASE_URL configuration: protocol-relative form/i
       )
 
       // 4. Empty or whitespace-only string
       expect(() => resolveConfiguredApiOrigin('')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: string kosong tidak diizinkan/i
+        /Invalid VITE_API_BASE_URL configuration: empty string is not allowed/i
       )
       expect(() => resolveConfiguredApiOrigin('   ')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: string kosong tidak diizinkan/i
+        /Invalid VITE_API_BASE_URL configuration: empty string is not allowed/i
       )
 
       // 5. Non-string types
       expect(() => resolveConfiguredApiOrigin(123)).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: harus berupa string/i
+        /Invalid VITE_API_BASE_URL configuration: must be a string/i
       )
 
       // 6. Control characters, newlines, and backslashes
       expect(() => resolveConfiguredApiOrigin('/api\r\n')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: karakter kontrol atau backslash/i
+        /Invalid VITE_API_BASE_URL configuration: control characters or backslashes/i
       )
       expect(() => resolveConfiguredApiOrigin('/api\\test')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: karakter kontrol atau backslash/i
+        /Invalid VITE_API_BASE_URL configuration: control characters or backslashes/i
       )
 
       // 7. Missing hostname in absolute URL
       expect(() => resolveConfiguredApiOrigin('http://')).toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid/i
+        /Invalid VITE_API_BASE_URL configuration/i
       )
     })
 
@@ -233,13 +233,13 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       vi.resetModules()
       vi.stubEnv('VITE_API_BASE_URL', 'ftp://malicious.invalid/api')
       await expect(import('../services/api.js')).rejects.toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: skema protokol/i
+        /Invalid VITE_API_BASE_URL configuration: protocol scheme/i
       )
 
       vi.resetModules()
       vi.stubEnv('VITE_API_BASE_URL', 'http://[')
       await expect(import('../services/api.js')).rejects.toThrow(
-        /Konfigurasi VITE_API_BASE_URL tidak valid: format URL malformed/i
+        /Invalid VITE_API_BASE_URL configuration: malformed URL format/i
       )
     })
 
@@ -276,19 +276,19 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
 
       // Override baseURL: '/api' resolves to browser page origin and is rejected fail-closed (0 dispatch)
       await expect(crossApi.get('/leak', { baseURL: '/api' })).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(isolatedDispatches).toHaveLength(1)
 
       // Override baseURL: '' with relative path also resolves to browser page origin and is rejected (0 dispatch)
       await expect(crossApi.get('/leak', { baseURL: '' })).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(isolatedDispatches).toHaveLength(1)
 
       // Override baseURL to an unauthorized foreign origin is rejected (0 dispatch)
       await expect(crossApi.get('/leak', { baseURL: 'http://attacker.com/api' })).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(isolatedDispatches).toHaveLength(1)
     })
@@ -310,7 +310,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       await expect(
         api.get('https://attacker.com/steal', { allowAbsoluteUrls: true })
       ).rejects.toThrow(
-        /Permintaan ditolak: Tujuan transport berada di luar origin API resmi/i
+        /Request rejected: transport destination is outside the official API origin/i
       )
       expect(dispatchedRequests).toHaveLength(0)
     })
@@ -335,7 +335,7 @@ describe('SEC-02: Transport Destination Security Guard & Credential Confinement'
       await expect(
         api.get('javascript:alert(1)', { allowAbsoluteUrls: false })
       ).rejects.toThrow(
-        /Permintaan ditolak: Skema protokol URL tidak diizinkan/i
+        /Request rejected: URL protocol scheme is not allowed/i
       )
       expect(dispatchedRequests).toHaveLength(0)
     })

@@ -71,7 +71,7 @@ const steps = computed(() => {
       { key: 'gate_in', label: 'Gate In' },
       { key: 'weigh_in', label: 'WB In' },
       { key: 'qc_vehicle', label: 'QC / PA' },
-      { key: 'warehouse', label: 'Bongkar GSP' },
+      { key: 'warehouse', label: 'Unloading GSP' },
       { key: 'weigh_out', label: 'WB Out' },
       { key: 'completed', label: 'Dispatch' }
     ]

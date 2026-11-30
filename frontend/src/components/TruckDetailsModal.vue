@@ -19,7 +19,7 @@
               <div class="flex items-center space-x-2">
                 <h2 class="text-lg sm:text-xl font-black text-[#4A8BDF] tracking-tight font-mono">{{ currentTruck.plateNumber }}</h2>
                 <span class="px-2 py-0.5 rounded-md text-[9px] font-black uppercase tracking-wider"
-                  :class="currentTruck.processType === 'GBB' ? 'bg-pink-50 text-[#A0006D] border border-pink-200' : currentTruck.processType === 'GBJ' ? 'bg-indigo-50 text-indigo-600 border border-indigo-200' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'">
+                  :class="currentTruck.processType === 'GBB' ? 'bg-pink-50 text-[#A0006D] border border-pink-200' : currentTruck.processType === 'GBJ' ? 'bg-[#E6F0FA] text-[#3A6ABF] border border-[#CCE0F5]' : 'bg-emerald-50 text-emerald-600 border border-emerald-200'">
                   {{ currentTruck.processType }}
                 </span>
                 <StatusBadge :status="currentTruck.status" :process-type="currentTruck.processType" />
@@ -27,7 +27,7 @@
                   :start-time="activeStageStartTime"
                   :end-time="currentTruck.completedAt || currentTruck.cancelledAt"
                   :sla-minutes="null"
-                  label="Durasi"
+                  label="Duration"
                   :compact="true"
                 />
               </div>
@@ -41,15 +41,15 @@
           <div class="flex items-center space-x-2">
             <button @click="downloadReceiptPDF"
               class="px-3 py-1.5 rounded-lg text-xs font-bold text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 flex items-center space-x-1.5 transition-all shadow-sm active:scale-95"
-              title="Cetak Laporan Lengkap PDF Transaksi Ini">
+              title="Print Full PDF Audit Report for This Transaction">
               <span class="material-icons text-sm text-rose-600">picture_as_pdf</span>
-              <span>Cetak PDF</span>
+              <span>Print PDF</span>
             </button>
             <button v-if="isAdmin && isTerminalTransaction" @click="openCorrectionModal"
               class="px-3 py-1.5 rounded-lg text-xs font-bold text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 flex items-center space-x-1.5 transition-all shadow-sm active:scale-95">
               <span class="material-icons text-sm text-amber-600">edit_note</span>
-              <span>Koreksi Admin</span>
-              <span v-if="correctionCount > 0" class="ml-1 px-1.5 py-0.5 bg-amber-200/80 text-amber-950 rounded text-[9px] font-mono font-black">{{ correctionCount }} Koreksi</span>
+              <span>Admin Correction</span>
+              <span v-if="correctionCount > 0" class="ml-1 px-1.5 py-0.5 bg-amber-200/80 text-amber-950 rounded text-[9px] font-mono font-black">{{ correctionCount }} {{ correctionCount === 1 ? 'Correction' : 'Corrections' }}</span>
             </button>
             <button @click="close"
               class="w-8 h-8 rounded-lg flex items-center justify-center transition-all duration-300 hover:bg-red-50 hover:text-red-500 text-slate-400">
@@ -99,22 +99,22 @@
 
               <!-- ================= GSP DEDICATED SECTIONS ================= -->
               <template v-if="currentTruck.processType === 'GSP'">
-                <!-- GSP 1. Analisis Laboratorium (QC PA) -->
+                <!-- GSP 1. Laboratory Analysis (QC PA) -->
                 <!-- 1a. Solar PA Exempt Banner -->
                 <div v-if="isSolarCommodity" class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm p-3.5 space-y-2">
                   <div class="flex items-center justify-between border-b border-slate-50 pb-2">
                     <div class="flex items-center space-x-2">
                       <span class="material-icons text-amber-500 text-[15px]">local_gas_station</span>
-                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">Analisis Laboratorium (QC PA) — Solar</h3>
+                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">Laboratory Analysis (QC PA) — Solar</h3>
                     </div>
                     <span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-blue-50 text-blue-700 border border-blue-200 uppercase tracking-wider">
-                      Bebas Uji Lab (PA Exempt)
+                      Lab Test Exempt (PA Exempt)
                     </span>
                   </div>
                   <div class="p-2.5 bg-slate-50 rounded-xl border border-slate-100 text-xs text-slate-600 space-y-1">
-                    <p class="font-bold text-slate-800">Komoditas Solar (BBM)</p>
+                    <p class="font-bold text-slate-800">Solar (Fuel) Commodity</p>
                     <p class="text-[11px] text-slate-500 leading-relaxed">
-                      Sesuai kebijakan mutu operasional GSP, komoditas Solar dibebaskan dari pengujian laboratorium dan langsung diarahkan ke tahap penerimaan tangki gudang setelah penimbangan masuk.
+                      Per GSP operational quality policy, Solar commodities are exempt from laboratory testing and are routed directly to warehouse tank receiving after weigh-in.
                     </p>
                   </div>
                 </div>
@@ -124,7 +124,7 @@
                   <div class="flex min-w-0 flex-wrap items-center justify-between gap-2 border-b border-slate-100 bg-slate-50/50 px-4 py-3">
                     <div class="flex min-w-0 items-center gap-2">
                       <span class="material-icons shrink-0 text-blue-500 text-[18px]">science</span>
-                      <h3 class="text-xs font-bold leading-relaxed text-slate-700">Analisis Laboratorium (QC PA)</h3>
+                      <h3 class="text-xs font-bold leading-relaxed text-slate-700">Laboratory Analysis (QC PA)</h3>
                     </div>
                     <span class="min-w-0 break-words text-xs font-medium text-slate-500">
                       {{ currentTruck.gspAnalysisProfile || currentTruck.cargoSubType || 'GSP' }}
@@ -134,18 +134,18 @@
                     <!-- If no PA rounds recorded yet -->
                     <div v-if="!gspPaRounds || gspPaRounds.length === 0" class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center space-y-1">
                       <span class="material-icons text-slate-300 text-2xl">biotech</span>
-                      <p class="text-[11px] font-bold text-slate-500">Belum Ada Catatan Pengujian Laboratorium</p>
-                      <p class="text-[10px] text-slate-400">Pengujian laboratorium QC belum dimulai atau belum selesai dicatat.</p>
+                      <p class="text-[11px] font-bold text-slate-500">No Laboratory Test Records Yet</p>
+                      <p class="text-[10px] text-slate-400">QC laboratory testing has not started or has not been recorded yet.</p>
                     </div>
 
                     <!-- PA Rounds List -->
                     <div v-for="round in gspPaRounds" :key="round.id || round.testRound" class="space-y-2 border border-slate-100 rounded-xl p-3 bg-slate-50/30">
                       <div class="flex min-w-0 flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-3">
                         <div class="min-w-0 space-y-2">
-                          <h4 class="text-sm font-bold leading-relaxed text-slate-800">Uji laboratorium · Ronde {{ round.testRound }}</h4>
+                          <h4 class="text-sm font-bold leading-relaxed text-slate-800">Laboratory test · Round {{ round.testRound }}</h4>
                           <div class="flex flex-wrap gap-1.5 text-[11px] font-semibold">
-                            <span class="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">Revisi {{ round.revision || '—' }}</span>
-                            <span class="rounded-md px-2 py-0.5" :class="round.isCurrent === true && round.isVoided === false ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'">{{ round.isCurrent === true && round.isVoided === false ? 'Current' : 'Riwayat' }}</span>
+                            <span class="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">Revision {{ round.revision || '—' }}</span>
+                            <span class="rounded-md px-2 py-0.5" :class="round.isCurrent === true && round.isVoided === false ? 'bg-blue-50 text-blue-700' : 'bg-slate-100 text-slate-500'">{{ round.isCurrent === true && round.isVoided === false ? 'Current' : 'History' }}</span>
                           </div>
                         </div>
                         <span class="shrink-0 rounded-full px-2.5 py-1 text-[11px] font-bold uppercase"
@@ -154,9 +154,9 @@
                         </span>
                       </div>
 
-                      <p v-if="round.dispositionRequiresReview" class="rounded-lg bg-amber-50 p-2.5 text-xs font-medium leading-relaxed text-amber-800">Hasil dikoreksi Admin; disposisi sebelumnya memerlukan review.</p>
+                      <p v-if="round.dispositionRequiresReview" class="rounded-lg bg-amber-50 p-2.5 text-xs font-medium leading-relaxed text-amber-800">Admin corrected result; previous disposition requires review.</p>
                       <div class="flex min-w-0 flex-col gap-1 py-1 text-xs leading-relaxed text-slate-500 sm:flex-row sm:flex-wrap sm:justify-between">
-                        <span class="min-w-0 break-words">Penguji: <span class="font-medium text-slate-700">{{ round.testedBy?.name || round.testedById || 'Analis QC' }}</span></span>
+                        <span class="min-w-0 break-words">Tester: <span class="font-medium text-slate-700">{{ round.testedBy?.name || round.testedById || 'QC Analyst' }}</span></span>
                         <span class="min-w-0 break-words">{{ formatTimeFull(round.testedAt || round.createdAt) }}</span>
                       </div>
 
@@ -170,16 +170,16 @@
                   </div>
                 </div>
 
-                <!-- GSP 2. Disposisi Mutu Gudang GSP Card -->
+                <!-- GSP 2. GSP Warehouse Quality Disposition Card -->
                 <div v-if="hasGspDisposition || currentTruck.status === 'WAITING_GSP_DISPOSITION' || currentTruck.status === 'WAITING_UTILITY_DISPOSITION'"
                   class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm p-3 space-y-2.5">
                   <div class="flex items-center justify-between border-b border-slate-50 pb-2">
                     <div class="flex items-center space-x-2">
                       <span class="material-icons text-amber-600 text-[15px]">assignment_late</span>
-                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">Disposisi Mutu Gudang GSP</h3>
+                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">GSP Warehouse Quality Disposition</h3>
                     </div>
                     <span v-if="currentTruck.status === 'WAITING_GSP_DISPOSITION'" class="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-amber-100 text-amber-800 uppercase tracking-wider animate-pulse border border-amber-300">
-                      Menunggu Disposisi
+                      Awaiting Disposition
                     </span>
                     <span v-else-if="currentTruck.status === 'WAITING_UTILITY_DISPOSITION'" class="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-slate-100 text-slate-700 uppercase tracking-wider border border-slate-200">
                       Legacy Read-Only
@@ -194,10 +194,10 @@
                   <div v-if="currentTruck.status === 'WAITING_GSP_DISPOSITION'" class="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 space-y-1">
                     <div class="flex items-center space-x-1.5 font-black text-xs text-amber-800">
                       <span class="material-icons text-sm text-amber-600">warning</span>
-                      <span>Parameter Laboratorium OOS (Out-of-Specification)</span>
+                      <span>Out-of-Specification (OOS) Laboratory Parameters</span>
                     </div>
                     <p class="text-[11px] font-medium text-amber-900 leading-relaxed">
-                      Hasil laboratorium memiliki parameter yang menyimpang dari spesifikasi mutu. Menunggu keputusan disposisi oleh PIC Gudang GSP atau Administrator: <b>Terima dengan Catatan</b>, <b>Uji Ulang (Retest)</b>, atau <b>Tolak Muatan</b>.
+                      Laboratory results include parameters deviating from quality specifications. Awaiting disposition decision by GSP Warehouse PIC or Administrator: <b>Accept With Note</b>, <b>Retest</b>, or <b>Reject Cargo</b>.
                     </p>
                   </div>
 
@@ -205,10 +205,10 @@
                   <div v-else-if="currentTruck.status === 'WAITING_UTILITY_DISPOSITION'" class="p-3 bg-slate-50 rounded-xl border border-slate-200 text-slate-700 space-y-1">
                     <div class="flex items-center space-x-1.5 font-black text-xs text-slate-800">
                       <span class="material-icons text-sm text-slate-500">lock</span>
-                      <span>Status Historis: WAITING_UTILITY_DISPOSITION</span>
+                      <span>Historical Status: WAITING_UTILITY_DISPOSITION</span>
                     </div>
                     <p class="text-[11px] font-medium text-slate-600 leading-relaxed">
-                      Transaksi ini menggunakan alur terdahulu dan berstatus read-only (tidak dapat diajukan disposisi baru).
+                      This transaction uses a legacy flow and is read-only (no new disposition can be submitted).
                     </p>
                   </div>
 
@@ -217,27 +217,27 @@
                     :class="latestDisposedPa.dispositionAction === 'ACCEPT_WITH_NOTE' ? 'bg-amber-50/50 border-amber-200' : latestDisposedPa.dispositionAction === 'REQUEST_RETEST' ? 'bg-blue-50/50 border-blue-200' : 'bg-rose-50/50 border-rose-200'">
                     <div class="flex items-center justify-between text-[10px]">
                       <span class="font-bold text-slate-600">
-                        Disposisi Oleh: <b class="text-slate-900">{{ latestDisposedPa.dispositionBy?.name || latestDisposedPa.dispositionById || 'Gudang GSP / Admin' }}</b>
+                        Disposition By: <b class="text-slate-900">{{ latestDisposedPa.dispositionBy?.name || latestDisposedPa.dispositionById || 'GSP Warehouse / Admin' }}</b>
                       </span>
                       <span class="font-mono text-slate-500">{{ formatTimeFull(latestDisposedPa.dispositionAt) }}</span>
                     </div>
                     <div class="p-2.5 bg-white/90 rounded-lg border border-slate-100 text-xs text-slate-800 space-y-1">
-                      <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Alasan & Justifikasi Disposisi:</span>
-                      <p class="font-semibold italic">"{{ latestDisposedPa.dispositionReason || 'Tanpa catatan' }}"</p>
+                      <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Disposition Reason & Justification:</span>
+                      <p class="font-semibold italic">"{{ latestDisposedPa.dispositionReason || 'No notes' }}"</p>
                     </div>
-                    <p v-if="latestDisposedPa.dispositionRequiresReview" class="text-xs font-bold text-amber-900">Disposisi historis ini belum menyetujui hasil koreksi dan memerlukan review.</p>
+                    <p v-if="latestDisposedPa.dispositionRequiresReview" class="text-xs font-bold text-amber-900">This historical disposition has not approved the corrected result and requires review.</p>
                     <div v-if="latestDisposedPa.dispositionAction === 'ACCEPT_WITH_NOTE'" class="text-[9px] text-amber-800 bg-amber-100/60 p-2 rounded-md font-medium leading-normal border border-amber-200/50">
-                      <b>Catatan Integritas Data:</b> Hasil pengujian teknis laboratorium tetap tercatat <b>REJECT (faktual)</b>. Penerimaan muatan adalah konsesi operasional bersyarat dari Gudang GSP.
+                      <b>Data Integrity Note:</b> Technical laboratory test results remain recorded as <b>REJECT (factual)</b>. Cargo acceptance is a conditional operational concession from GSP Warehouse.
                     </div>
                   </div>
                 </div>
 
-                <!-- GSP 3. Pemeriksaan Pra-Bongkar (9 Parameter) -->
+                <!-- GSP 3. Pre-Unloading Inspection (9 Parameters) -->
                 <div class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm">
                   <div class="px-4 py-2.5 flex items-center justify-between border-b border-slate-50 bg-slate-50/50">
                     <div class="flex items-center space-x-2">
                       <span class="material-icons text-teal-600 text-[15px]">fact_check</span>
-                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">Pemeriksaan Pra-Bongkar (9 Parameter)</h3>
+                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">Pre-Unloading Inspection (9 Parameters)</h3>
                     </div>
                     <span class="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider"
                       :class="gspPreUnloadStatus.badgeClass">
@@ -248,14 +248,14 @@
                     <!-- If NO checklist conducted yet -->
                     <div v-if="!gspPreUnloadItems || gspPreUnloadItems.length === 0" class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center space-y-1">
                       <span class="material-icons text-slate-300 text-2xl">checklist_rtl</span>
-                      <p class="text-[11px] font-black text-slate-500 uppercase tracking-wider">Belum Ada Pemeriksaan Pre-Unloading</p>
-                      <p class="text-[10px] text-slate-400">Pemeriksaan 9 parameter pra-bongkar belum dicatat oleh tim gudang.</p>
+                      <p class="text-[11px] font-black text-slate-500 uppercase tracking-wider">No Pre-Unloading Inspection Yet</p>
+                      <p class="text-[10px] text-slate-400">The 9-parameter pre-unloading inspection has not been recorded by the warehouse team yet.</p>
                     </div>
 
                     <!-- 9 Checklist Items Grid -->
                     <div v-else class="space-y-2">
                       <div class="flex items-center justify-between text-[10px] text-slate-500 pb-1 border-b border-slate-100">
-                        <span>Pemeriksa: <b class="text-slate-800">{{ gspPreUnloadMeta.inspector }}</b></span>
+                        <span>Inspector: <b class="text-slate-800">{{ gspPreUnloadMeta.inspector }}</b></span>
                         <span class="font-mono">{{ formatTimeFull(gspPreUnloadMeta.inspectedAt) }}</span>
                       </div>
                       <div class="space-y-1.5">
@@ -276,20 +276,20 @@
                           </div>
                           <!-- Notes if present -->
                           <div v-if="item.notes" class="mt-1.5 text-[10px] font-medium text-slate-700 bg-white/80 p-1.5 rounded border border-slate-100 italic">
-                            Catatan: "{{ item.notes }}"
+                            Note: "{{ item.notes }}"
                           </div>
                           <!-- Photo thumbnail if present -->
                           <div v-if="item.photoUrl" class="mt-2 flex items-center space-x-2">
                             <AuthenticatedImage
                               :src="item.photoUrl"
-                              alt="Foto Bukti"
+                              alt="Photo Proof"
                               @click="activePreviewPhoto = $event || item.photoUrl"
                               img-class="w-12 h-12 object-cover rounded-lg border border-slate-200 shadow-sm cursor-pointer hover:opacity-90 transition-opacity"
                               wrapper-class="w-12 h-12 shrink-0"
                             />
                             <div class="text-[9px] text-slate-500 flex flex-col">
-                              <span class="font-bold text-slate-700">Foto Bukti Terlampir</span>
-                              <button type="button" @click="activePreviewPhoto = item.photoUrl" class="text-blue-600 hover:underline text-left">Klik untuk perbesar</button>
+                              <span class="font-bold text-slate-700">Photo Proof Attached</span>
+                              <button type="button" @click="activePreviewPhoto = item.photoUrl" class="text-blue-600 hover:underline text-left">Click to enlarge</button>
                             </div>
                           </div>
                         </div>
@@ -298,20 +298,20 @@
                   </div>
                 </div>
 
-                <!-- GSP 4. Keputusan Penerimaan GSP (Disposisi Checklist) Card -->
+                <!-- GSP 4. GSP Receiving Decision (Checklist Disposition) Card -->
                 <div v-if="hasChecklistDisposition || currentTruck.status === 'WAITING_GSP_CHECKLIST_DISPOSITION'"
                   class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm p-3 space-y-2.5">
                   <div class="flex items-center justify-between border-b border-slate-50 pb-2">
                     <div class="flex items-center space-x-2">
                       <span class="material-icons text-amber-600 text-[15px]">verified_user</span>
-                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">Keputusan Penerimaan GSP (Checklist)</h3>
+                      <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">GSP Receiving Decision (Checklist)</h3>
                     </div>
                     <span v-if="currentTruck.status === 'WAITING_GSP_CHECKLIST_DISPOSITION'" class="px-2.5 py-0.5 rounded-full text-[9px] font-black bg-amber-100 text-amber-800 uppercase tracking-wider animate-pulse border border-amber-300">
-                      Menunggu Keputusan
+                      Awaiting Decision
                     </span>
                     <span v-else class="px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider"
                       :class="latestChecklistDisposition?.action === 'ACCEPT_WITH_NOTE' ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-rose-100 text-rose-800 border border-rose-200'">
-                      {{ latestChecklistDisposition?.action === 'ACCEPT_WITH_NOTE' ? 'TERIMA DENGAN CATATAN (KONSESI)' : 'TOLAK MUATAN' }}
+                      {{ latestChecklistDisposition?.action === 'ACCEPT_WITH_NOTE' ? 'ACCEPT WITH NOTE (CONCESSION)' : 'REJECT CARGO' }}
                     </span>
                   </div>
 
@@ -319,10 +319,10 @@
                   <div v-if="currentTruck.status === 'WAITING_GSP_CHECKLIST_DISPOSITION'" class="p-3 bg-amber-50 rounded-xl border border-amber-200 text-amber-900 space-y-1">
                     <div class="flex items-center space-x-1.5 font-black text-xs text-amber-800">
                       <span class="material-icons text-sm text-amber-600">warning</span>
-                      <span>Ditemukan Ketidaksesuaian Pada Checklist Pra-Bongkar</span>
+                      <span>Non-Conformance Found in Pre-Unloading Checklist</span>
                     </div>
                     <p class="text-[11px] font-medium text-amber-900 leading-relaxed">
-                      Pemeriksaan fisik kendaraan atau dokumen memuat butir NOT OK. Menunggu keputusan penerimaan oleh PIC Gudang GSP atau Administrator: <b>Terima dengan Catatan (Konsesi)</b> atau <b>Tolak Muatan</b>.
+                      Physical vehicle or document inspection contains NOT OK items. Awaiting receiving decision by GSP Warehouse PIC or Administrator: <b>Accept With Note (Concession)</b> or <b>Reject Cargo</b>.
                     </p>
                   </div>
 
@@ -331,16 +331,16 @@
                     :class="latestChecklistDisposition.action === 'ACCEPT_WITH_NOTE' ? 'bg-amber-50/50 border-amber-200' : 'bg-rose-50/50 border-rose-200'">
                     <div class="flex items-center justify-between text-[10px]">
                       <span class="font-bold text-slate-600">
-                        Disposisi Oleh: <b class="text-slate-900">{{ latestChecklistDisposition.decidedByName || latestChecklistDisposition.decidedById || 'Gudang GSP / Admin' }}</b>
+                        Disposition By: <b class="text-slate-900">{{ latestChecklistDisposition.decidedByName || latestChecklistDisposition.decidedById || 'GSP Warehouse / Admin' }}</b>
                       </span>
                       <span class="font-mono text-slate-500">{{ formatTimeFull(latestChecklistDisposition.decidedAt) }}</span>
                     </div>
                     <div class="p-2.5 bg-white/90 rounded-lg border border-slate-100 text-xs text-slate-800 space-y-1">
-                      <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Alasan & Justifikasi Keputusan:</span>
-                      <p class="font-semibold italic">"{{ latestChecklistDisposition.reason || 'Tanpa catatan' }}"</p>
+                      <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Decision Reason & Justification:</span>
+                      <p class="font-semibold italic">"{{ latestChecklistDisposition.reason || 'No notes' }}"</p>
                     </div>
                     <div v-if="latestChecklistDisposition.action === 'ACCEPT_WITH_NOTE'" class="text-[9px] text-amber-800 bg-amber-100/60 p-2 rounded-md font-medium leading-normal border border-amber-200/50">
-                      <b>Catatan Integritas Data:</b> Hasil pemeriksaan fisik pra-bongkar tetap tercatat <b>NOT OK (faktual)</b>. Penerimaan muatan adalah konsesi operasional bersyarat dari Gudang GSP.
+                      <b>Data Integrity Note:</b> Pre-unloading physical inspection results remain recorded as <b>NOT OK (factual)</b>. Cargo acceptance is a conditional operational concession from GSP Warehouse.
                     </div>
                   </div>
                 </div>
@@ -352,7 +352,7 @@
                 <div v-if="currentTruck.processType === 'GBB' && initialSamplingDetails" class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm space-y-2 p-3">
                   <div class="flex items-center justify-between border-b border-slate-50 pb-2">
                     <div class="flex items-center space-x-2">
-                      <span class="material-icons text-indigo-500 text-[14px]">biotech</span>
+                      <span class="material-icons text-[#3A6ABF] text-[14px]">biotech</span>
                       <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">SAMPLING PARAMETERS</h3>
                     </div>
                     <span class="text-[9px] font-bold text-slate-400">PIC: [SAMPLING QC] {{ initialSamplingDetails.pic || 'QC Inspector' }}</span>
@@ -415,10 +415,10 @@
                         </div>
                       </div>
                       <div class="rounded-xl p-3 text-white relative overflow-hidden shadow-sm"
-                           :style="{ background: qcLabDetails.status === 'REJECT' || qcLabDetails.status === 'REJECTED' ? 'linear-gradient(135deg, #EF4444, #B91C1C)' : (qcLabDetails.status?.includes('Note') || qcLabDetails.note?.includes('[DITERIMA DENGAN CATATAN]') ? 'linear-gradient(135deg, #F59E0B, #D97706)' : 'linear-gradient(135deg, #4A8BDF, #3A6ABF)') }">
+                           :style="{ background: qcLabDetails.status === 'REJECT' || qcLabDetails.status === 'REJECTED' ? 'linear-gradient(135deg, #EF4444, #B91C1C)' : (qcLabDetails.status?.includes('Note') || qcLabDetails.note?.includes('[DITERIMA DENGAN CATATAN]') || qcLabDetails.note?.includes('[ACCEPTED WITH NOTE]') ? 'linear-gradient(135deg, #F59E0B, #D97706)' : 'linear-gradient(135deg, #4A8BDF, #3A6ABF)') }">
                         <div class="flex items-center space-x-2">
-                          <span class="material-icons text-white/90 text-sm">{{ qcLabDetails.status === 'REJECT' || qcLabDetails.status === 'REJECTED' ? 'cancel' : (qcLabDetails.status?.includes('Note') || qcLabDetails.note?.includes('[DITERIMA DENGAN CATATAN]') ? 'warning' : 'verified') }}</span>
-                          <span class="text-xs font-black tracking-widest uppercase">{{ qcLabDetails.status === 'REJECT' || qcLabDetails.status === 'REJECTED' ? 'REJECTED' : (qcLabDetails.status?.includes('Note') || qcLabDetails.note?.includes('[DITERIMA DENGAN CATATAN]') ? '⚠️ APPROVED WITH NOTE (QUALITY CONCESSION)' : (qcLabDetails.status || 'ACCEPTED')) }}</span>
+                          <span class="material-icons text-white/90 text-sm">{{ qcLabDetails.status === 'REJECT' || qcLabDetails.status === 'REJECTED' ? 'cancel' : (qcLabDetails.status?.includes('Note') || qcLabDetails.note?.includes('[DITERIMA DENGAN CATATAN]') || qcLabDetails.note?.includes('[ACCEPTED WITH NOTE]') ? 'warning' : 'verified') }}</span>
+                          <span class="text-xs font-black tracking-widest uppercase">{{ qcLabDetails.status === 'REJECT' || qcLabDetails.status === 'REJECTED' ? 'REJECTED' : (qcLabDetails.status?.includes('Note') || qcLabDetails.note?.includes('[DITERIMA DENGAN CATATAN]') || qcLabDetails.note?.includes('[ACCEPTED WITH NOTE]') ? '⚠️ APPROVED WITH NOTE (QUALITY CONCESSION)' : (qcLabDetails.status || 'ACCEPTED')) }}</span>
                         </div>
                         <p v-if="qcLabDetails.note" class="text-[11px] font-bold text-white mt-2 p-2.5 rounded-lg bg-black/15 border border-white/25 backdrop-blur-sm shadow-inner leading-relaxed">"{{ qcLabDetails.note }}"</p>
                       </div>
@@ -430,7 +430,7 @@
                 <div v-if="currentTruck.processType === 'GBJ' && qcDetails" class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm">
                   <div class="px-4 py-2 flex items-center justify-between border-b border-slate-50 bg-slate-50/50">
                     <div class="flex items-center space-x-2">
-                      <span class="material-icons text-indigo-500 text-[14px]">local_shipping</span>
+                      <span class="material-icons text-[#3A6ABF] text-[14px]">local_shipping</span>
                       <h3 class="text-[10px] font-black text-slate-700 uppercase tracking-[0.15em]">QC Vehicle Inspection</h3>
                     </div>
                     <span v-if="qcPicLabel" class="text-[9px] font-bold text-slate-400">PIC: {{ qcPicLabel }}</span>
@@ -485,26 +485,26 @@
 
                 <!-- GBJ Warehouse Loading & Delivery Checklist -->
                 <div v-if="currentTruck.processType === 'GBJ' && gbjDeliveryData" class="rounded-xl overflow-hidden bg-white border border-slate-100 shadow-sm">
-                  <div class="px-4 py-2.5 flex items-center justify-between border-b border-slate-50 bg-indigo-50/40">
+                  <div class="px-4 py-2.5 flex items-center justify-between border-b border-slate-50 bg-[#E6F0FA]/50">
                     <div class="flex items-center space-x-2">
-                      <span class="material-icons text-indigo-600 text-[15px]">fact_check</span>
+                      <span class="material-icons text-[#3A6ABF] text-[15px]">fact_check</span>
                       <h3 class="text-[10px] font-black text-slate-800 uppercase tracking-[0.15em]">Delivery Checklist &amp; Product Manifest</h3>
                     </div>
-                    <span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-indigo-100 text-indigo-700 border border-indigo-200 uppercase tracking-wider">
+                    <span class="px-2 py-0.5 rounded-full text-[9px] font-black bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5] uppercase tracking-wider">
                       Finished Goods
                     </span>
                   </div>
                   <div class="p-3.5 space-y-3">
                     <!-- Product Types Display -->
                     <div class="p-3 rounded-xl bg-slate-50 border border-slate-100">
-                      <span class="text-[9px] font-black text-slate-400 uppercase tracking-wider block mb-1.5">Product Types (Jenis Produk)</span>
+                      <span class="text-[9px] font-black text-slate-400 uppercase tracking-wider block mb-1.5">Product Types</span>
                       <div class="flex flex-wrap gap-2">
-                        <span v-for="(pName, pIdx) in gbjProductTypes" :key="pName" class="inline-flex items-center space-x-1.5 px-3 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-black">
-                          <span class="material-icons text-[14px] text-indigo-600">inventory_2</span>
+                        <span v-for="(pName, pIdx) in gbjProductTypes" :key="pName" class="inline-flex items-center space-x-1.5 px-3 py-1 rounded-lg bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5] text-xs font-black">
+                          <span class="material-icons text-[14px] text-[#3A6ABF]">inventory_2</span>
                           <span>{{ pName }}</span>
-                          <span class="text-[9px] font-bold text-indigo-500 uppercase ml-1">Produk {{ pIdx + 1 }}</span>
+                          <span class="text-[9px] font-bold text-[#3A6ABF] uppercase ml-1">Product {{ pIdx + 1 }}</span>
                         </span>
-                        <span v-if="gbjProductTypes.length === 0" class="text-xs font-bold text-slate-400">Tidak tercatat</span>
+                        <span v-if="gbjProductTypes.length === 0" class="text-xs font-bold text-slate-400">Not recorded</span>
                       </div>
                     </div>
 
@@ -515,7 +515,7 @@
                         <span class="font-bold text-slate-800">{{ gbjDeliveryData.customer || gbjDeliveryData.customerDestination || '-' }}</span>
                       </div>
                       <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-100">
-                        <span class="text-[8px] font-black text-slate-400 uppercase tracking-wider block mb-0.5">Surat Jalan (SJ)</span>
+                        <span class="text-[8px] font-black text-slate-400 uppercase tracking-wider block mb-0.5">Delivery Note (SJ)</span>
                         <span class="font-bold text-slate-800 font-mono">{{ currentTruck.suratJalanNumber || gbjDeliveryData.suratJalanNumber || '-' }}</span>
                       </div>
                     </div>
@@ -524,17 +524,17 @@
                     <div v-if="gbjConditionItems.length || gbjDocumentItems.length" class="space-y-2 pt-1 border-t border-slate-100">
                       <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
                         <div class="space-y-1.5">
-                          <span class="text-[9px] font-black text-slate-400 uppercase tracking-wider block">Kondisi Produk</span>
+                          <span class="text-[9px] font-black text-slate-400 uppercase tracking-wider block">Product Condition</span>
                           <div v-for="(item, idx) in gbjConditionItems" :key="'c'+idx" class="flex items-center justify-between text-[11px] p-1.5 rounded-lg bg-slate-50 border border-slate-100">
                             <span class="font-bold text-slate-700 truncate mr-2">{{ item.label }}</span>
-                            <span class="px-1.5 py-0.2 rounded text-[9px] font-black shrink-0" :class="item.checked ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'">{{ item.checked ? 'SESUAI' : '-' }}</span>
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-black shrink-0" :class="item.checked ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'">{{ item.checked ? 'MATCHED' : '-' }}</span>
                           </div>
                         </div>
                         <div class="space-y-1.5">
-                          <span class="text-[9px] font-black text-slate-400 uppercase tracking-wider block">Kelengkapan Dokumen</span>
+                          <span class="text-[9px] font-black text-slate-400 uppercase tracking-wider block">Document Completeness</span>
                           <div v-for="(item, idx) in gbjDocumentItems" :key="'d'+idx" class="flex items-center justify-between text-[11px] p-1.5 rounded-lg bg-slate-50 border border-slate-100">
                             <span class="font-bold text-slate-700 truncate mr-2">{{ item.label }}</span>
-                            <span class="px-1.5 py-0.2 rounded text-[9px] font-black shrink-0" :class="item.checked ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'">{{ item.checked ? 'ADA' : '-' }}</span>
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-black shrink-0" :class="item.checked ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-600'">{{ item.checked ? 'PRESENT' : '-' }}</span>
                           </div>
                         </div>
                       </div>
@@ -556,8 +556,8 @@
                   </h3>
                 </div>
                 <div v-if="isUomMismatch" class="p-3 text-center bg-slate-50 text-slate-500 rounded-xl text-xs space-y-1">
-                  <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Metrik Deviasi Dinonaktifkan</span>
-                  <p class="text-[10px] text-slate-500 font-medium">Satuan timbangan (KG) dan penerimaan (LITER) berbeda.</p>
+                  <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block">Deviation Metric Disabled</span>
+                  <p class="text-[10px] text-slate-500 font-medium">Scale unit (KG) and receiving unit (LITER) differ.</p>
                 </div>
                 <div v-else class="p-3 space-y-2">
                   <div class="grid grid-cols-3 gap-2">
@@ -609,14 +609,14 @@
                           <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block mb-1">GROSS (IN)</span>
                           <div class="text-xl font-black text-slate-900 font-mono tracking-tight">{{ formatWeightCustom(grossInVal) }}</div>
                         </div>
-                        <span v-if="currentTruck.weighInBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [TIMBANGAN] {{ currentTruck.weighInBy.name }}</span>
+                        <span v-if="currentTruck.weighInBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [WEIGHBRIDGE] {{ currentTruck.weighInBy.name }}</span>
                       </div>
                       <div class="p-3 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex flex-col justify-between">
                         <div>
                           <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block mb-1">TARE (OUT)</span>
                           <div class="text-xl font-black text-slate-900 font-mono tracking-tight">{{ formatWeightCustom(tareOutVal) }}</div>
                         </div>
-                        <span v-if="currentTruck.weighOutBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [TIMBANGAN] {{ currentTruck.weighOutBy.name }}</span>
+                        <span v-if="currentTruck.weighOutBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [WEIGHBRIDGE] {{ currentTruck.weighOutBy.name }}</span>
                       </div>
                     </template>
                     <template v-else-if="currentTruck.processType === 'GBJ'">
@@ -625,14 +625,14 @@
                           <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block mb-1">TARE (IN)</span>
                           <div class="text-xl font-black text-slate-900 font-mono tracking-tight">{{ formatWeightCustom(tareInVal) }}</div>
                         </div>
-                        <span v-if="currentTruck.weighInBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [TIMBANGAN] {{ currentTruck.weighInBy.name }}</span>
+                        <span v-if="currentTruck.weighInBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [WEIGHBRIDGE] {{ currentTruck.weighInBy.name }}</span>
                       </div>
                       <div class="p-3 rounded-2xl bg-slate-50/80 border border-slate-200/80 flex flex-col justify-between">
                         <div>
                           <span class="text-[9px] font-black text-slate-400 uppercase tracking-widest block mb-1">GROSS (OUT)</span>
                           <div class="text-xl font-black text-slate-900 font-mono tracking-tight">{{ formatWeightCustom(grossOutVal) }}</div>
                         </div>
-                        <span v-if="currentTruck.weighOutBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [TIMBANGAN] {{ currentTruck.weighOutBy.name }}</span>
+                        <span v-if="currentTruck.weighOutBy?.name" class="text-[9px] font-bold text-slate-400 block mt-2">PIC: [WEIGHBRIDGE] {{ currentTruck.weighOutBy.name }}</span>
                       </div>
                     </template>
                   </div>
@@ -650,7 +650,7 @@
                         <span class="text-[9px] font-black text-amber-700/80 uppercase tracking-widest block mb-1">WAREHOUSE REALIZATION</span>
                         <div class="text-xl font-black text-amber-800 font-mono tracking-tight">{{ formattedRealizationDisplay }}</div>
                       </div>
-                      <span v-if="currentTruck.warehouseEndBy?.name || currentTruck.warehouseStartBy?.name" class="text-[9px] font-bold text-amber-700/80 block mt-2">PIC: [GUDANG] {{ currentTruck.warehouseEndBy?.name || currentTruck.warehouseStartBy?.name }}</span>
+                      <span v-if="currentTruck.warehouseEndBy?.name || currentTruck.warehouseStartBy?.name" class="text-[9px] font-bold text-amber-700/80 block mt-2">PIC: [WAREHOUSE] {{ currentTruck.warehouseEndBy?.name || currentTruck.warehouseStartBy?.name }}</span>
                     </div>
                   </div>
 
@@ -658,9 +658,9 @@
                   <div v-if="isUomMismatch" class="p-4 rounded-2xl border border-sky-200 bg-sky-50/60 flex items-center space-x-3">
                     <span class="material-icons text-sky-600 text-xl flex-shrink-0">info</span>
                     <div class="flex-1">
-                      <span class="text-[9px] font-black text-sky-800 uppercase tracking-widest block">INFO SATUAN BERBEDA</span>
+                      <span class="text-[9px] font-black text-sky-800 uppercase tracking-widest block">UNIT MISMATCH INFO</span>
                       <p class="text-[11px] font-bold text-sky-900 leading-snug mt-0.5">
-                        Deviasi belum dapat dihitung — satuan timbangan (KG) dan penerimaan (LITER) berbeda.
+                        Deviation cannot be calculated yet — scale unit (KG) and {{ isGspProcess ? `receiving (${gspReceiptUnit})` : `warehouse (${effectiveGbjUnit})` }} differ.
                       </p>
                     </div>
                   </div>
@@ -675,7 +675,7 @@
                     <div class="flex items-center">
                       <span class="px-5 py-2.5 rounded-2xl text-[10px] uppercase tracking-widest font-black text-white shadow-sm transition-all"
                             :class="statusTonnage === 'OK' ? 'bg-emerald-600' : (statusTonnage === 'PENDING' ? 'bg-slate-500' : 'bg-amber-600')">
-                        {{ statusTonnage === 'OK' ? 'PASSED / NORMAL' : (statusTonnage === 'PENDING' ? 'PENDING' : 'CHECK / INVESTIGASI') }}
+                        {{ statusTonnage === 'OK' ? 'PASSED / NORMAL' : (statusTonnage === 'PENDING' ? 'PENDING' : 'CHECK / INVESTIGATE') }}
                       </span>
                     </div>
                   </div>
@@ -746,7 +746,7 @@
               <div class="flex items-center space-x-2">
                 <span class="material-icons text-amber-600 text-[16px]">history_edu</span>
                 <h3 class="text-[11px] font-black text-slate-700 uppercase tracking-[0.15em]">Audit Trail & Operation Log History</h3>
-                <span class="px-2 py-0.5 bg-amber-100 text-amber-900 rounded text-[9px] font-black font-mono">{{ timelineData.length || correctionCount }} Entri</span>
+                <span class="px-2 py-0.5 bg-amber-100 text-amber-900 rounded text-[9px] font-black font-mono">{{ timelineData.length || correctionCount }} Entries</span>
               </div>
               <button @click="fetchCorrectionHistory" class="text-[10px] font-bold text-slate-500 hover:text-amber-600 flex items-center gap-1 transition-colors">
                 <span class="material-icons text-[13px]">refresh</span> Reload
@@ -757,11 +757,11 @@
             <div v-if="attributionData?.isVoided" class="px-4 py-2 bg-rose-50 border-b border-rose-200 flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold text-rose-800">
               <div class="flex items-center gap-1.5">
                 <span class="material-icons text-sm text-rose-600">block</span>
-                <span class="uppercase tracking-wider font-black">Transaksi Void:</span>
-                <span class="font-bold text-rose-950">[{{ attributionData.voidMetadata?.voidReasonCode || 'ADMIN_VOID' }}] {{ attributionData.voidMetadata?.voidReason || 'Dibatalkan secara administratif' }}</span>
+                <span class="uppercase tracking-wider font-black">Transaction Voided:</span>
+                <span class="font-bold text-rose-950">[{{ attributionData.voidMetadata?.voidReasonCode || 'ADMIN_VOID' }}] {{ attributionData.voidMetadata?.voidReason || 'Administratively voided' }}</span>
               </div>
               <div v-if="attributionData.voidMetadata?.voidedBy" class="text-[10px] text-rose-700 font-mono">
-                Oleh: {{ attributionData.voidMetadata.voidedBy }}
+                By: {{ attributionData.voidMetadata.voidedBy }}
               </div>
             </div>
 
@@ -769,12 +769,12 @@
             <div v-if="attributionData" class="px-4 py-2 bg-slate-50 border-b border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-[11px] font-medium text-slate-600">
               <div class="flex items-center gap-1.5">
                 <span class="material-icons text-xs text-slate-400">person_outline</span>
-                <span>Operator Awal:</span>
+                <span>Initial Operator:</span>
                 <span class="font-bold text-slate-800">{{ attributionData.originalCreatedBy }}</span>
               </div>
               <div v-if="attributionData.lastCorrectedBy" class="flex items-center gap-1.5">
                 <span class="material-icons text-xs text-amber-500">edit_note</span>
-                <span>Koreksi Terakhir Oleh:</span>
+                <span>Last Corrected By:</span>
                 <span class="font-bold text-amber-800 bg-amber-100/70 px-2 py-0.5 rounded border border-amber-200 text-[10px]">{{ attributionData.lastCorrectedBy }}</span>
               </div>
             </div>
@@ -782,7 +782,7 @@
             <!-- Loading state -->
             <div v-if="historyLoading" class="p-6 flex flex-col items-center justify-center text-slate-400 space-y-2">
               <span class="material-icons animate-spin text-2xl text-amber-600">sync</span>
-              <span class="text-xs font-bold">Memuat riwayat audit terpadu...</span>
+              <span class="text-xs font-bold">Loading unified audit history...</span>
             </div>
 
             <!-- Error state -->
@@ -798,7 +798,7 @@
 
             <!-- Empty state -->
             <div v-else-if="!timelineData.length && !auditHistory.length" class="p-6 text-center text-slate-400">
-              <p class="text-xs font-medium">Belum ada catatan audit atau koreksi log operasi pada transaksi ini.</p>
+              <p class="text-xs font-medium">No audit records or operation log corrections found on this transaction yet.</p>
             </div>
 
             <!-- Unified Timeline List -->
@@ -807,7 +807,7 @@
                 <div class="flex items-center justify-between">
                   <div class="flex items-center space-x-2">
                     <span class="px-2 py-0.5 rounded text-[9px] font-black tracking-wider text-white uppercase font-mono"
-                      :class="item.eventType === 'DATA_CORRECTION' ? 'bg-amber-600' : item.eventType === 'WORKFLOW_REOPEN' ? 'bg-purple-600' : item.eventType === 'ADMIN_VOID' ? 'bg-rose-600' : 'bg-blue-600'">
+                      :class="item.eventType === 'DATA_CORRECTION' ? 'bg-amber-600' : item.eventType === 'WORKFLOW_REOPEN' ? 'bg-[#800057]' : item.eventType === 'ADMIN_VOID' ? 'bg-rose-600' : 'bg-blue-600'">
                       {{ item.eventType ? item.eventType.replace('_', ' ') : (item.action || 'MODIFY') }}
                     </span>
                     <span v-if="item.module" class="font-bold text-slate-700 font-mono text-[11px]">{{ item.module }}</span>
@@ -818,8 +818,8 @@
 
                 <div class="flex items-center justify-between text-[11px] bg-slate-50 p-2 rounded-lg border border-slate-100">
                   <div class="flex items-center gap-2">
-                    <span class="text-slate-500 font-bold">Oleh:</span>
-                    <span class="font-black text-slate-800">{{ item.actor || item.user?.name || item.userId || 'Sistem' }}</span>
+                    <span class="text-slate-500 font-bold">By:</span>
+                    <span class="font-black text-slate-800">{{ item.actor || item.user?.name || item.userId || 'System' }}</span>
                   </div>
                   <div v-if="item.reasonCode" class="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-200/80 text-slate-700 font-bold">
                     {{ item.reasonCode }}
@@ -827,12 +827,12 @@
                 </div>
 
                 <div v-if="item.remark || item.notes || item.reason" class="text-slate-700 text-xs font-medium bg-white p-2 rounded border border-slate-100 shadow-2xs">
-                  <span class="font-black text-slate-900">Keterangan:</span> {{ item.remark || item.notes || item.reason }}
+                  <span class="font-black text-slate-900">Remarks:</span> {{ item.remark || item.notes || item.reason }}
                 </div>
 
                 <!-- Status Transition Details -->
                 <div v-if="item.eventType === 'STATUS_TRANSITION' || (item.oldStatus && item.newStatus)" class="flex items-center gap-2 text-[10px] font-mono bg-blue-50/60 p-2 rounded border border-blue-100">
-                  <span class="text-slate-500 font-bold">Transisi Status:</span>
+                  <span class="text-slate-500 font-bold">Status Transition:</span>
                   <span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-700">{{ getStatusLabel(item.oldStatus, currentTruck?.processType) || 'NONE' }}</span>
                   <span class="material-icons text-xs text-blue-600">arrow_forward</span>
                   <span class="px-1.5 py-0.5 rounded bg-blue-600 text-white font-bold">{{ getStatusLabel(item.newStatus, currentTruck?.processType) }}</span>
@@ -862,11 +862,11 @@
         <div class="px-4 py-2.5 flex justify-between shrink-0" style="background: #FAFBFF; border-top: 1px solid #E8EEF7;">
           <button v-if="authStore.isAdmin && canVoidCurrentTransaction"
             @click="openVoidModal"
-            title="Mengeluarkan transaksi dari operasional tanpa menghapus data historis (Void / Soft-Delete)"
+            title="Remove transaction from active operations without deleting historical data (Void / Soft-Delete)"
             class="group relative overflow-hidden flex items-center space-x-1.5 px-4 py-2 rounded-lg transition-all duration-300 hover:shadow-md active:scale-[0.97]"
             style="background: linear-gradient(135deg, #EF4444, #B91C1C); box-shadow: 0 2px 8px rgba(239,68,68,0.25);">
             <span class="material-icons text-white/90 text-[14px]">block</span>
-            <span class="text-[10px] font-black text-white uppercase tracking-[0.12em]">Void Transaksi</span>
+            <span class="text-[10px] font-black text-white uppercase tracking-[0.12em]">Void Transaction</span>
           </button>
           <div v-else></div>
           <button @click="close" class="group relative overflow-hidden flex items-center space-x-1.5 px-5 py-2 rounded-lg transition-all duration-300 hover:shadow-md active:scale-[0.97]"
@@ -909,7 +909,7 @@
             <div class="flex items-center justify-between border-b border-slate-100 pb-3">
               <div class="flex items-center space-x-2">
                 <span class="material-icons text-amber-600">edit_note</span>
-                <h3 class="text-base font-black text-slate-800">Koreksi Log Operasi (Admin)</h3>
+                <h3 class="text-base font-black text-slate-800">Operation Log Correction (Admin)</h3>
               </div>
               <button @click="showCorrectionModal = false" class="text-slate-400 hover:text-slate-600 transition-colors">
                 <span class="material-icons">close</span>
@@ -926,7 +926,7 @@
             <div v-if="occConflictError" class="p-4 bg-amber-50 border-2 border-amber-400 text-amber-950 rounded-xl text-xs space-y-2">
               <div class="flex items-center gap-2 font-black">
                 <span class="material-icons text-amber-600 text-base">verified_user</span>
-                <span class="uppercase tracking-wide">Konflik Konkurensi (OCC Protect)</span>
+                <span class="uppercase tracking-wide">Concurrency Conflict (OCC Protect)</span>
               </div>
               <p class="font-medium text-slate-700">{{ occConflictError }}</p>
               <div class="flex justify-end pt-1">
@@ -940,109 +940,109 @@
             <div v-if="showSensitiveConfirm" class="p-4 bg-red-50/90 border-2 border-red-300 rounded-xl space-y-3 animate-fade">
               <div class="flex items-center space-x-2 text-red-800 font-black text-xs uppercase tracking-wider">
                 <span class="material-icons text-red-600 text-base">warning</span>
-                <span>Konfirmasi Perubahan Sensitif (Status / Bobot Ekstrim)</span>
+                <span>Confirm Sensitive Change (Status / Extreme Weight)</span>
               </div>
               <p class="text-xs text-slate-700 font-medium leading-relaxed">
-                Anda mendeteksi modifikasi <b>Status Transaksi</b> atau perubahan angka signifikan yang berdampak pada rekonsiliasi tonase. Tindakan ini dicatat permanen dalam Audit Trail (Old/New Value).
+                You have detected a modification to <b>Transaction Status</b> or a significant numeric change that affects tonnage reconciliation. This action is permanently recorded in the Audit Trail (Old/New Value).
               </p>
               <div class="flex justify-end space-x-2 pt-1">
-                <button @click="showSensitiveConfirm = false" type="button" class="px-3 py-1.5 bg-white text-slate-700 font-bold text-xs rounded-lg border border-slate-200 hover:bg-slate-100">Batal</button>
-                <button @click="executeCorrectionSubmission" type="button" class="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-lg shadow-sm">Ya, Lanjutkan Koreksi</button>
+                <button @click="showSensitiveConfirm = false" type="button" class="px-3 py-1.5 bg-white text-slate-700 font-bold text-xs rounded-lg border border-slate-200 hover:bg-slate-100">Cancel</button>
+                <button @click="executeCorrectionSubmission" type="button" class="px-4 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold text-xs rounded-lg shadow-sm">Yes, Proceed with Correction</button>
               </div>
             </div>
 
             <!-- Main Form (Hidden if confirming sensitive change) -->
             <div v-else class="space-y-4">
-              <!-- 0. Jenis Tindakan Koreksi (Action) -->
+              <!-- 0. Correction Action Type -->
               <div class="p-3 bg-amber-50/40 rounded-xl border border-amber-200/80 space-y-2">
                 <label class="block font-bold text-slate-700 text-[11px] uppercase tracking-wider">
-                  Jenis Tindakan Koreksi <span class="text-red-500">*</span>
+                  Correction Action Type <span class="text-red-500">*</span>
                 </label>
                 <div class="grid grid-cols-2 gap-2">
                   <label class="flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer transition-all"
                     :class="correctionForm.action === 'CORRECT_DATA' ? 'border-amber-500 bg-white ring-2 ring-amber-400/20 shadow-2xs' : 'border-slate-200 bg-slate-50/60 hover:bg-white'">
                     <input type="radio" v-model="correctionForm.action" value="CORRECT_DATA" class="mt-0.5 text-amber-600 focus:ring-amber-500" />
                     <div>
-                      <div class="text-xs font-bold text-slate-800">Koreksi Data</div>
-                      <div class="text-[10px] text-slate-500">Ubah nilai timbangan, identitas, atau QC</div>
+                      <div class="text-xs font-bold text-slate-800">Correct Data</div>
+                      <div class="text-[10px] text-slate-500">Modify weighbridge, identity, or QC values</div>
                     </div>
                   </label>
                   <label class="flex items-start gap-2 p-2.5 rounded-lg border cursor-pointer transition-all"
                     :class="correctionForm.action === 'REOPEN_WORKFLOW' ? 'border-amber-500 bg-white ring-2 ring-amber-400/20 shadow-2xs' : 'border-slate-200 bg-slate-50/60 hover:bg-white'">
                     <input type="radio" v-model="correctionForm.action" value="REOPEN_WORKFLOW" class="mt-0.5 text-amber-600 focus:ring-amber-500" />
                     <div>
-                      <div class="text-xs font-bold text-slate-800">Buka Ulang Workflow</div>
-                      <div class="text-[10px] text-slate-500">REOPEN ke tahap sebelumnya</div>
+                      <div class="text-xs font-bold text-slate-800">Reopen Workflow</div>
+                      <div class="text-[10px] text-slate-500">REOPEN to a previous stage</div>
                     </div>
                   </label>
                 </div>
               </div>
 
-              <!-- Explicit Target Tahap REOPEN (hanya jika action === 'REOPEN_WORKFLOW') -->
+              <!-- Explicit Target Stage REOPEN (only when action === 'REOPEN_WORKFLOW') -->
               <div v-if="correctionForm.action === 'REOPEN_WORKFLOW'" class="p-3 bg-amber-50 border border-amber-300 rounded-xl space-y-2 animate-fade">
                 <label class="block font-bold text-amber-900 text-[11px] uppercase tracking-wider">
-                  Target Tahap REOPEN <span class="text-red-500">*</span>
+                  REOPEN Target Stage <span class="text-red-500">*</span>
                 </label>
                 <select v-model="correctionForm.reopenTargetStatus" :disabled="reopenMatrixLoading || !!reopenMatrixError" class="w-full px-3 py-2 rounded-lg border border-amber-300 bg-white text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500 text-xs shadow-2xs disabled:cursor-not-allowed disabled:bg-slate-100">
-                  <option value="" disabled>-- Pilih Target Tahap REOPEN (Wajib) --</option>
+                  <option value="" disabled>-- Select REOPEN Target Stage (Required) --</option>
                   <option v-for="target in allowedReopenTargets" :key="target.value" :value="target.value">
                     {{ target.label }}
                   </option>
                 </select>
-                <p v-if="reopenMatrixLoading" class="text-[10px] text-amber-800 font-medium">Memuat matriks target REOPEN...</p>
+                <p v-if="reopenMatrixLoading" class="text-[10px] text-amber-800 font-medium">Loading REOPEN target matrix...</p>
                 <p v-else-if="reopenMatrixError" class="text-[10px] text-red-700 font-medium">{{ reopenMatrixError }}</p>
                 <p v-else class="text-[10px] text-amber-800 font-medium">
-                  * Matriks target REOPEN untuk tipe proses: <b class="uppercase">{{ currentProcessType }}</b>
+                  * REOPEN target matrix for process type: <b class="uppercase">{{ currentProcessType }}</b>
                 </p>
               </div>
 
-              <!-- 1. Alasan Koreksi (Wajib) -->
+              <!-- 1. Correction Reason (Required) -->
               <div>
-                <label class="block font-bold text-slate-700 mb-1 text-[11px] uppercase tracking-wider">Kategori Alasan Koreksi <span class="text-red-500">*</span></label>
+                <label class="block font-bold text-slate-700 mb-1 text-[11px] uppercase tracking-wider">Correction Reason Category <span class="text-red-500">*</span></label>
                 <select v-model="correctionForm.reasonCategory" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white transition-all text-xs">
-                  <option value="" disabled>-- Pilih Kategori Alasan Koreksi (Wajib) --</option>
-                  <option value="SALAH_INPUT_ANGKA">Salah Input Angka / Penimbangan</option>
-                  <option value="PENYESUAIAN_DOKUMEN">Penyesuaian Dokumen / Surat Jalan</option>
-                  <option value="PERUBAHAN_KONDISI_LAPANGAN">Perubahan Kondisi Aktual di Lapangan</option>
-                  <option value="KOREKSI_STATUS_SENSITIF">Koreksi Status Transaksi (Sensitif)</option>
-                  <option value="LAINNYA">Lainnya (Jelaskan di catatan)</option>
+                  <option value="" disabled>-- Select Correction Reason Category (Required) --</option>
+                  <option value="SALAH_INPUT_ANGKA">Numeric / Weighing Input Error</option>
+                  <option value="PENYESUAIAN_DOKUMEN">Document / Delivery Note (SJ) Adjustment</option>
+                  <option value="PERUBAHAN_KONDISI_LAPANGAN">Actual Field Condition Change</option>
+                  <option value="KOREKSI_STATUS_SENSITIF">Transaction Status Correction (Sensitive)</option>
+                  <option value="LAINNYA">Other (Explain in notes)</option>
                 </select>
               </div>
 
-              <!-- 2. Catatan Singkat (Wajib, min 10 karakter) -->
+              <!-- 2. Brief Notes (Required, min 10 chars) -->
               <div>
                 <div class="flex justify-between items-center mb-1">
-                  <label class="block font-bold text-slate-700 text-[11px] uppercase tracking-wider">Catatan Singkat & Penjelasan <span class="text-red-500">*</span></label>
+                  <label class="block font-bold text-slate-700 text-[11px] uppercase tracking-wider">Brief Notes & Explanation <span class="text-red-500">*</span></label>
                   <span class="text-[10px] font-mono font-bold" :class="correctionForm.remark.trim().length < 10 ? 'text-amber-600' : 'text-emerald-600'">
-                    {{ correctionForm.remark.trim().length }} / min. 10 karakter
+                    {{ correctionForm.remark.trim().length }} / min. 10 chars
                   </span>
                 </div>
-                <textarea v-model="correctionForm.remark" rows="3" placeholder="Jelaskan secara akurat alasan koreksi ini agar dapat diverifikasi Auditor..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white transition-all text-xs"></textarea>
+                <textarea v-model="correctionForm.remark" rows="3" placeholder="Explain accurately why this correction is needed for auditor verification..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 font-medium focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white transition-all text-xs"></textarea>
               </div>
 
-              <!-- 3. Lampiran Bukti Dokumen / Foto (Opsional) -->
+              <!-- 3. Document Evidence Attachment / Photo (Optional) -->
               <div>
-                <label class="block font-bold text-slate-700 mb-1 text-[11px] uppercase tracking-wider">Lampiran Bukti Dokumen <span class="text-slate-400 font-normal">(Opsional)</span></label>
+                <label class="block font-bold text-slate-700 mb-1 text-[11px] uppercase tracking-wider">Document Evidence Attachment <span class="text-slate-400 font-normal">(Optional)</span></label>
                 <div class="flex flex-col gap-2">
-                  <input v-model="correctionForm.evidenceUrl" type="url" placeholder="Reference URL legacy (bukan bukti fisik terverifikasi)" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white transition-all font-mono text-xs" />
-                  <p class="text-[10px] text-slate-500">Bukti fisik resmi harus diunggah sebagai attachment agar ownership dan checksum dapat diverifikasi server.</p>
+                  <input v-model="correctionForm.evidenceUrl" type="url" placeholder="Legacy reference URL (not verified physical evidence)" class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-500 focus:bg-white transition-all font-mono text-xs" />
+                  <p class="text-[10px] text-slate-500">Official physical evidence must be uploaded as an attachment so server ownership and checksum can be verified.</p>
                   <div class="flex items-center justify-between p-2 bg-slate-50 rounded-lg border border-slate-200">
                     <span class="text-[11px] font-bold text-slate-600 flex items-center gap-1">
-                      <span class="material-icons text-sm text-amber-600">upload_file</span> Unggah Bukti Fisik / Foto:
+                      <span class="material-icons text-sm text-amber-600">upload_file</span> Upload Physical Evidence / Photo:
                     </span>
                     <input type="file" @change="handleEvidenceUpload" :disabled="evidenceUploadLoading" class="text-[10px] file:mr-2 file:py-1 file:px-2 file:rounded-md file:border-0 file:text-[10px] file:font-bold file:bg-amber-100 file:text-amber-800 hover:file:bg-amber-200 cursor-pointer disabled:opacity-50" accept="image/jpeg,image/png,application/pdf" />
                   </div>
-                  <span v-if="evidenceUploadLoading" class="text-[10px] font-bold text-amber-700 flex items-center gap-1">Mengunggah dan memverifikasi attachment...</span>
+                  <span v-if="evidenceUploadLoading" class="text-[10px] font-bold text-amber-700 flex items-center gap-1">Uploading and verifying attachment...</span>
                   <span v-if="evidenceUploadError" class="text-[10px] font-bold text-red-700 flex items-center gap-1">
                     {{ evidenceUploadError }}
                   </span>
                   <span v-if="correctionForm.evidencePhoto && correctionForm.evidenceAttachmentId" class="text-[10px] font-bold text-emerald-600 flex items-center gap-1">
-                    ✓ File terlampir: {{ correctionForm.evidencePhoto }} (ID: {{ correctionForm.evidenceAttachmentId }})
+                    ✓ File attached: {{ correctionForm.evidencePhoto }} (ID: {{ correctionForm.evidenceAttachmentId }})
                   </span>
                 </div>
               </div>
 
-              <!-- 4. Target Nilai Koreksi Per Modul (Tabs) -->
+              <!-- 4. Correction Target Values Per Module (Tabs) -->
               <div v-if="correctionForm.action === 'CORRECT_DATA'" class="p-5 bg-slate-50/90 rounded-2xl border border-slate-200/80 space-y-4 shadow-2xs">
                 <div class="space-y-2 border-b border-slate-200/80 pb-3">
                   <div class="flex items-center justify-between">
@@ -1050,9 +1050,9 @@
                       <span class="w-6 h-6 rounded-lg bg-amber-100/80 border border-amber-200 flex items-center justify-center text-amber-700">
                         <span class="material-icons text-sm">tune</span>
                       </span>
-                      <span>Modul Koreksi (Source Data vs Kalkulasi)</span>
+                      <span>Correction Module (Source Data vs Calculation)</span>
                     </h4>
-                    <span class="text-[10px] font-bold text-slate-400">Pilih modul yang akan dikoreksi</span>
+                    <span class="text-[10px] font-bold text-slate-400">Select module to correct</span>
                   </div>
 
                   <!-- Responsive process-aware module tabs -->
@@ -1061,28 +1061,28 @@
                       <button type="button" @click="activeCorrectionTab = 'WEIGHBRIDGE'"
                         :class="activeCorrectionTab === 'WEIGHBRIDGE' ? 'bg-[#4A8BDF] text-white shadow-xs font-black' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-300/40 font-bold'"
                         class="flex-1 min-w-[7rem] py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase">
-                        <span class="material-icons text-sm">scale</span><span>Timbangan</span>
+                        <span class="material-icons text-sm">scale</span><span>Weighbridge</span>
                       </button>
                       <button type="button" @click="activeCorrectionTab = 'IDENTITY'"
                         :class="activeCorrectionTab === 'IDENTITY' ? 'bg-[#4A8BDF] text-white shadow-xs font-black' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-300/40 font-bold'"
                         class="flex-1 min-w-[7rem] py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase">
-                        <span class="material-icons text-sm">badge</span><span>Identitas</span>
+                        <span class="material-icons text-sm">badge</span><span>Identity</span>
                       </button>
                       <button v-if="currentProcessType === 'GBB' && imOriginal.id" type="button" @click="activeCorrectionTab = 'QC_LAB'"
                         :class="activeCorrectionTab === 'QC_LAB' ? 'bg-[#4A8BDF] text-white shadow-xs font-black' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-300/40 font-bold'"
                         class="flex-1 min-w-[7rem] py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase">
-                        <span class="material-icons text-sm">science</span><span>QC Biji GBB</span>
+                        <span class="material-icons text-sm">science</span><span>QC GBB Beans</span>
                       </button>
                       <button v-if="currentProcessType === 'GSP' && !isSolarCommodity && (paCorrectionRecord || paCorrectionAmbiguous)" type="button" @click="activeCorrectionTab = 'QC_PA'"
                         :class="activeCorrectionTab === 'QC_PA' ? 'bg-[#4A8BDF] text-white font-black' : 'text-slate-600 font-bold'"
                         class="flex-1 min-w-[7rem] py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 uppercase">
-                        <span class="material-icons text-sm">biotech</span><span>Hasil Analisa PA GSP</span>
+                        <span class="material-icons text-sm">biotech</span><span>GSP PA Analysis Results</span>
                       </button>
                       <button type="button" @click="activeCorrectionTab = 'QC_SAMPLING'"
                         :class="activeCorrectionTab === 'QC_SAMPLING' ? 'bg-[#4A8BDF] text-white shadow-xs font-black' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-300/40 font-bold'"
                         class="flex-1 min-w-[7rem] py-2 px-2 rounded-lg transition-all flex items-center justify-center gap-1.5 uppercase">
                         <span class="material-icons text-sm">fact_check</span>
-                        <span>{{ currentProcessType === 'GBJ' ? 'QC Kendaraan GBJ' : currentProcessType === 'GSP' ? 'Pra-bongkar GSP' : 'Sampling Awal GBB' }}</span>
+                        <span>{{ currentProcessType === 'GBJ' ? 'GBJ Vehicle QC' : currentProcessType === 'GSP' ? 'GSP Pre-Unloading' : 'GBB Initial Sampling' }}</span>
                       </button>
                     </div>
                   </div>
@@ -1093,45 +1093,45 @@
                   <div class="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                     <!-- Input 1: Gross Weight -->
                     <div class="space-y-1">
-                      <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider">Gross Weight (kg) [Source: {{ weightRecordTypes.gross === 'IN' ? 'Timbangan Masuk (IN)' : 'Timbangan Keluar (OUT)' }}]</label>
+                      <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider">Gross Weight (kg) [Source: {{ weightRecordTypes.gross === 'IN' ? 'Weigh-In (IN)' : 'Weigh-Out (OUT)' }}]</label>
                       <div class="relative">
                         <input v-model.number="correctionForm.grossWeight" type="number"
                           :disabled="!currentGrossRecord"
                           class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 font-mono outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           :class="Number(correctionForm.grossWeight) !== Number(currentGrossWeight) ? 'border-amber-400 ring-4 ring-amber-400/10 bg-amber-50/30' : ''" />
                       </div>
-                      <span class="text-[10px] font-mono font-semibold text-slate-400 block pt-0.5">Current: {{ currentGrossWeight ?? '—' }} kg · {{ currentGrossRecord ? 'record current' : 'record current tidak tersedia' }}</span>
+                      <span class="text-[10px] font-mono font-semibold text-slate-400 block pt-0.5">Current: {{ currentGrossWeight ?? '—' }} kg · {{ currentGrossRecord ? 'current record' : 'current record unavailable' }}</span>
                     </div>
 
                     <!-- Input 2: Tare Weight -->
                     <div class="space-y-1">
-                      <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider">Tare Weight (kg) [Source: {{ weightRecordTypes.tare === 'IN' ? 'Timbangan Masuk (IN)' : 'Timbangan Keluar (OUT)' }}]</label>
+                      <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider">Tare Weight (kg) [Source: {{ weightRecordTypes.tare === 'IN' ? 'Weigh-In (IN)' : 'Weigh-Out (OUT)' }}]</label>
                       <div class="relative">
                         <input v-model.number="correctionForm.tareWeight" type="number"
                           :disabled="!currentTareRecord"
                           class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 font-mono outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           :class="Number(correctionForm.tareWeight) !== Number(currentTareWeight) ? 'border-amber-400 ring-4 ring-amber-400/10 bg-amber-50/30' : ''" />
                       </div>
-                      <span class="text-[10px] font-mono font-semibold text-slate-400 block pt-0.5">Current: {{ currentTareWeight ?? '—' }} kg · {{ currentTareRecord ? 'record current' : 'record current tidak tersedia' }}</span>
+                      <span class="text-[10px] font-mono font-semibold text-slate-400 block pt-0.5">Current: {{ currentTareWeight ?? '—' }} kg · {{ currentTareRecord ? 'current record' : 'current record unavailable' }}</span>
                     </div>
 
                     <!-- Input 3: process-specific warehouse realization -->
                     <div class="space-y-1">
                       <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider">
-                        {{ currentProcessType === 'GSP' ? `Jumlah Diterima (${currentReceivedUnit || '—'})` : currentProcessType === 'GBJ' ? `Jumlah Muat (${currentWarehouseUnit || '—'})` : 'Realisasi Gudang (kg)' }}
+                        {{ currentProcessType === 'GSP' ? `Quantity Received (${currentReceivedUnit || '—'})` : currentProcessType === 'GBJ' ? `Loaded Quantity (${currentWarehouseUnit || '—'})` : 'Warehouse Realization (kg)' }}
                       </label>
                       <div class="relative">
-                        <input v-if="currentProcessType === 'GSP'" v-model="correctionForm.receivedQuantity" type="text" inputmode="decimal" placeholder="contoh: 1234.567"
+                        <input v-if="currentProcessType === 'GSP'" v-model="correctionForm.receivedQuantity" type="text" inputmode="decimal" placeholder="e.g. 1234.567"
                           :disabled="!currentWarehouseRecord || !gspReceivingUnitValid"
                           class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 font-mono outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed" />
-                        <input v-else-if="currentProcessType === 'GBJ'" v-model.number="correctionForm.actualQuantity" type="number" min="0" step="1" :disabled="!gbjWarehouseCorrectionValid" aria-label="Jumlah muat GBJ" class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-bold disabled:bg-slate-100" />
+                        <input v-else-if="currentProcessType === 'GBJ'" v-model.number="correctionForm.actualQuantity" type="number" min="0" step="1" :disabled="!gbjWarehouseCorrectionValid" aria-label="GBJ loaded quantity" class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-bold disabled:bg-slate-100" />
                         <input v-else v-model.number="correctionForm.actualWeight" type="number"
                           :disabled="!currentWarehouseRecord"
                           class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-xs font-bold text-slate-800 font-mono outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                           :class="Number(correctionForm.actualWeight) !== Number(currentActualWeight) ? 'border-amber-400 ring-4 ring-amber-400/10 bg-amber-50/30' : ''" />
                       </div>
                       <span class="text-[10px] font-mono font-semibold text-slate-400 block pt-0.5">
-                        Current: {{ currentProcessType === 'GSP' ? (currentReceivedQuantity ?? '—') : currentProcessType === 'GBJ' ? (currentActualQuantity ?? '—') : (currentActualWeight ?? '—') }} {{ currentProcessType === 'GSP' ? (currentReceivedUnit || '—') : currentProcessType === 'GBJ' ? (currentWarehouseUnit || '—') : 'kg' }} · {{ currentWarehouseRecord ? 'sumber WarehouseProcess current' : 'record WarehouseProcess current tidak tersedia' }}
+                        Current: {{ currentProcessType === 'GSP' ? (currentReceivedQuantity ?? '—') : currentProcessType === 'GBJ' ? (currentActualQuantity ?? '—') : (currentActualWeight ?? '—') }} {{ currentProcessType === 'GSP' ? (currentReceivedUnit || '—') : currentProcessType === 'GBJ' ? (currentWarehouseUnit || '—') : 'kg' }} · {{ currentWarehouseRecord ? 'current WarehouseProcess source' : 'current WarehouseProcess record unavailable' }}
                       </span>
                     </div>
                   </div>
@@ -1141,13 +1141,13 @@
                     <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
                       <div class="flex items-center gap-1.5">
                         <span class="material-icons text-slate-400 text-base">lock</span>
-                        <span class="text-[11px] font-black text-slate-800 uppercase tracking-wider">KALKULASI OTOMATIS SISTEM</span>
+                        <span class="text-[11px] font-black text-slate-800 uppercase tracking-wider">SYSTEM AUTO CALCULATION</span>
                       </div>
                       <span class="text-[9px] font-black text-slate-500 bg-slate-100 px-2.5 py-1 rounded-lg uppercase tracking-wider border border-slate-200/60">SOURCE-DRIVEN</span>
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <!-- Box 1: Net Weight Kalkulasi -->
+                      <!-- Box 1: Calculated Net Weight -->
                       <div class="p-3 bg-slate-50/80 rounded-xl border border-slate-200/70 space-y-1">
                         <div class="text-[9px] font-black text-slate-400 uppercase tracking-widest">NET WEIGHT (GROSS - TARE)</div>
                         <div class="text-lg font-black text-slate-900 font-mono flex items-baseline gap-1">
@@ -1157,16 +1157,16 @@
                         <div class="text-[10px] text-slate-400 font-semibold font-mono">Original Net: {{ currentTruck?.netWeight === null || currentTruck?.netWeight === undefined ? '—' : Number(currentTruck.netWeight).toLocaleString() }} kg</div>
                       </div>
 
-                      <!-- Box 2: Warehouse Realization & Deviasi -->
+                      <!-- Box 2: Warehouse Realization & Deviation -->
                       <div class="p-3 bg-amber-50/50 rounded-xl border border-amber-200/80 space-y-1">
-                        <div class="text-[9px] font-black text-amber-800 uppercase tracking-widest">WAREHOUSE REALIZATION &amp; DEVIASI</div>
+                        <div class="text-[9px] font-black text-amber-800 uppercase tracking-widest">WAREHOUSE REALIZATION &amp; DEVIATION</div>
                         <div class="text-xs font-bold text-amber-900 font-mono">Actual: {{ currentProcessType === 'GSP' ? (correctionForm.receivedQuantity ?? '—') : currentProcessType === 'GBJ' ? (correctionForm.actualQuantity ?? '—') : (correctionForm.actualWeight ?? '—') }} {{ currentProcessType === 'GSP' ? (currentReceivedUnit || '—') : currentProcessType === 'GBJ' ? (currentWarehouseUnit || '—') : 'kg' }}</div>
                         <div class="text-[10px] font-bold font-mono pt-0.5 flex items-center justify-between">
                           <div class="flex items-center gap-1">
-                            <span class="text-slate-500">Deviasi:</span>
-                            <span v-if="currentProcessType !== 'GBB'" class="text-sky-700 font-bold text-[10px]">Jumlah mengikuti unit sumber; tidak dibandingkan dengan net kg</span>
+                            <span class="text-slate-500">Deviation:</span>
+                            <span v-if="currentProcessType !== 'GBB'" class="text-sky-700 font-bold text-[10px]">Quantity follows source unit; not compared against net kg</span>
                             <span v-else-if="isUomMismatch" class="text-sky-700 font-bold text-[10px]">
-                              UOM Berbeda ({{ gspReceiptUnit }})
+                              Different UOM ({{ gspReceiptUnit }})
                             </span>
                             <span v-else-if="currentProcessType !== 'GSP'" :class="isCorrectionDeviationExceeded ? 'text-rose-600 font-black' : 'text-slate-800 font-bold'">
                               {{ correctionDeviationKg === null ? '—' : correctionDeviationKg.toLocaleString() }} kg
@@ -1188,49 +1188,49 @@
                 <div v-if="activeCorrectionTab === 'IDENTITY'" class="space-y-3 animate-fade">
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Nomor Polisi</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">License Plate</label>
                       <input v-model="correctionForm.plateNumber" type="text" placeholder="B 1234 ABC..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono uppercase" :class="correctionForm.plateNumber !== (currentTruck?.plateNumber || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Nama Supir / PIC</label>
-                      <input v-model="correctionForm.driverName" type="text" placeholder="Nama supir..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-semibold" :class="correctionForm.driverName !== (currentTruck?.driverName || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Driver Name / PIC</label>
+                      <input v-model="correctionForm.driverName" type="text" placeholder="Driver name..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-semibold" :class="correctionForm.driverName !== (currentTruck?.driverName || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Vendor / Ekspedisi</label>
-                      <input v-model="correctionForm.vendorName" type="text" placeholder="Nama perusahaan vendor..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-semibold" :class="correctionForm.vendorName !== (currentTruck?.vendorName || currentTruck?.vendor || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Carrier Vendor / Expedition</label>
+                      <input v-model="correctionForm.vendorName" type="text" placeholder="Vendor company name..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-semibold" :class="correctionForm.vendorName !== (currentTruck?.vendorName || currentTruck?.vendor || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                   </div>
 
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Jenis Kendaraan / Armada</label>
-                      <input v-model="correctionForm.vehicleType" type="text" placeholder="Tronton / Wingbox / dll..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-semibold" :class="correctionForm.vehicleType !== (currentTruck?.vehicleType || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Vehicle Type / Fleet</label>
+                      <input v-model="correctionForm.vehicleType" type="text" placeholder="Tronton / Wingbox / etc..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-semibold" :class="correctionForm.vehicleType !== (currentTruck?.vehicleType || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">No. HP Supir / Driver Phone</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Driver Phone</label>
                       <input v-model="correctionForm.driverPhone" type="text" placeholder="08123456789..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.driverPhone !== (currentTruck?.driverPhone || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                   </div>
 
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">No. Surat Jalan / Delivery Note (SJ)</label>
-                      <input v-model="correctionForm.suratJalanNumber" type="text" placeholder="Nomor surat jalan..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.suratJalanNumber !== (currentTruck?.suratJalanNumber || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Delivery Note (SJ) No.</label>
+                      <input v-model="correctionForm.suratJalanNumber" type="text" placeholder="Delivery note number..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.suratJalanNumber !== (currentTruck?.suratJalanNumber || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Logistics PO / No. PO</label>
-                      <input v-model="correctionForm.poNumber" type="text" placeholder="Nomor PO..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.poNumber !== (currentTruck?.poNumber || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Logistics PO / PO No.</label>
+                      <input v-model="correctionForm.poNumber" type="text" placeholder="PO number..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.poNumber !== (currentTruck?.poNumber || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                   </div>
 
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Permit Card / No. VMS</label>
-                      <input v-model="correctionForm.permitCardNumber" type="text" placeholder="Nomor Permit Card / VMS..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.permitCardNumber !== (currentTruck?.permitCardNumber || currentTruck?.permitCard || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Permit Card / VMS No.</label>
+                      <input v-model="correctionForm.permitCardNumber" type="text" placeholder="Permit Card / VMS number..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.permitCardNumber !== (currentTruck?.permitCardNumber || currentTruck?.permitCard || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">No. KTP / ID Number</label>
-                      <input v-model="correctionForm.guestIdNumber" type="text" placeholder="Nomor KTP / Guest ID..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.guestIdNumber !== (currentTruck?.guestIdNumber || currentTruck?.guestId || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">ID Card / KTP Number</label>
+                      <input v-model="correctionForm.guestIdNumber" type="text" placeholder="KTP / Guest ID number..." class="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white focus:ring-2 focus:ring-amber-500 focus:outline-none transition-all text-xs font-mono" :class="correctionForm.guestIdNumber !== (currentTruck?.guestIdNumber || currentTruck?.guestId || '') ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                     </div>
                   </div>
                 </div>
@@ -1239,23 +1239,23 @@
                 <div v-if="activeCorrectionTab === 'QC_LAB' && currentProcessType === 'GBB' && imOriginal.id" class="space-y-3.5 animate-fade">
                   <div class="p-2.5 bg-blue-50/80 border border-blue-200/80 rounded-xl flex items-center gap-2 text-[11px] text-blue-900 font-medium shadow-2xs">
                     <span class="material-icons text-blue-600 text-sm shrink-0">science</span>
-                    <span>Koreksi parameter Quality Analysis (QC Lab) & pengujian mutu material.</span>
+                    <span>Correct Quality Analysis (QC Lab) parameters & material quality testing.</span>
                   </div>
 
                   <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Hasil Status QC Lab</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">QC Lab Status Result</label>
                       <select v-model="correctionForm.imResult" class="w-full pl-3 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer shadow-2xs" :class="correctionForm.imResult !== imOriginal.result ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''">
-                        <option :value="null">Tidak diubah</option>
-                        <option value="APPROVED">APPROVED (Lolos Mutu)</option>
-                        <option value="REJECTED">REJECTED (Ditolak Lab)</option>
-                        <option value="APPROVED_WITH_NOTE">APPROVED WITH NOTE (Konsesi)</option>
+                        <option :value="null">No change</option>
+                        <option value="APPROVED">APPROVED (Quality Passed)</option>
+                        <option value="REJECTED">REJECTED (Lab Rejected)</option>
+                        <option value="APPROVED_WITH_NOTE">APPROVED WITH NOTE (Concession)</option>
                       </select>
                       <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ imOriginal.rawResult || imOriginal.result }}</span>
                     </div>
 
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Kadar Air (% Moisture)</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Moisture (%)</label>
                       <input v-model.number="correctionForm.imMoisture" type="number" step="0.01" placeholder="0.00" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="Number(correctionForm.imMoisture) !== Number(imOriginal.moisture) ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                       <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ imOriginal.moisture }}%</span>
                     </div>
@@ -1267,27 +1267,27 @@
                     </div>
 
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Berat Sample / Biji OK (gr)</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Sample Weight / Good Beans (g)</label>
                       <input v-model.number="correctionForm.imSampleWeight" type="number" step="1" placeholder="0" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="Number(correctionForm.imSampleWeight) !== Number(imOriginal.sampleWeight) ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
-                      <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ imOriginal.sampleWeight }} gr</span>
+                      <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ imOriginal.sampleWeight }} g</span>
                     </div>
 
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Persentase Biji Baik (%)</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Good Beans Percentage (%)</label>
                       <input v-model.number="correctionForm.imGoodBeanPercentage" type="number" step="0.1" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="Number(correctionForm.imGoodBeanPercentage) !== Number(imOriginal.goodBeanPercentage) ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                       <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ imOriginal.goodBeanPercentage }}%</span>
                     </div>
 
                     <div>
-                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Pemeriksaan Bau (Odor) & Warna</label>
+                      <label class="block font-bold text-slate-700 mb-1 text-[11px]">Odor & Color Check</label>
                       <div class="grid grid-cols-2 gap-2">
                         <select v-model="correctionForm.imOdor" class="w-full pl-2.5 pr-6 py-2 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer shadow-2xs" :class="correctionForm.imOdor !== imOriginal.odor ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''">
-                          <option :value="null">Odor: tidak diubah</option>
+                          <option :value="null">Odor: no change</option>
                           <option value="PASS">Odor: PASS</option>
                           <option value="REJECT">Odor: REJECT</option>
                         </select>
                         <select v-model="correctionForm.imColor" class="w-full pl-2.5 pr-6 py-2 rounded-xl border border-slate-200 bg-white text-[11px] font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer shadow-2xs" :class="correctionForm.imColor !== imOriginal.color ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''">
-                          <option :value="null">Color: tidak diubah</option>
+                          <option :value="null">Color: no change</option>
                           <option value="PASS">Color: PASS</option>
                           <option value="REJECT">Color: REJECT</option>
                         </select>
@@ -1297,8 +1297,8 @@
                   </div>
 
                   <div>
-                    <label class="block font-bold text-slate-700 mb-1 text-[11px]">Catatan Defect & Alasan Konsesi Lab</label>
-                    <input v-model="correctionForm.imNotes" type="text" placeholder="Catatan hasil inspeksi material..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-xs text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="correctionForm.imNotes !== imOriginal.notes ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                    <label class="block font-bold text-slate-700 mb-1 text-[11px]">Defect Notes & Lab Concession Reason</label>
+                    <input v-model="correctionForm.imNotes" type="text" placeholder="Material inspection notes..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-xs text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="correctionForm.imNotes !== imOriginal.notes ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                   </div>
                 </div>
 
@@ -1312,58 +1312,58 @@
 
                 <!-- TAB 4: process-specific sampling/read-only source -->
                 <div v-if="activeCorrectionTab === 'QC_SAMPLING'" class="space-y-3.5 animate-fade">
-                  <div class="p-2.5 bg-indigo-50/70 border border-indigo-200/80 rounded-xl flex items-start gap-2 text-[11px] text-indigo-900 font-medium shadow-2xs leading-relaxed">
-                    <span class="material-icons text-indigo-600 text-sm shrink-0">assignment_turned_in</span>
-                    <span v-if="currentProcessType === 'GBB'">Sampling awal GBB hanya memakai tiga parameter: visual, bau, dan estimasi moisture. Checklist gudang tidak dipetakan ke QC Vehicle.</span>
-                    <span v-else-if="currentProcessType === 'GBJ'">QC Vehicle GBJ memiliki lima item resmi. Hasil checklist, bukti, dan keputusan dapat dikoreksi pada record current yang valid; severity tetap mengikuti policy server.</span>
-                    <span v-else-if="currentProcessType === 'GSP'">PA GSP tetap hanya-baca. Hasil pemeriksaan pra-bongkar sembilan item dapat dikoreksi jika sesuai disposisi dan bukti existing. Tidak ada koreksi QC Vehicle legacy untuk GSP.</span>
-                    <span v-else>Process tidak dikenali. Modul QC dinonaktifkan secara fail-closed.</span>
+                  <div class="p-2.5 bg-[#E6F0FA]/70 border border-[#CCE0F5] rounded-xl flex items-start gap-2 text-[11px] text-[#2A4A9F] font-medium shadow-2xs leading-relaxed">
+                    <span class="material-icons text-[#3A6ABF] text-sm shrink-0">assignment_turned_in</span>
+                    <span v-if="currentProcessType === 'GBB'">GBB initial sampling only uses three parameters: visual, odor, and estimated moisture. Warehouse checklist is not mapped to Vehicle QC.</span>
+                    <span v-else-if="currentProcessType === 'GBJ'">GBJ Vehicle QC has five official items. Checklist results, evidence, and decisions can be corrected on valid current records; severity continues to follow server policy.</span>
+                    <span v-else-if="currentProcessType === 'GSP'">GSP PA remains read-only. Nine-item pre-unloading inspection results can be corrected if they match disposition and existing evidence. There is no legacy Vehicle QC correction for GSP.</span>
+                    <span v-else>Unrecognized process. QC module disabled (fail-closed).</span>
                   </div>
 
                   <template v-if="currentProcessType === 'GBB' && qcvOriginal.id">
                   <!-- 1. Form Utama Initial QC Sampling (Bau, Visual, Moisture) -->
-                  <div class="p-3.5 bg-white rounded-2xl border border-indigo-100/90 space-y-3 shadow-2xs">
-                    <div class="flex items-center justify-between border-b border-indigo-50 pb-2">
-                      <h5 class="text-[10px] font-black text-indigo-900 uppercase tracking-widest flex items-center gap-1.5">
-                        <span class="material-icons text-sm text-indigo-600">biotech</span>
+                  <div class="p-3.5 bg-white rounded-2xl border border-[#CCE0F5] space-y-3 shadow-2xs">
+                    <div class="flex items-center justify-between border-b border-[#E6F0FA] pb-2">
+                      <h5 class="text-[10px] font-black text-[#2A4A9F] uppercase tracking-widest flex items-center gap-1.5">
+                        <span class="material-icons text-sm text-[#3A6ABF]">biotech</span>
                         <span>1. Initial QC Sampling (Pre-Unloading)</span>
                       </h5>
-                      <span class="text-[9px] font-mono text-indigo-400 uppercase tracking-wide">3 Parameter Sampling</span>
+                      <span class="text-[9px] font-mono text-[#4A8BDF] uppercase tracking-wide">3 Sampling Parameters</span>
                     </div>
 
                     <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
-                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">Hasil Initial Sampling</label>
+                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">Initial Sampling Result</label>
                         <select v-model="correctionForm.qcvResult" class="w-full pl-3 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer shadow-2xs" :class="correctionForm.qcvResult !== qcvOriginal.result ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''">
-                          <option :value="null">Tidak diubah</option>
-                          <option value="APPROVED">APPROVED (Lolos Sampling)</option>
-                          <option value="REJECTED">REJECTED (Ditolak)</option>
+                          <option :value="null">No change</option>
+                          <option value="APPROVED">APPROVED (Passed Sampling)</option>
+                          <option value="REJECTED">REJECTED (Rejected)</option>
                         </select>
                         <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ qcvOriginal.rawResult || qcvOriginal.result }}</span>
                       </div>
 
                       <div>
-                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">1. Pengecekan Bau (Odor Check)</label>
+                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">1. Odor Check</label>
                         <select v-model="correctionForm.qcvOdor" class="w-full pl-3 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer shadow-2xs" :class="correctionForm.qcvOdor !== qcvOriginal.vehicleOdor ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''">
-                          <option :value="null">Tidak diubah</option>
-                          <option value="PASS">PASS (Bau Normal)</option>
-                          <option value="REJECT">REJECT (Bau Abnormal)</option>
+                          <option :value="null">No change</option>
+                          <option value="PASS">PASS (Normal Odor)</option>
+                          <option value="REJECT">REJECT (Abnormal Odor)</option>
                         </select>
                         <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ qcvOriginal.vehicleOdor }}</span>
                       </div>
 
                       <div>
-                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">2. Pengecekan Visual (Inspection)</label>
+                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">2. Visual Check (Inspection)</label>
                         <select v-model="correctionForm.qcvVisual" class="w-full pl-3 pr-8 py-2 rounded-xl border border-slate-200 bg-white text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all cursor-pointer shadow-2xs" :class="correctionForm.qcvVisual !== qcvOriginal.vehicleCondition ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''">
-                          <option :value="null">Tidak diubah</option>
-                          <option value="PASS">PASS (Visual Normal)</option>
-                          <option value="REJECT">REJECT (Defect Visual)</option>
+                          <option :value="null">No change</option>
+                          <option value="PASS">PASS (Normal Visual)</option>
+                          <option value="REJECT">REJECT (Visual Defect)</option>
                         </select>
                         <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ qcvOriginal.vehicleCondition }}</span>
                       </div>
 
                       <div>
-                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">3. Initial Moisture (% Kadar Air)</label>
+                        <label class="block font-bold text-slate-700 mb-1 text-[11px]">3. Initial Moisture (%)</label>
                         <input v-model.number="correctionForm.qcvMoisture" type="number" step="0.01" placeholder="0.00" class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-mono text-xs font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="Number(correctionForm.qcvMoisture) !== Number(qcvOriginal.moisture) ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
                         <span class="text-[10px] font-mono text-slate-400 block mt-1">Current: {{ qcvOriginal.moisture }}%</span>
                       </div>
@@ -1373,17 +1373,17 @@
                   </template>
 
                   <p v-if="currentProcessType === 'GBB' && !qcvOriginal.id" class="p-3 bg-slate-50 border border-dashed border-slate-200 rounded-xl text-[10px] text-slate-500">
-                    Record current Sampling Awal GBB tidak tersedia atau ambigu. Editor sampling dinonaktifkan agar tidak membuat data sintetis.
+                    Current GBB Initial Sampling record is unavailable or ambiguous. The sampling editor is disabled to avoid creating synthetic data.
                   </p>
 
                   <div v-if="currentProcessType === 'GBJ'" class="space-y-3">
                     <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
                       <div class="flex items-center justify-between gap-2">
                         <div>
-                          <h5 class="text-[10px] font-black text-slate-800 uppercase tracking-widest">Checklist QC Vehicle GBJ</h5>
-                          <p class="mt-1 text-[10px] text-slate-500">Lima item resmi dari record QC Vehicle current. ADMIN dapat mengoreksi nilai yang valid dan seluruh perubahan masuk audit trail.</p>
+                          <h5 class="text-[10px] font-black text-slate-800 uppercase tracking-widest">GBJ Vehicle QC Checklist</h5>
+                          <p class="mt-1 text-[10px] text-slate-500">Five official items from the current Vehicle QC record. ADMIN can correct valid values and all changes are logged to the audit trail.</p>
                         </div>
-                        <span class="shrink-0 text-[9px] font-black uppercase text-slate-400">{{ gbjCorrectionRecord ? 'CURRENT' : 'TIDAK TERSEDIA' }}</span>
+                        <span class="shrink-0 text-[9px] font-black uppercase text-slate-400">{{ gbjCorrectionRecord ? 'CURRENT' : 'UNAVAILABLE' }}</span>
                       </div>
                       <div v-if="gbjChecklistCorrectionValid" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div v-for="(item, index) in gbjCorrectionItems" :key="item.label" class="p-2 rounded-lg border bg-white" :class="item.ok === true ? 'border-emerald-200' : item.ok === false ? 'border-rose-200' : 'border-slate-200'">
@@ -1395,17 +1395,17 @@
                             </select>
                           </div>
                           <div class="mt-1 flex items-center justify-between text-[9px] text-slate-400">
-                            <span>{{ item.severity }} · bukti {{ correctionForm.gbjPhotos?.[index] ? 'tersedia' : 'wajib jika REJECT' }}</span>
-                            <input type="file" accept="image/jpeg,image/png,image/webp" class="min-w-0 max-w-[160px]" :aria-label="`Bukti ${item.label}`" @change="handleGbjCorrectionPhoto($event, index)" />
+                            <span>{{ item.severity }} · evidence {{ correctionForm.gbjPhotos?.[index] ? 'available' : 'required if REJECT' }}</span>
+                            <input type="file" accept="image/jpeg,image/png,image/webp" class="min-w-0 max-w-[160px]" :aria-label="`Evidence ${item.label}`" @change="handleGbjCorrectionPhoto($event, index)" />
                           </div>
                         </div>
                       </div>
-                      <p v-else class="text-[10px] text-slate-500">Record current atau struktur lima item GBJ tidak lengkap/ambigu; editor checklist dinonaktifkan tanpa mengubah data historis.</p>
-                      <p v-if="gbjCorrectionUnknownCount" class="text-[10px] text-amber-700">{{ gbjCorrectionUnknownCount }} item historis dengan label lain tetap dipertahankan; koreksi checklist diblokir agar tidak membuang data tersebut.</p>
+                      <p v-else class="text-[10px] text-slate-500">Current record or five-item GBJ structure is incomplete/ambiguous; checklist editor is disabled without altering historical data.</p>
+                      <p v-if="gbjCorrectionUnknownCount" class="text-[10px] text-amber-700">{{ gbjCorrectionUnknownCount }} historical item(s) with other labels are preserved; checklist correction is blocked to prevent discarding those records.</p>
                       <div v-if="gbjChecklistCorrectionValid" class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
-                        <label class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500 block mb-1">Decision mode</span><select v-model="correctionForm.gbjDecisionMode" class="w-full px-2 py-1 rounded border border-slate-200 text-[10px] font-bold"><option :value="null" disabled>— Pilih keputusan —</option><option value="NORMAL_PASS">NORMAL_PASS</option><option value="APPROVED_WITH_DEVIATION">APPROVED_WITH_DEVIATION</option><option value="REJECTED">REJECTED</option></select></label>
-                        <label class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500 block mb-1">Alasan deviation</span><input v-model="correctionForm.gbjDeviationReason" class="w-full px-2 py-1 rounded border border-slate-200 text-[10px]" placeholder="Minimal 10 karakter untuk deviation" /></label>
-                        <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Result server:</span> {{ gbjCorrectionEffectiveResult }}</div>
+                        <label class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500 block mb-1">Decision mode</span><select v-model="correctionForm.gbjDecisionMode" class="w-full px-2 py-1 rounded border border-slate-200 text-[10px] font-bold"><option :value="null" disabled>— Select decision —</option><option value="NORMAL_PASS">NORMAL_PASS</option><option value="APPROVED_WITH_DEVIATION">APPROVED_WITH_DEVIATION</option><option value="REJECTED">REJECTED</option></select></label>
+                        <label class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500 block mb-1">Deviation reason</span><input v-model="correctionForm.gbjDeviationReason" class="w-full px-2 py-1 rounded border border-slate-200 text-[10px]" placeholder="Minimum 10 characters for deviation" /></label>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Server result:</span> {{ gbjCorrectionEffectiveResult }}</div>
                         <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Has deviation:</span> {{ gbjCorrectionHasDeviation ? 'YES' : 'NO' }}</div>
                       </div>
                     </div>
@@ -1415,15 +1415,15 @@
                     <div class="p-3 bg-slate-50 border border-slate-200 rounded-xl space-y-2">
                       <div class="flex items-center justify-between gap-2">
                         <div>
-                          <h5 class="text-[10px] font-black text-slate-800 uppercase tracking-widest">PA & Pra-bongkar GSP</h5>
-                          <p class="mt-1 text-[10px] text-slate-500">PA dan disposisi PA tetap hanya-baca karena belum memiliki lineage revisi. Pra-bongkar dapat dikoreksi ADMIN hanya jika record Warehouse current dan schema canonical valid.</p>
-                          <p class="mt-1 text-[10px] text-slate-500">Hanya hasil item yang dapat diubah; keputusan keseluruhan, disposisi pra-bongkar, catatan, bukti existing, pemeriksa, dan waktu tetap dipertahankan. NOT OK wajib memiliki catatan dan bukti existing yang valid. Perubahan yang memerlukan disposisi atau bukti baru belum didukung dan akan ditolak.</p>
+                          <h5 class="text-[10px] font-black text-slate-800 uppercase tracking-widest">GSP PA & Pre-Unloading</h5>
+                          <p class="mt-1 text-[10px] text-slate-500">PA and PA dispositions remain read-only because revision lineage is not yet supported. Pre-unloading can be corrected by ADMIN only if the Warehouse record is current and follows the canonical schema.</p>
+                          <p class="mt-1 text-[10px] text-slate-500">Only item results can be modified; overall decision, pre-unloading disposition, notes, existing evidence, inspector, and timestamps remain preserved. NOT OK requires notes and valid existing evidence. Changes requiring a new disposition or new evidence are not yet supported and will be rejected.</p>
                         </div>
                         <span class="shrink-0 text-[9px] font-black uppercase text-slate-400">{{ gspPreUnloadCorrectionValid ? 'EDITABLE' : 'READ-ONLY' }}</span>
                       </div>
                       <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[10px]">
-                        <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Status PA terakhir:</span> {{ latestPaStatusLabel || '—' }}</div>
-                        <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Disposisi:</span> {{ getDispositionActionLabel(latestDisposedPa?.dispositionAction) || '—' }}</div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Latest PA status:</span> {{ latestPaStatusLabel || '—' }}</div>
+                        <div class="p-2 rounded-lg bg-white border border-slate-200"><span class="font-bold text-slate-500">Disposition:</span> {{ getDispositionActionLabel(latestDisposedPa?.dispositionAction) || '—' }}</div>
                       </div>
                       <div v-if="gspPreUnloadCorrectionValid" class="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         <div v-for="(item, index) in gspPreUnloadItems" :key="item.code || index" class="p-2 rounded-lg border bg-white" :class="gspPreUnloadResults[index] === true ? 'border-emerald-200' : gspPreUnloadResults[index] === false ? 'border-rose-200' : 'border-slate-200'">
@@ -1431,31 +1431,31 @@
                           <div v-if="item.notes" class="mt-1 text-[9px] text-slate-500">{{ item.notes }}</div>
                         </div>
                       </div>
-                      <p v-else class="text-[10px] text-slate-500">Record Warehouse current atau checklist canonical sembilan item tidak tersedia; editor dinonaktifkan.</p>
+                      <p v-else class="text-[10px] text-slate-500">Current Warehouse record or nine-item canonical checklist is unavailable; editor is disabled.</p>
                     </div>
                   </div>
 
                   <div v-if="currentProcessType !== 'GBB'" class="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[10px] text-slate-500 leading-relaxed">
-                    <span v-if="currentProcessType === 'GSP'">PA/disposisi tetap read-only karena lineage belum tersedia. Pra-bongkar hanya dapat dikoreksi bila canonical dan current; receiving tetap memakai receivedQuantity dan UOM katalog melalui tab Timbangan.</span>
-                    <span v-else-if="currentProcessType === 'GBJ'">Checklist lima item, result, decision mode, deviation, dan catatan QC Vehicle dapat dikoreksi ADMIN melalui validator canonical dan audit trail.</span>
-                    <span v-else>Data QC tidak tersedia untuk proses yang tidak dikenali.</span>
+                    <span v-if="currentProcessType === 'GSP'">PA/disposition remains read-only because lineage is not yet available. Pre-unloading can only be corrected if canonical and current; receiving continues to use receivedQuantity and catalog UOM via the Weighbridge tab.</span>
+                    <span v-else-if="currentProcessType === 'GBJ'">Five-item checklist, result, decision mode, deviation, and Vehicle QC notes can be corrected by ADMIN through the canonical validator and audit trail.</span>
+                    <span v-else>QC data is unavailable for unrecognized processes.</span>
                   </div>
 
                   <div>
-                    <label class="block font-bold text-slate-700 mb-1 text-[11px]">Catatan Initial QC Sampling / Catatan Koreksi</label>
-                    <input v-if="currentProcessType === 'GBB' || currentProcessType === 'GBJ'" v-model="correctionForm.qcvNotes" type="text" placeholder="Catatan pemeriksaan sampling atau QC Vehicle..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-xs text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="correctionForm.qcvNotes !== qcvOriginal.notes ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
-                    <div v-else class="p-2 rounded-xl bg-slate-100 border border-slate-200 text-[10px] text-slate-500">Catatan QC generik tidak berlaku untuk proses ini.</div>
+                    <label class="block font-bold text-slate-700 mb-1 text-[11px]">Initial QC Sampling Notes / Correction Notes</label>
+                    <input v-if="currentProcessType === 'GBB' || currentProcessType === 'GBJ'" v-model="correctionForm.qcvNotes" type="text" placeholder="Sampling inspection or Vehicle QC notes..." class="w-full px-3 py-2 rounded-xl border border-slate-200 bg-white font-medium text-xs text-slate-800 focus:ring-2 focus:ring-amber-500 transition-all shadow-2xs" :class="correctionForm.qcvNotes !== qcvOriginal.notes ? 'ring-2 ring-amber-400 bg-amber-50/30' : ''" />
+                    <div v-else class="p-2 rounded-xl bg-slate-100 border border-slate-200 text-[10px] text-slate-500">Generic QC notes do not apply to this process.</div>
                   </div>
                 </div>
               </div>
 
               <!-- Footer action -->
               <div class="flex justify-end space-x-2 pt-3 border-t border-slate-100">
-                <button @click="showCorrectionModal = false" type="button" class="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors">Batal</button>
+                <button @click="showCorrectionModal = false" type="button" class="px-4 py-2 text-xs font-bold text-slate-600 hover:bg-slate-100 rounded-lg transition-colors">Cancel</button>
                 <button @click="submitCorrection" type="button" :disabled="correctionLoading" class="px-5 py-2 text-xs font-black text-white bg-amber-600 hover:bg-amber-700 rounded-lg flex items-center space-x-1.5 transition-all shadow-sm active:scale-95 disabled:opacity-50">
                   <span v-if="correctionLoading" class="material-icons animate-spin text-sm">sync</span>
                   <span class="material-icons text-sm" v-else>save</span>
-                  <span>Simpan & Catat Audit</span>
+                  <span>Save & Log Audit</span>
                 </button>
               </div>
             </div>
@@ -1470,7 +1470,7 @@
             <div class="flex items-center justify-between border-b border-slate-100 pb-3">
               <div class="flex items-center space-x-2">
                 <span class="material-icons text-red-600">block</span>
-                <h3 class="text-base font-black text-slate-800">Void Transaksi (Pembatalan Administratif)</h3>
+                <h3 class="text-base font-black text-slate-800">Void Transaction (Administrative Cancellation)</h3>
               </div>
               <button @click="showVoidModal = false" class="text-slate-400 hover:text-slate-600 transition-colors">
                 <span class="material-icons">close</span>
@@ -1480,10 +1480,10 @@
             <div class="p-3 bg-red-50 border border-red-200 text-red-800 rounded-xl text-xs space-y-1">
               <div class="flex items-center gap-1.5 font-black text-red-900">
                 <span class="material-icons text-base text-red-600">info</span>
-                <span>Perhatian Audit & Keamanan</span>
+                <span>Audit & Security Notice</span>
               </div>
               <p class="text-[11px] leading-relaxed">
-                Transaksi akan dikeluarkan dari antrean aktif dan ditandai sebagai <b>DIBATALKAN (VOID)</b>. Seluruh data historis, timbangan, QC, lampiran, dan Audit Trail <b>tetap tersimpan permanen</b> untuk kepatuhan ISO 27001/27002.
+                The transaction will be removed from the active queue and marked as <b>VOIDED</b>. All historical data, weighbridge records, QC results, attachments, and the Audit Trail <b>remain permanently preserved</b> for ISO 27001/27002 compliance.
               </p>
             </div>
 
@@ -1495,32 +1495,32 @@
 
             <form @submit.prevent="executeVoidSubmission" class="space-y-4">
               <div class="space-y-1.5">
-                <label class="block text-xs font-bold text-slate-700">Kode Alasan Void <span class="text-red-500">*</span></label>
+                <label class="block text-xs font-bold text-slate-700">Void Reason Code <span class="text-red-500">*</span></label>
                 <select v-model="voidForm.reasonCode" required class="w-full text-xs font-bold p-2.5 rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-red-500 outline-none">
-                  <option value="" disabled>-- Pilih Alasan Void --</option>
-                  <option value="DUPLICATE_TRANSACTION">DUPLICATE_TRANSACTION (Registrasi Ganda)</option>
-                  <option value="WRONG_REGISTRATION">WRONG_REGISTRATION (Salah Registrasi/Tujuan)</option>
-                  <option value="OPERATOR_INPUT_ERROR">OPERATOR_INPUT_ERROR (Kesalahan Input Operator)</option>
-                  <option value="TEST_DATA">TEST_DATA (Data Uji Coba)</option>
-                  <option value="INVALID_TRANSACTION">INVALID_TRANSACTION (Transaksi Tidak Sah)</option>
-                  <option value="OTHER">OTHER (Alasan Lainnya)</option>
+                  <option value="" disabled>-- Select Void Reason --</option>
+                  <option value="DUPLICATE_TRANSACTION">DUPLICATE_TRANSACTION (Duplicate Registration)</option>
+                  <option value="WRONG_REGISTRATION">WRONG_REGISTRATION (Wrong Registration/Destination)</option>
+                  <option value="OPERATOR_INPUT_ERROR">OPERATOR_INPUT_ERROR (Operator Input Error)</option>
+                  <option value="TEST_DATA">TEST_DATA (Test Data)</option>
+                  <option value="INVALID_TRANSACTION">INVALID_TRANSACTION (Invalid Transaction)</option>
+                  <option value="OTHER">OTHER (Other Reason)</option>
                 </select>
               </div>
 
               <div class="space-y-1.5">
-                <label class="block text-xs font-bold text-slate-700">Penjelasan Lengkap Alasan <span class="text-red-500">*</span></label>
-                <textarea v-model="voidForm.reason" rows="3" required placeholder="Tuliskan keterangan detail mengapa transaksi ini di-void (min. 5 karakter)..."
+                <label class="block text-xs font-bold text-slate-700">Detailed Reason Explanation <span class="text-red-500">*</span></label>
+                <textarea v-model="voidForm.reason" rows="3" required placeholder="Provide detailed explanation of why this transaction is being voided (min. 5 characters)..."
                   class="w-full text-xs p-2.5 rounded-lg border border-slate-300 bg-white focus:ring-2 focus:ring-red-500 outline-none"></textarea>
               </div>
 
               <div class="flex items-center justify-between pt-2 border-t border-slate-100">
                 <span class="text-[10px] font-mono text-slate-400">OCC Rev: #{{ currentTruck?.revision || 1 }}</span>
                 <div class="flex space-x-2">
-                  <button type="button" @click="showVoidModal = false" class="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors">Batal</button>
+                  <button type="button" @click="showVoidModal = false" class="px-4 py-2 text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 rounded-lg transition-colors">Cancel</button>
                   <button type="submit" :disabled="voidLoading || !voidForm.reasonCode || voidForm.reason.trim().length < 5"
                     class="px-4 py-2 text-xs font-black text-white bg-red-600 hover:bg-red-700 disabled:opacity-50 rounded-lg transition-colors flex items-center space-x-1.5 shadow-sm">
                     <span v-if="voidLoading" class="material-icons animate-spin text-sm">sync</span>
-                    <span>{{ voidLoading ? 'Memproses...' : 'Konfirmasi Void Transaksi' }}</span>
+                    <span>{{ voidLoading ? 'Processing...' : 'Confirm Void Transaction' }}</span>
                   </button>
                 </div>
               </div>
@@ -1537,7 +1537,7 @@
         </button>
         <AuthenticatedImage
           :src="activePreviewPhoto || selectedPhoto"
-          alt="Preview Foto Bukti"
+          alt="Evidence Photo Preview"
           img-class="max-w-full max-h-[80vh] object-contain rounded-xl mx-auto shadow-sm"
           wrapper-class="min-w-[280px] min-h-[220px]"
         />
@@ -1601,7 +1601,7 @@ const previewPaCorrection = async (payload) => {
     const response = await qcService.previewPaCorrection(currentTruck.value.id, payload)
     if (epoch === paPreviewEpoch) paCorrectionPreview.value = response?.data?.data || response?.data
   } catch (error) {
-    if (epoch === paPreviewEpoch) paCorrectionPreviewError.value = error?.response?.data?.message || 'Preview koreksi PA gagal. Muat ulang jika revisi berubah.'
+    if (epoch === paPreviewEpoch) paCorrectionPreviewError.value = error?.response?.data?.message || 'PA correction preview failed. Reload if revision changed.'
   } finally {
     if (epoch === paPreviewEpoch) paCorrectionLoading.value = false
   }
@@ -1824,7 +1824,7 @@ const handleGbjCorrectionPhoto = async (event, index) => {
   const file = event.target.files?.[0]
   if (!file) return
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || file.size === 0 || file.size > 2 * 1024 * 1024) {
-    correctionError.value = 'Bukti GBJ wajib gambar JPEG/PNG/WebP, tidak kosong, maksimal 2 MB.'
+    correctionError.value = 'GBJ evidence must be a non-empty JPEG/PNG/WebP image, max 2 MB.'
     event.target.value = ''
     return
   }
@@ -1832,7 +1832,7 @@ const handleGbjCorrectionPhoto = async (event, index) => {
     const photo = await new Promise((resolve, reject) => {
       const reader = new FileReader()
       reader.onload = () => resolve(reader.result)
-      reader.onerror = () => reject(new Error('Bukti foto gagal dibaca.'))
+      reader.onerror = () => reject(new Error('Failed to read photo evidence.'))
       reader.readAsDataURL(file)
     })
     correctionForm.value.gbjPhotos[index] = photo
@@ -1882,7 +1882,7 @@ const gspPreUnloadCorrectionValid = computed(() => {
   const canonicalCodes = canonicalGspChecklistItems.map(item => item.code)
   const validItems = Array.isArray(rawItems) && rawItems.length === canonicalCodes.length && rawItems.every((item, index) =>
     item?.code === canonicalCodes[index] &&
-    item?.label === canonicalGspChecklistItems[index].label &&
+    item?.label === canonicalGspChecklistItems[index].canonicalLabel &&
     ['OK', 'NOT_OK'].includes(String(item?.result)),
   )
   return currentProcessType.value === 'GSP' &&
@@ -2011,11 +2011,11 @@ const paExemption = computed(() => {
 const isSolarCommodity = computed(() => paExemption.value.isExempt)
 
 const reopenTargetLabels = {
-  REGISTERED: 'Registered (Registrasi Utama)',
-  QC_VEHICLE_PENDING: 'QC Vehicle Pending (Menunggu QC Kendaraan)',
-  QC_VEHICLE_PASSED: 'Warehouse Ready (Menunggu Start Gudang)',
-  PA_NOT_REQUIRED: 'Post-Weighin / PA Not Required (Siap Gudang)',
-  INCOMING_CHECK_PENDING: 'Incoming Check Pending (Menunggu QC Material)',
+  REGISTERED: 'Registered (Initial Registration)',
+  QC_VEHICLE_PENDING: 'QC Vehicle Pending (Awaiting Vehicle QC)',
+  QC_VEHICLE_PASSED: 'Warehouse Ready (Awaiting Warehouse Start)',
+  PA_NOT_REQUIRED: 'Post-Weigh-In / PA Not Required (Warehouse Ready)',
+  INCOMING_CHECK_PENDING: 'Incoming Check Pending (Awaiting Material QC)',
 }
 
 const allowedReopenTargets = computed(() => {
@@ -2036,7 +2036,7 @@ const loadReopenMatrix = async () => {
     reopenMatrix.value = await getReopenMatrix()
   } catch (err) {
     reopenMatrix.value = null
-    reopenMatrixError.value = 'Matriks target REOPEN tidak dapat dimuat. Silakan coba lagi.'
+    reopenMatrixError.value = 'Unable to load REOPEN target matrix. Please try again.'
   } finally {
     reopenMatrixLoading.value = false
   }
@@ -2061,13 +2061,13 @@ const handleEvidenceUpload = async (event) => {
 
   const transactionId = currentTruck.value?.id
   if (!transactionId) {
-    evidenceUploadError.value = 'ID transaksi tidak tersedia; lampiran tidak dapat diunggah.'
+    evidenceUploadError.value = 'Transaction ID unavailable; attachment cannot be uploaded.'
     return
   }
 
   const allowedTypes = new Set(['image/jpeg', 'image/png', 'application/pdf'])
   if (!allowedTypes.has(file.type)) {
-    evidenceUploadError.value = 'Format lampiran harus JPEG, PNG, atau PDF.'
+    evidenceUploadError.value = 'Attachment format must be JPEG, PNG, or PDF.'
     return
   }
 
@@ -2079,20 +2079,20 @@ const handleEvidenceUpload = async (event) => {
   try {
     const response = await truckService.uploadAttachment(transactionId, file, {
       module: 'general',
-      description: 'Bukti koreksi Operation Log',
+      description: 'Operation Log correction evidence',
     })
     const payload = response?.data?.data || response?.data || response
     const attachment = payload?.data || payload
     const attachmentId = attachment?.id || payload?.attachmentId
 
     if (!attachmentId) {
-      throw new Error('Respons upload tidak memuat ID attachment yang tervalidasi.')
+      throw new Error('Upload response did not include a validated attachment ID.')
     }
 
     correctionForm.value.evidenceAttachmentId = String(attachmentId)
     correctionForm.value.evidencePhoto = file.name
   } catch (err) {
-    evidenceUploadError.value = err?.response?.data?.message || err?.message || 'Gagal mengunggah lampiran bukti.'
+    evidenceUploadError.value = err?.response?.data?.message || err?.message || 'Failed to upload evidence attachment.'
   } finally {
     evidenceUploadLoading.value = false
   }
@@ -2110,7 +2110,7 @@ const fetchCorrectionHistory = async () => {
     auditHistory.value = resData?.data || []
     attributionData.value = resData?.attribution || null
   } catch (err) {
-    historyError.value = err?.message || 'Gagal memuat riwayat audit'
+    historyError.value = err?.message || 'Failed to load audit history'
     timelineData.value = []
     auditHistory.value = []
     attributionData.value = null
@@ -2163,7 +2163,7 @@ const fetchTruckDetails = async () => {
         gspPaRounds.value = sortPaHistory(paRes.data?.data || paRes.data || [])
       } catch (err) {
         if (requestId === detailRequestSequence.value) {
-          console.warn('Gagal memuat riwayat PA:', err)
+          console.warn('Failed to load PA history:', err)
           gspPaRounds.value = []
         }
       }
@@ -2172,7 +2172,7 @@ const fetchTruckDetails = async () => {
     }
   } catch (err) {
     if (requestId === detailRequestSequence.value) {
-      console.warn('Gagal memuat detail transaksi:', err)
+      console.warn('Failed to load transaction details:', err)
       detailedTruck.value = null
       gspPaRounds.value = []
     }
@@ -2260,31 +2260,31 @@ const openCorrectionModal = () => {
 
 const submitCorrection = () => {
   if (!currentTruck.value?.id || !Number.isInteger(Number(currentTruck.value?.revision)) || Number(currentTruck.value.revision) < 1) {
-    correctionError.value = 'Detail transaksi terbaru belum siap. Segarkan detail sebelum melakukan koreksi.'
+    correctionError.value = 'Latest transaction details are not ready yet. Refresh details before making a correction.'
     return
   }
   if (evidenceUploadLoading.value) {
-    correctionError.value = 'Tunggu hingga unggahan lampiran selesai sebelum menyimpan koreksi.'
+    correctionError.value = 'Wait until attachment upload finishes before saving the correction.'
     return
   }
   if (correctionForm.value.evidenceUrl?.trim().toLowerCase().startsWith('data:')) {
-    correctionError.value = 'Data URI tidak dapat digunakan sebagai bukti resmi. Unggah attachment terverifikasi.'
+    correctionError.value = 'Data URIs cannot be used as official evidence. Please upload a verified attachment.'
     return
   }
   if (paCorrectionLoading.value || (paCorrectionDirty.value && !paCorrectionItem.value)) {
-    correctionError.value = 'Preview dan gunakan koreksi PA terbaru, atau reset pengukuran PA sebelum menyimpan.'
+    correctionError.value = 'Preview and apply the latest PA correction, or reset PA measurements before saving.'
     return
   }
   if (paCorrectionItem.value && correctionForm.value.action === 'REOPEN_WORKFLOW') {
-    correctionError.value = 'Simpan koreksi PA terpisah dari tindakan buka ulang alur.'
+    correctionError.value = 'Save PA correction separately from reopening the workflow.'
     return
   }
   if (!correctionForm.value.reasonCategory) {
-    correctionError.value = 'Kategori / Alasan koreksi wajib dipilih.'
+    correctionError.value = 'Correction category / reason is required.'
     return
   }
   if (!correctionForm.value.remark || correctionForm.value.remark.trim().length < 10) {
-    correctionError.value = 'Catatan singkat koreksi wajib diisi minimal 10 karakter.'
+    correctionError.value = 'Correction summary notes must be at least 10 characters.'
     return
   }
 
@@ -2306,7 +2306,7 @@ const executeCorrectionSubmission = async () => {
   occConflictError.value = null
 
   if (correctionForm.value.action === 'REOPEN_WORKFLOW' && (reopenMatrixError.value || !reopenMatrix.value)) {
-    correctionError.value = reopenMatrixError.value || 'Matriks target REOPEN belum tersedia.'
+    correctionError.value = reopenMatrixError.value || 'REOPEN target matrix is not available yet.'
     correctionLoading.value = false
     return
   }
@@ -2314,7 +2314,7 @@ const executeCorrectionSubmission = async () => {
   try {
     const t = currentTruck.value || {}
     if (!t.id || !Number.isInteger(Number(t.revision)) || Number(t.revision) < 1) {
-      correctionError.value = 'Revision transaksi terbaru tidak tersedia. Segarkan detail sebelum melakukan koreksi.'
+      correctionError.value = 'Latest transaction revision is unavailable. Refresh details before making a correction.'
       correctionLoading.value = false
       return
     }
@@ -2443,14 +2443,14 @@ const executeCorrectionSubmission = async () => {
       action = 'REOPEN_WORKFLOW'
       reopenTargetStatus = correctionForm.value.reopenTargetStatus
       if (!reopenTargetStatus) {
-        correctionError.value = 'Target stage/status untuk REOPEN_WORKFLOW wajib dipilih secara eksplisit.'
+        correctionError.value = 'Target stage/status for REOPEN_WORKFLOW must be selected explicitly.'
         correctionLoading.value = false
         return
       }
     }
 
     if (items.length === 0 && action !== 'REOPEN_WORKFLOW') {
-      correctionError.value = 'Tidak ada perubahan data yang terdeteksi (No-Op). Silakan ubah minimal satu nilai untuk melakukan koreksi.'
+      correctionError.value = 'No data changes detected (No-Op). Please modify at least one value to submit a correction.'
       correctionLoading.value = false
       return
     }
@@ -2473,7 +2473,7 @@ const executeCorrectionSubmission = async () => {
       const status = apiErr?.response?.status
       const msg = apiErr?.response?.data?.message || apiErr?.message || ''
       if (status === 409 || msg.toLowerCase().includes('conflict') || msg.toLowerCase().includes('revision') || msg.toLowerCase().includes('konkurensi')) {
-        occConflictError.value = 'Konflik Konkurensi! Data telah diubah oleh operator/Admin lain (OCC protect). Silakan segarkan data (Refresh) terlebih dahulu.'
+        occConflictError.value = 'Concurrency Conflict! Data has been modified by another operator/Admin (OCC protect). Please refresh the data first.'
         correctionLoading.value = false
         return
       }
@@ -2482,7 +2482,7 @@ const executeCorrectionSubmission = async () => {
 
     const updatedRecord = res?.updatedTx || res?.data?.updatedTx || res?.data || res
     if (!updatedRecord?.id) {
-      throw new Error('Respons koreksi tidak memuat transaksi terbaru.')
+      throw new Error('Correction response did not contain the updated transaction.')
     }
 
     detailedTruck.value = updatedRecord
@@ -2492,7 +2492,7 @@ const executeCorrectionSubmission = async () => {
     await fetchTruckDetails()
     emit('corrected', updatedRecord)
   } catch (err) {
-    correctionError.value = err.gmsMessage || err.response?.data?.message || err.message || 'Gagal menyimpan koreksi (Transaksi dibatalkan secara atomik / fail-closed).'
+    correctionError.value = err.gmsMessage || err.response?.data?.message || err.message || 'Failed to save correction (Transaction aborted atomically / fail-closed).'
   } finally {
     correctionLoading.value = false
   }
@@ -2509,11 +2509,11 @@ const openVoidModal = () => {
 
 const executeVoidSubmission = async () => {
   if (!canVoidCurrentTransaction.value) {
-    voidError.value = 'Transaksi terbaru tidak memenuhi kebijakan Void atau detail belum tersinkron.'
+    voidError.value = 'Latest transaction does not meet the Void policy or details are not yet synced.'
     return
   }
   if (!voidForm.value.reasonCode || voidForm.value.reason.trim().length < 5) {
-    voidError.value = 'Kode alasan dan penjelasan detail (minimal 5 karakter) wajib diisi.'
+    voidError.value = 'Reason code and detailed explanation (minimum 5 characters) are required.'
     return
   }
   voidLoading.value = true
@@ -2526,7 +2526,7 @@ const executeVoidSubmission = async () => {
       expectedRevision: t.revision
     }
     if (!t.id || !Number.isInteger(Number(t.revision)) || Number(t.revision) < 1) {
-      voidError.value = 'Revision transaksi terbaru tidak tersedia. Segarkan detail sebelum melakukan void.'
+      voidError.value = 'Latest transaction revision is unavailable. Refresh details before voiding.'
       return
     }
     payload.expectedRevision = Number(t.revision)
@@ -2539,7 +2539,7 @@ const executeVoidSubmission = async () => {
     emit('voided', latest || { ...t, status: 'CANCELLED', isVoided: true })
     close()
   } catch (err) {
-    voidError.value = err.gmsMessage || err.response?.data?.message || err.message || 'Gagal membatalkan transaksi (Void).'
+    voidError.value = err.gmsMessage || err.response?.data?.message || err.message || 'Failed to void transaction.'
   } finally {
     voidLoading.value = false
   }
@@ -2579,13 +2579,13 @@ const gbjConditionItems = computed(() => {
   const d = gbjDeliveryData.value
   if (!d || !Array.isArray(d.productCondition)) return []
   const labels = [
-    "Menggunakan pallet",
-    "Dalam kondisi baik",
-    "Jenis & jumlah tepat",
-    "Disusun dengan baik"
+    "Using pallet",
+    "In good condition",
+    "Accurate type & quantity",
+    "Neatly arranged"
   ]
   return d.productCondition.map((val, idx) => ({
-    label: labels[idx] || `Kondisi ${idx + 1}`,
+    label: labels[idx] || `Condition ${idx + 1}`,
     checked: val === true
   }))
 })
@@ -2594,13 +2594,13 @@ const gbjDocumentItems = computed(() => {
   const d = gbjDeliveryData.value
   if (!d || !Array.isArray(d.documentAvailability)) return []
   const labels = [
-    "Surat Jalan (SJ)",
-    "Dokumen CoA",
-    "Sertifikat Halal",
-    "Purchasing Order (PO)"
+    "Delivery Note (SJ)",
+    "CoA Document",
+    "Halal Certificate",
+    "Purchase Order (PO)"
   ]
   return d.documentAvailability.map((val, idx) => ({
-    label: labels[idx] || `Dokumen ${idx + 1}`,
+    label: labels[idx] || `Document ${idx + 1}`,
     checked: val === true
   }))
 })
@@ -2616,7 +2616,7 @@ const identityFields = computed(() => {
     ? `#${String(t.dailySequence).padStart(3, '0')}`
     : null
   if (seqVal) {
-    fields.push({ label: 'No. Urut Kedatangan', value: seqVal, highlight: true })
+    fields.push({ label: 'Arrival Queue No.', value: seqVal, highlight: true })
   }
 
   fields.push(
@@ -3041,7 +3041,7 @@ const checklistStatusInfo = computed(() => {
   if (hasIssue) {
     return {
       status: 'ACCEPTED_NOTE',
-      label: 'TERIMA WITH NOTE',
+      label: 'ACCEPT WITH NOTE',
       badgeClass: 'bg-amber-50 text-amber-700 border border-amber-200',
       headerStyle: { background: 'rgba(245, 158, 11, 0.06)' },
       iconStyle: 'color: #D97706',
@@ -3052,7 +3052,7 @@ const checklistStatusInfo = computed(() => {
 
   return {
     status: 'ACCEPTED',
-    label: 'TERIMA',
+    label: 'ACCEPT',
     badgeClass: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
     headerStyle: { background: 'rgba(16, 185, 129, 0.04)' },
     iconStyle: 'color: #059669',
@@ -3121,25 +3121,42 @@ const isRejected = computed(() => {
          t.qcVehicleChecks?.some(c => c.result === 'REJECT')
 })
 
+const firstDefined = (...values) =>
+  values.find((val) => val !== undefined && val !== null && val !== '') ?? null
+
+const gbjWarehouseWeight = computed(() => {
+  const t = currentTruck.value
+  const wh = currentWarehouseRecord.value
+  return firstDefined(
+    wh?.actualWeight,
+    t?.actualWeight,
+    t?.weights?.rollWeight,
+    t?.rollWeight,
+  )
+})
+
 const warehouseRealization = computed(() => {
   const t = currentTruck.value
-  if (!t) return null
-  if (isRejected.value) return null
+  if (!t || isRejected.value) return null
   if (t.processType === 'GBB') {
-    return t.nettoTimbanganRoll !== undefined && t.nettoTimbanganRoll !== null ? t.nettoTimbanganRoll : (t.weights?.nettoTimbanganRoll !== undefined && t.weights?.nettoTimbanganRoll !== null ? t.weights.nettoTimbanganRoll : (t.actualWeight !== undefined && t.actualWeight !== null ? t.actualWeight : (t.weights?.rollWeight !== undefined && t.weights?.rollWeight !== null ? t.weights.rollWeight : (t.rollWeight !== undefined && t.rollWeight !== null ? t.rollWeight : null))))
+    return firstDefined(
+      t.nettoTimbanganRoll,
+      t.weights?.nettoTimbanganRoll,
+      t.actualWeight,
+      t.weights?.rollWeight,
+      t.rollWeight,
+      currentWarehouseRecord.value?.actualWeight,
+    )
   }
   if (t.processType === 'GSP') {
-    const whProcess = currentWarehouseRecord.value
-    if (whProcess?.receivedQuantity !== undefined && whProcess?.receivedQuantity !== null && whProcess?.receivedQuantity !== '') {
-      return whProcess.receivedQuantity
-    }
-    return null
+    return firstDefined(currentWarehouseRecord.value?.receivedQuantity, t.receivedQuantity)
   }
   if (t.processType === 'GBJ') {
-    const whProcess = currentWarehouseRecord.value
-    return whProcess?.actualQuantity !== undefined && whProcess?.actualQuantity !== null
-      ? whProcess.actualQuantity
-      : null
+    return firstDefined(
+      gbjWarehouseWeight.value,
+      currentWarehouseRecord.value?.actualQuantity,
+      t.actualQuantity,
+    )
   }
   return null
 })
@@ -3155,10 +3172,22 @@ const gspReceiptUnit = computed(() => {
   return currentReceivedUnit.value
 })
 
+const effectiveGbjUnit = computed(() => {
+  if (gbjWarehouseWeight.value !== null) return 'KG'
+  const wh = currentWarehouseRecord.value
+  const unit = String(wh?.unit ?? currentTruck.value?.warehouseUnit ?? '').trim().toUpperCase()
+  return unit || 'KG'
+})
+
 const isUomMismatch = computed(() => {
-  if (!isGspProcess.value) return false
-  const catalogUnit = currentTruck.value?.productCatalog?.receiptUnit
-  return !catalogUnit || !currentReceivedUnit.value || String(catalogUnit).toUpperCase() !== currentReceivedUnit.value
+  if (isGspProcess.value) {
+    const catalogUnit = currentTruck.value?.productCatalog?.receiptUnit
+    return !catalogUnit || !currentReceivedUnit.value || String(catalogUnit).toUpperCase() !== currentReceivedUnit.value
+  }
+  if (currentTruck.value?.processType === 'GBJ') {
+    return warehouseRealization.value !== null && effectiveGbjUnit.value !== 'KG'
+  }
+  return false
 })
 
 const formattedRealizationDisplay = computed(() => {
@@ -3167,6 +3196,9 @@ const formattedRealizationDisplay = computed(() => {
   const formattedNum = new Intl.NumberFormat('id-ID').format(Number(val))
   if (isGspProcess.value) {
     return `${formattedNum} ${gspReceiptUnit.value}`
+  }
+  if (currentTruck.value?.processType === 'GBJ') {
+    return `${formattedNum} ${effectiveGbjUnit.value === 'KG' ? 'kg' : effectiveGbjUnit.value}`
   }
   return `${formattedNum} kg`
 })
@@ -3296,11 +3328,11 @@ const statusTonnage = computed(() => {
       return 'PENDING'
     }
     if (tOut > gIn) {
-      return 'ERROR DATA'
+      return 'DATA ERROR'
     }
     const bridgeNet = gIn - tOut
     if (bridgeNet <= 0) {
-      return 'ERROR DATA'
+      return 'DATA ERROR'
     }
     if (whReal === null || whReal === undefined || whReal === '') {
       return 'PENDING'
@@ -3316,11 +3348,11 @@ const statusTonnage = computed(() => {
       return 'PENDING'
     }
     if (tIn > gOut) {
-      return 'ERROR DATA'
+      return 'DATA ERROR'
     }
     const bridgeNet = gOut - tIn
     if (bridgeNet <= 0) {
-      return 'ERROR DATA'
+      return 'DATA ERROR'
     }
     if (whReal === null || whReal === undefined || whReal === '') {
       return 'PENDING'
@@ -3335,12 +3367,12 @@ const statusTonnage = computed(() => {
   if (devPct <= toleranceLimit.value) {
     return 'OK'
   } else {
-    return 'CHECK / INVESTIGASI'
+    return 'CHECK / INVESTIGATE'
   }
 })
 
 const shouldShowAlert = computed(() => {
-  if (statusTonnage.value !== 'CHECK / INVESTIGASI') return false
+  if (statusTonnage.value !== 'CHECK / INVESTIGATE') return false
   return netWeightVarianceObj.value ? netWeightVarianceObj.value.triggerAlert : true
 })
 
@@ -3378,38 +3410,38 @@ const timestampRows = computed(() => {
     const latestPaRound = latestByTestRound(gspPaRounds.value)
     const paTime = isSolar ? 'PA EXEMPT' : (latestPaRound?.testedAt || getTimestampVal('qcEndAt') || getTimestampVal('qcStartAt'));
 
-    // Disposisi Mutu jika OOS (atau NOT APPLICABLE jika compliant/tidak ada OOS)
+    // Quality Disposition if OOS (or NOT APPLICABLE if compliant/no OOS)
     const isDispApplicable = hasGspDisposition.value || t?.status === 'WAITING_GSP_DISPOSITION' || t?.status === 'WAITING_UTILITY_DISPOSITION';
     const dispTime = latestDisposedPa.value?.dispositionAt ||
                      (hasGspDisposition.value ? (getTimestampVal('qcEndAt') || getTimestampVal('updatedAt')) : null);
     const dispVal = isDispApplicable ? (dispTime || getTimestampVal('updatedAt')) : 'NOT APPLICABLE';
 
-    // Checklist Pra-Bongkar (9 parameter)
+    // Pre-Unloading Checklist (9 parameters)
     const whProcess = selectDisplayRecord(t?.warehouseProcesses);
     const checklistTime = whProcess?.startAt || whProcess?.startedAt || getTimestampVal('warehouseStartAt') || null;
 
-    // Disposisi Pra-Bongkar (jika ada NOT OK atau disposisi checklist)
+    // Pre-Unloading Disposition (if any NOT OK or checklist disposition)
     const isChkDispApplicable = hasChecklistDisposition.value || t?.status === 'WAITING_GSP_CHECKLIST_DISPOSITION';
     const chkDispTime = latestChecklistDisposition.value?.decidedAt || (hasChecklistDisposition.value ? getTimestampVal('updatedAt') : null);
     const chkDispVal = isChkDispApplicable ? (chkDispTime || getTimestampVal('updatedAt')) : 'NOT APPLICABLE';
 
-    // Bongkar GSP / Proses Gudang
+    // GSP Unloading / Warehouse Process
     const processTime = (t?.status === 'WAREHOUSE_IN_PROGRESS' || t?.status === 'COMPLETED' || t?.status === 'DISPATCHED' || t?.warehouseEndAt)
       ? (getTimestampVal('warehouseStartAt') || whProcess?.startAt || null)
       : null;
 
-    // Receiving Gudang / Konfirmasi Penerimaan
+    // Warehouse Receiving / Confirmation
     const receivingTime = getTimestampVal('warehouseEndAt') || whProcess?.completedAt || null;
 
     return [
       { label: 'Gate Entry', value: getTimestampVal('gateInAt') },
       { label: 'Weigh In', value: getTimestampVal('weighInAt') },
       { label: isSolar ? 'QC PA (Exempt)' : 'QC PA Lab', value: paTime },
-      { label: 'Disposisi Mutu', value: dispVal },
-      { label: 'Pemeriksaan Pra-Bongkar', value: checklistTime },
-      { label: 'Disposisi Pra-Bongkar', value: chkDispVal },
-      { label: 'Bongkar GSP', value: processTime },
-      { label: 'Receiving Gudang', value: receivingTime },
+      { label: 'Quality Disposition', value: dispVal },
+      { label: 'Pre-Unloading Check', value: checklistTime },
+      { label: 'Pre-Unloading Disposition', value: chkDispVal },
+      { label: 'GSP Unloading', value: processTime },
+      { label: 'Warehouse Receiving', value: receivingTime },
       { label: 'Weigh Out', value: getTimestampVal('weighOutAt') },
       { label: 'Dispatched', value: getTimestampVal('gateOutAt') }
     ];
@@ -3506,15 +3538,15 @@ const formatTimeFull = (isoString) => {
 
 // ================= GSP SPECIFIC COMPUTEDS & HELPERS =================
 const canonicalGspChecklistItems = [
-  { code: 'CLEAN_VEHICLE', label: 'Kendaraan bersih' },
-  { code: 'DOOR_SEAL_GOOD', label: 'Seal pintu kendaraan baik' },
-  { code: 'NO_EXPIRED_GAS_CYLINDER', label: 'Tidak ditemukan tabung gas yang sudah Exp date masa uji berlakunya' },
-  { code: 'ITEMS_NEATLY_ARRANGED', label: 'Barang tertata rapi' },
-  { code: 'NO_PEST_OR_ANIMAL_TRACE', label: 'Tidak ditemukan hama / binatang dan/atau jejak / bekas binatang' },
-  { code: 'GOOD_CLEAN_SEALED', label: 'Barang baik dan bersih serta tersegel' },
-  { code: 'COA_MATCHES_BATCH', label: 'CoA tersedia dan sesuai batchnya' },
-  { code: 'QTY_TYPE_MATCHES_SJ', label: 'Jumlah dan jenis barang sesuai SJ' },
-  { code: 'VEHICLE_NO_LEAK_GOOD', label: 'Kendaraan tidak bocor / kondisi baik' },
+  { code: 'CLEAN_VEHICLE', canonicalLabel: 'Kendaraan bersih', label: 'Vehicle is clean' },
+  { code: 'DOOR_SEAL_GOOD', canonicalLabel: 'Seal pintu kendaraan baik', label: 'Vehicle door seal is intact' },
+  { code: 'NO_EXPIRED_GAS_CYLINDER', canonicalLabel: 'Tidak ditemukan tabung gas yang sudah Exp date masa uji berlakunya', label: 'No expired gas cylinder found beyond inspection validity date' },
+  { code: 'ITEMS_NEATLY_ARRANGED', canonicalLabel: 'Barang tertata rapi', label: 'Goods are neatly arranged' },
+  { code: 'NO_PEST_OR_ANIMAL_TRACE', canonicalLabel: 'Tidak ditemukan hama / binatang dan/atau jejak / bekas binatang', label: 'No pests / animals and/or animal traces found' },
+  { code: 'GOOD_CLEAN_SEALED', canonicalLabel: 'Barang baik dan bersih serta tersegel', label: 'Goods are in good condition, clean, and sealed' },
+  { code: 'COA_MATCHES_BATCH', canonicalLabel: 'CoA tersedia dan sesuai batchnya', label: 'CoA is available and matches the batch' },
+  { code: 'QTY_TYPE_MATCHES_SJ', canonicalLabel: 'Jumlah dan jenis barang sesuai SJ', label: 'Quantity and item type match Delivery Note (SJ)' },
+  { code: 'VEHICLE_NO_LEAK_GOOD', canonicalLabel: 'Kendaraan tidak bocor / kondisi baik', label: 'Vehicle has no leaks / in good condition' },
 ]
 
 const latestChecklistDisposition = computed(() => {
@@ -3540,7 +3572,7 @@ const gspPreUnloadMeta = computed(() => {
   if (!t || t.processType !== 'GSP') return {}
   const whProcess = selectDisplayRecord(t.warehouseProcesses)
   const rawChecklist = whProcess?.checklistItems || t.preUnloadChecklist
-  const inspector = whProcess?.startBy?.name || whProcess?.startedBy?.name || rawChecklist?.inspectedBy?.name || t.warehouseStartBy?.name || 'Tim Gudang GSP'
+  const inspector = whProcess?.startBy?.name || whProcess?.startedBy?.name || rawChecklist?.inspectedBy?.name || t.warehouseStartBy?.name || 'GSP Warehouse Team'
   const inspectedAt = whProcess?.startAt || whProcess?.startedAt || rawChecklist?.inspectedAt || t.warehouseStartAt
   return { inspector, inspectedAt }
 })
@@ -3559,7 +3591,13 @@ const gspPreUnloadItems = computed(() => {
   if (items.length === 0) return []
 
   return canonicalGspChecklistItems.map(canonical => {
-    const matched = items.find(i => (i.code && i.code === canonical.code) || (i.label && i.label.toLowerCase() === canonical.label.toLowerCase()))
+    const matched = items.find(i =>
+      (i.code && i.code === canonical.code) ||
+      (i.label && (
+        i.label.toLowerCase() === canonical.canonicalLabel.toLowerCase() ||
+        i.label.toLowerCase() === canonical.label.toLowerCase()
+      ))
+    )
     const rawResult = String(matched?.result || '').toUpperCase()
     const isOk = matched
       ? rawResult === 'OK' || rawResult === 'PASS' || matched.ok === true
@@ -3583,13 +3621,13 @@ const gspPreUnloadStatus = computed(() => {
   const items = gspPreUnloadItems.value
   if (!items || items.length === 0) {
     return {
-      label: 'BELUM ADA PEMERIKSAAN',
+      label: 'NOT YET INSPECTED',
       badgeClass: 'bg-slate-100 text-slate-600 border border-slate-200'
     }
   }
   if (items.some(i => i.ok === null)) {
     return {
-      label: 'DATA BELUM LENGKAP',
+      label: 'INCOMPLETE DATA',
       badgeClass: 'bg-slate-100 text-slate-600 border border-slate-200'
     }
   }
@@ -3601,7 +3639,7 @@ const gspPreUnloadStatus = computed(() => {
     }
   }
   return {
-    label: hasChecklistDisposition.value ? 'DEFECT (DISPOSISI KONSESI)' : 'ADA DEFECT (NOT OK)',
+    label: hasChecklistDisposition.value ? 'DEFECT (CONCESSION)' : 'DEFECT FOUND (NOT OK)',
     badgeClass: hasChecklistDisposition.value ? 'bg-amber-100 text-amber-800 border border-amber-200' : 'bg-rose-100 text-rose-800 border border-rose-200'
   }
 })
@@ -3635,7 +3673,7 @@ const getPaStatusLabel = (status) => {
   const s = String(status).toUpperCase()
   if (s === 'PASS' || s === 'APPROVED') return 'PASS'
   if (s === 'REJECT' || s === 'REJECTED' || s === 'FAIL') return 'REJECT (OOS)'
-  if (s.includes('NOTE') || s.includes('CONCESSION')) return 'TERIMA DENGAN CATATAN'
+  if (s.includes('NOTE') || s.includes('CONCESSION')) return 'ACCEPT WITH NOTE'
   if (s.includes('RETEST')) return 'RETEST'
   return s
 }
@@ -3643,9 +3681,9 @@ const getPaStatusLabel = (status) => {
 const getDispositionActionLabel = (action) => {
   if (!action) return '-'
   const a = String(action).toUpperCase()
-  if (a === 'ACCEPT_WITH_NOTE') return 'TERIMA DENGAN CATATAN (KONSESI)'
-  if (a === 'REQUEST_RETEST') return 'UJI ULANG (RETEST)'
-  if (a === 'REJECT') return 'TOLAK MUATAN'
+  if (a === 'ACCEPT_WITH_NOTE') return 'ACCEPT WITH NOTE (CONCESSION)'
+  if (a === 'REQUEST_RETEST') return 'REQUEST RETEST'
+  if (a === 'REJECT') return 'REJECT CARGO'
   return a
 }
 

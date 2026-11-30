@@ -81,7 +81,7 @@ describe('GBJ Checklist Decision Production Evaluator (gbjQcFlow.js)', () => {
     expect(res.passed).toBe(true)
     expect(res.result).toBe('PASS')
     expect(res.notOkLabels).toHaveLength(0)
-    expect(res.defaultNotes).toContain('Lolos QC Vehicle Checklist GBJ')
+    expect(res.defaultNotes).toContain('Passed GBJ QC Vehicle Checklist')
   })
 
   it('should evaluate to REJECT when 1 or more items are NOT OK (with photo attached)', () => {

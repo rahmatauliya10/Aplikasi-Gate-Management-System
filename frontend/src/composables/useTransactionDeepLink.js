@@ -24,7 +24,7 @@ export function useTransactionDeepLink({ fetchTrucks, trucks, selectedTruck, sel
     } catch {
       if (request === generation && mounted && id != null) {
         if (String(selectedTruck.value?.id) !== id) selectedTruck.value = null
-        toast.warning('Daftar transaksi belum dapat dimuat. Silakan coba kembali.')
+        toast.warning('Transaction list could not be loaded. Please try again.')
       }
       return
     }
@@ -39,7 +39,7 @@ export function useTransactionDeepLink({ fetchTrucks, trucks, selectedTruck, sel
         return
       }
       selectedTruck.value = null
-      toast.warning('Transaksi tidak tersedia pada antrean ini atau akses Anda tidak tersedia.')
+      toast.warning('Transaction is unavailable in this queue or you do not have access.')
       const query = { ...route.query }
       delete query.transactionId
       await router.replace({ path: route.path, query, hash: route.hash })

@@ -1,5 +1,5 @@
 # Build Stage
-FROM node:22-alpine as build-stage
+FROM node:22-alpine AS build-stage
 WORKDIR /app
 COPY package*.json ./
 RUN npm ci
@@ -12,8 +12,9 @@ ENV VITE_USE_MOCK_API=false
 RUN npm run build
 
 # Production Stage
-FROM nginx:1.27.4-alpine as production-stage
-RUN apk upgrade --no-cache
+FROM nginx:1.27.4-alpine-slim AS production-stage
+RUN sed -i 's/https/http/g' /etc/apk/repositories \
+    && apk upgrade --no-cache
 COPY --from=build-stage /app/dist /usr/share/nginx/html
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 EXPOSE 80

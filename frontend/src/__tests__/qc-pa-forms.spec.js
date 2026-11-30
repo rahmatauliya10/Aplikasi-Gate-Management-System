@@ -15,7 +15,7 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
         },
       })
 
-      expect(wrapper.text()).toContain('Analisis PA — Batubara')
+      expect(wrapper.text()).toContain('PA Analysis — Coal')
       expect(wrapper.text()).toContain('Digital Moisture Analyzer')
       expect(wrapper.text()).not.toContain('ASTM D3302')
 
@@ -45,7 +45,7 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
       await wrapper.find('#select-coal-bahan-pengotor').setValue('Tidak ada kontaminasi batuan maupun tanah')
 
       expect(releaseBtn.attributes('disabled')).toBeUndefined()
-      expect(releaseBtn.text()).toContain('Kirim Hasil Analisis PA')
+      expect(releaseBtn.text()).toContain('Submit PA Analysis Result')
 
       // Click submit
       await releaseBtn.trigger('click')
@@ -86,7 +86,7 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
 
       const retestBtn = wrapper.find('#btn-coal-retest')
       expect(retestBtn.exists()).toBe(true)
-      expect(retestBtn.text()).toContain('Hasil di atas batas — akan dievaluasi untuk Retest')
+      expect(retestBtn.text()).toContain('Result Above Limit — Evaluate for Retest')
       expect(wrapper.find('#btn-coal-release').exists()).toBe(false)
 
       await retestBtn.trigger('click')
@@ -186,7 +186,7 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
       // Assert Round 2 rejection button is displayed
       const rejectBtn = wrapper.find('#btn-coal-reject')
       expect(rejectBtn.exists()).toBe(true)
-      expect(rejectBtn.text()).toContain('Muatan Ditolak (REJECT)')
+      expect(rejectBtn.text()).toContain('Cargo Rejected (REJECT)')
 
       await rejectBtn.trigger('click')
       expect(wrapper.emitted('submit')).toBeTruthy()
@@ -231,14 +231,14 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
       expect(wrapper.find('#btn-pac-release').exists()).toBe(false)
       const oosBtn = wrapper.find('#btn-pac-reject')
       expect(oosBtn.exists()).toBe(true)
-      expect(oosBtn.text()).toContain('OOS — Disposisi Gudang GSP')
+      expect(oosBtn.text()).toContain('OOS — GSP Disposition')
 
       // Fix pH to valid (4.25 in 3.50 - 5.00) -> switches to release button
       await wrapper.find('#input-pac-ph').setValue(4.25)
       const releaseBtn = wrapper.find('#btn-pac-release')
       expect(releaseBtn.exists()).toBe(true)
       expect(wrapper.find('#btn-pac-reject').exists()).toBe(false)
-      expect(releaseBtn.text()).toContain('Kirim Hasil Analisis PA')
+      expect(releaseBtn.text()).toContain('Submit PA Analysis Result')
 
       // Submit
       await releaseBtn.trigger('click')
@@ -317,7 +317,7 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
       expect(wrapper.find('#btn-rapid-release').exists()).toBe(false)
       const oosBtn = wrapper.find('#btn-rapid-reject')
       expect(oosBtn.exists()).toBe(true)
-      expect(oosBtn.text()).toContain('OOS — Disposisi Gudang GSP')
+      expect(oosBtn.text()).toContain('OOS — GSP Disposition')
 
       // Set values strictly greater than boundaries -> switches to release button
       await wrapper.find('#input-rapid-na2o').setValue(35.01)
@@ -328,7 +328,7 @@ describe('QC PA Dynamic Forms Tests - Real Component Contract Tests', () => {
       const releaseBtn = wrapper.find('#btn-rapid-release')
       expect(releaseBtn.exists()).toBe(true)
       expect(wrapper.find('#btn-rapid-reject').exists()).toBe(false)
-      expect(releaseBtn.text()).toContain('Kirim Hasil Analisis PA')
+      expect(releaseBtn.text()).toContain('Submit PA Analysis Result')
 
       // Submit
       await releaseBtn.trigger('click')

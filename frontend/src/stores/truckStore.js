@@ -103,7 +103,7 @@ export const useTruckStore = defineStore('truck', () => {
                 }
             }
             const notificationStore = useNotificationStore();
-            notificationStore.addNotification('Transaksi Dibatalkan (Void)', 'Transaksi berhasil dibatalkan secara administratif. Seluruh riwayat audit dan data tetap tersimpan.', 'warning');
+            notificationStore.addNotification('Transaction Voided', 'Transaction has been administratively voided. All audit history and records remain preserved.', 'warning');
             return updated;
         } catch (err) {
             error.value = err.gmsMessage || getErrorMessage(err);

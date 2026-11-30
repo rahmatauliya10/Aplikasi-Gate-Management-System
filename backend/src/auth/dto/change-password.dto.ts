@@ -9,12 +9,12 @@ export class ChangePasswordDto {
   currentPassword: string;
 
   @ApiProperty({
-    example: 'Correct-Horse-Battery-Staple-2026!',
-    description: 'New password for the user (min 15 chars, NIST SP 800-63B-4)',
+    example: 'SjaGate2026',
+    description: 'New password (8-72 chars, lowercase, uppercase, and digit)',
   })
-  @IsNotEmpty({ message: 'New password is required' })
+  @IsNotEmpty({ message: 'Password baru wajib diisi' })
   @IsString()
-  @MaxLength(128, { message: 'Password cannot exceed 128 characters' })
+  @MaxLength(72, { message: 'Password maksimal 72 karakter' })
   @IsStrongNistPassword()
   newPassword: string;
 

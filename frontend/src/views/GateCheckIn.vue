@@ -70,7 +70,7 @@
       
       <div class="px-5 sm:px-8 py-5 sm:py-6 bg-white/60 backdrop-blur-md border-b border-slate-100 flex flex-col md:flex-row justify-between items-start md:items-center gap-4 z-10 relative">
         <div class="flex items-center space-x-4">
-          <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100 shadow-inner group cursor-help shrink-0">
+          <div class="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-[#E6F0FA] flex items-center justify-center border border-[#CCE0F5] shadow-inner group cursor-help shrink-0">
             <span class="material-icons text-[#4A8BDF] group-hover:scale-125 transition-transform duration-500">pending_actions</span>
           </div>
           <div>
@@ -122,7 +122,7 @@
           >
             <!-- COL 1: Plate Number (Clean Badge) & Arrival Sequence -->
             <div class="w-full md:w-auto flex items-center space-x-2">
-              <span v-if="truck.dailySequence" class="px-1.5 py-0.5 rounded text-[11px] font-semibold font-sans bg-indigo-50 text-indigo-700 border border-indigo-200/80 shrink-0 tabular-nums">
+              <span v-if="truck.dailySequence" class="px-1.5 py-0.5 rounded text-[11px] font-semibold font-sans bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5] shrink-0 tabular-nums">
                 #{{ String(truck.dailySequence).padStart(3, '0') }}
               </span>
               <div class="h-7.5 px-2.5 bg-slate-50 border border-slate-300/80 rounded-md flex items-center justify-center text-slate-800 font-sans font-bold text-xs tracking-wider shadow-2xs group-hover:border-slate-400 group-hover:bg-white transition-colors whitespace-nowrap">
@@ -136,10 +136,10 @@
                 {{ getDisplayVendor(truck) }}
               </span>
               <span v-if="getDriver(truck)" class="text-[11px] text-slate-500 font-normal leading-tight block truncate mt-0.5" :title="getDriver(truck)">
-                Supir: {{ getDriver(truck) }}
+                Driver: {{ getDriver(truck) }}
               </span>
               <span v-else-if="getCargoDescription(truck) && getCargoDescription(truck) !== getDisplayVendor(truck)" class="text-[11px] text-slate-500 font-normal leading-tight block truncate mt-0.5" :title="getCargoDescription(truck)">
-                Muatan: {{ getCargoDescription(truck) }}
+                Cargo: {{ getCargoDescription(truck) }}
               </span>
             </div>
 
@@ -193,8 +193,8 @@
                 <span class="material-icons text-[#4A8BDF] text-base">radar</span>
               </div>
             </div>
-            <p class="text-xs font-semibold text-slate-500 tracking-wider uppercase">Tidak ada pendaftaran aktif</p>
-            <p class="text-xs text-slate-400 mt-1">Memindai kedatangan truk di gerbang security...</p>
+            <p class="text-xs font-semibold text-slate-500 tracking-wider uppercase">No active registrations</p>
+            <p class="text-xs text-slate-400 mt-1">Scanning incoming trucks at security gate...</p>
           </div>
         </transition-group>
       </div>

@@ -17,7 +17,7 @@
             </div>
             <div>
               <h2 class="text-lg sm:text-xl font-black text-[#4A8BDF] tracking-tight">User Guide</h2>
-              <p class="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-widest mt-0.5">Panduan Detail Operasional Aplikasi Gate Management System</p>
+              <p class="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-widest mt-0.5">Detailed Operational Guide for Gate Management System</p>
             </div>
           </div>
           <button @click="close"
@@ -31,32 +31,32 @@
           <!-- Intro -->
           <div class="bg-blue-50/50 border border-blue-100 rounded-xl p-4">
             <p class="text-xs sm:text-sm text-slate-700 font-medium leading-relaxed">
-              Panduan mendalam ini menyajikan seluruh rangkaian langkah operasional jembatan timbang (weighbridge), QC, gudang, dan pos penjagaan (security) pada ekosistem **GMS V6**. Sistem ini dirancang untuk mencegah kecurangan rekonsiliasi material (anti-fraud) melalui pencocokan deviasi berat otomatis serta pengamanan daur hidup akun pengguna secara ketat.
+              This comprehensive guide outlines all operational steps across the weighbridge, QC, warehouse, and security gatehouse in **GMS V6**. The system prevents material reconciliation fraud via automated weight deviation checks and enforces strict user account lifecycle security.
             </p>
           </div>
 
-          <!-- Section 1: Alur Bisnis Utama (GBB, GBJ, GSP) -->
+          <!-- Section 1: Main Business Flows (GBB, GBJ, GSP) -->
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
-              <span class="material-icons text-[#4A8BDF] text-lg">alt_route</span> Detail Alur Bisnis & Tipe Gudang
+              <span class="material-icons text-[#4A8BDF] text-lg">alt_route</span> Business Flows &amp; Warehouse Types
             </h3>
             <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
               <!-- GBB -->
               <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
                 <div class="flex items-center gap-2 border-b pb-1.5">
                   <span class="w-2.5 h-2.5 rounded-full bg-[#4A8BDF]"></span>
-                  <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GBB (Bahan Baku Masuk)</h4>
+                  <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GBB (Incoming Raw Materials)</h4>
                 </div>
                 <p class="text-[10px] text-slate-500 font-medium leading-relaxed">
-                  Digunakan untuk penerimaan material basah atau kering dari supplier (bahan mentah).
+                  Used for receiving wet or dry raw materials from suppliers.
                 </p>
                 <ol class="text-[10px] text-slate-600 font-bold list-decimal pl-4 space-y-1">
-                  <li>Security: Registrasi Check-In</li>
-                  <li>Weighbridge: Timbang Masuk (Bruto)</li>
-                  <li>QC: Inspeksi Uji Kadar/Lab</li>
-                  <li>Warehouse: Bongkar & Konfirmasi</li>
-                  <li>Weighbridge: Timbang Keluar (Tara)</li>
-                  <li>Security: Konfirmasi Gate-Out</li>
+                  <li>Security: Check-In Registration</li>
+                  <li>Weighbridge: Weigh-In (Gross)</li>
+                  <li>QC: Sampling &amp; Lab Quality Inspection</li>
+                  <li>Warehouse: Unloading &amp; Confirmation</li>
+                  <li>Weighbridge: Weigh-Out (Tare)</li>
+                  <li>Security: Gate-Out Confirmation</li>
                 </ol>
               </div>
 
@@ -64,18 +64,18 @@
               <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
                 <div class="flex items-center gap-2 border-b pb-1.5">
                   <span class="w-2.5 h-2.5 rounded-full bg-[#A0006D]"></span>
-                  <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GBJ (Barang Jadi Keluar)</h4>
+                  <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GBJ (Outbound Finished Goods)</h4>
                 </div>
                 <p class="text-[10px] text-slate-500 font-medium leading-relaxed">
-                  Digunakan untuk pengiriman produk jadi keluar dari area pabrik menggunakan armada ekspedisi.
+                  Used for dispatching finished goods out of the plant using carrier fleets.
                 </p>
                 <ol class="text-[10px] text-slate-600 font-bold list-decimal pl-4 space-y-1">
-                  <li>Security: Registrasi Check-In</li>
-                  <li>Weighbridge: Timbang Masuk (Tara / Kosong)</li>
-                  <li>QC: Cek Kesiapan Fisik Truk</li>
-                  <li>Warehouse: Pemuatan Barang (Loading)</li>
-                  <li>Weighbridge: Timbang Keluar (Bruto / Berisi)</li>
-                  <li>Security: Konfirmasi Gate-Out</li>
+                  <li>Security: Check-In Registration</li>
+                  <li>Weighbridge: Weigh-In (Tare / Empty)</li>
+                  <li>QC: Truck Physical Readiness Check</li>
+                  <li>Warehouse: Goods Loading</li>
+                  <li>Weighbridge: Weigh-Out (Gross / Loaded)</li>
+                  <li>Security: Gate-Out Confirmation</li>
                 </ol>
               </div>
 
@@ -83,46 +83,47 @@
               <div class="bg-white p-4 rounded-xl border border-slate-200 shadow-sm space-y-2">
                 <div class="flex items-center gap-2 border-b pb-1.5">
                   <span class="w-2.5 h-2.5 rounded-full bg-emerald-500"></span>
-                  <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GSP (Suku Cadang & Logistik)</h4>
+                  <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GSP (Spare Parts &amp; Auxiliaries)</h4>
                 </div>
                 <p class="text-[10px] text-slate-500 font-medium leading-relaxed">
-                  Digunakan untuk penerimaan atau pengeluaran logistik internal non-produksi (mesin, sparepart, ATK).
+                  Used for receiving utility, fuel, chemical, spare-part, and supporting logistics materials.
                 </p>
                 <ol class="text-[10px] text-slate-600 font-bold list-decimal pl-4 space-y-1">
-                  <li>Security: Registrasi Check-In</li>
-                  <li>Weighbridge: Timbang Masuk (Pilihan)</li>
-                  <li>Warehouse: Bongkar / Muat & Cek Surat</li>
-                  <li>Weighbridge: Timbang Keluar (Pilihan)</li>
-                  <li>Security: Konfirmasi Gate-Out</li>
+                  <li>Security: Check-In Registration</li>
+                  <li>Weighbridge: Weigh-In</li>
+                  <li>QC: Product Analysis (PA) if required</li>
+                  <li>Warehouse: Pre-Unloading Check &amp; Receiving</li>
+                  <li>Weighbridge: Weigh-Out</li>
+                  <li>Security: Gate-Out Confirmation</li>
                 </ol>
               </div>
             </div>
           </div>
 
-          <!-- Section 2: Panduan Berdasarkan Role -->
+          <!-- Section 2: Role-Based Guide -->
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
-              <span class="material-icons text-[#A0006D] text-lg">groups</span> Pembagian Tugas & Tanggung Jawab Role
+              <span class="material-icons text-[#A0006D] text-lg">groups</span> Role Tasks &amp; Responsibilities
             </h3>
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
               <!-- Security -->
               <div class="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
                 <div class="bg-slate-50 px-4 py-2.5 border-b border-slate-100 flex items-center gap-2">
                   <span class="material-icons text-[#4A8BDF]">security</span>
-                  <h4 class="text-xs sm:text-sm font-black text-slate-800">1. Security (Petugas Gate Pos)</h4>
+                  <h4 class="text-xs sm:text-sm font-black text-slate-800">1. Security (Gatehouse Officer)</h4>
                 </div>
                 <div class="p-4 space-y-2.5 text-[11px] text-slate-600 font-medium">
-                  <p class="font-bold text-slate-800">Prosedur Check-In Kendaraan:</p>
+                  <p class="font-bold text-slate-800">Vehicle Check-In Procedure:</p>
                   <ul class="list-disc pl-4 space-y-1">
-                    <li>Periksa kelengkapan fisik pengemudi (SIM, Surat Jalan, PO).</li>
-                    <li>Input pelat nomor secara presisi (contoh: **B1234XYZ** tanpa spasi).</li>
-                    <li>Pilih jenis gudang tujuan proses (**GBB**, **GBJ**, atau **GSP**).</li>
-                    <li>Jika pelat nomor memicu tanda *Duplicate Active*, tolak check-in dan minta armada tersebut menyelesaikan antrean sebelumnya.</li>
+                    <li>Verify driver documents (License, Delivery Note, PO).</li>
+                    <li>Enter the license plate accurately (example: **B1234XYZ** without spaces).</li>
+                    <li>Select the destination warehouse process type (**GBB**, **GBJ**, or **GSP**).</li>
+                    <li>If the plate triggers a *Duplicate Active* flag, deny check-in until the previous queue finishes.</li>
                   </ul>
-                  <p class="font-bold text-slate-800 mt-2 border-t pt-2">Prosedur Check-Out Kendaraan:</p>
+                  <p class="font-bold text-slate-800 mt-2 border-t pt-2">Vehicle Check-Out Procedure:</p>
                   <ul class="list-disc pl-4 space-y-1">
-                    <li>Hanya izinkan Check-Out jika status transaksi adalah **WEIGH_OUT_DONE**.</li>
-                    <li>Verifikasi segel pintu truk (jika dipasang) sebelum melepas palang pintu gerbang keluar.</li>
+                    <li>Only allow Check-Out when the transaction status is **WEIGH_OUT_DONE**.</li>
+                    <li>Verify truck door seals (if applied) before releasing the exit gate.</li>
                   </ul>
                 </div>
               </div>
@@ -130,16 +131,16 @@
               <!-- Weighbridge Operator -->
               <div class="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
                 <div class="bg-slate-50 px-4 py-2.5 border-b border-slate-100 flex items-center gap-2">
-                  <span class="material-icons text-indigo-500">scale</span>
-                  <h4 class="text-xs sm:text-sm font-black text-slate-800">2. Operator Jembatan Timbang (Weighbridge)</h4>
+                  <span class="material-icons text-[#3A6ABF]">scale</span>
+                  <h4 class="text-xs sm:text-sm font-black text-slate-800">2. Weighbridge Operator</h4>
                 </div>
                 <div class="p-4 space-y-2.5 text-[11px] text-slate-600 font-medium">
-                  <p class="font-bold text-slate-800">Prosedur Timbang Masuk & Keluar:</p>
+                  <p class="font-bold text-slate-800">Weigh-In &amp; Weigh-Out Procedure:</p>
                   <ul class="list-disc pl-4 space-y-1">
-                    <li>Pastikan ban kendaraan berada sepenuhnya di atas jembatan timbang (sensor tidak terhalang).</li>
-                    <li>Input berat kendaraan sesuai dengan tampilan indikator timbangan digital.</li>
-                    <li>Sistem memvalidasi berat tara harus lebih ringan dari berat bruto: `Tare Weight < Gross Weight`.</li>
-                    <li>**Deteksi Fraud Otomatis:** Sistem menghitung `Deviation = |Net Weight - Actual Weight|`. Deviasi **> 2%** memicu notifikasi Warning, sedangkan **> 5%** memicu status Critical Alert dan otomatis tercatat di audit log.</li>
+                    <li>Ensure all vehicle tires are fully on the weighbridge platform (sensors unobstructed).</li>
+                    <li>Enter vehicle weight according to the digital scale indicator reading.</li>
+                    <li>The system enforces tare weight strictly lighter than gross weight: `Tare Weight < Gross Weight`.</li>
+                    <li>**Auto Fraud Detection:** The system computes `Deviation = |Net Weight - Actual Weight|`. Deviation **&gt; 2%** triggers a Warning, while **&gt; 5%** triggers a Critical Alert logged in the audit trail.</li>
                   </ul>
                 </div>
               </div>
@@ -151,12 +152,12 @@
                   <h4 class="text-xs sm:text-sm font-black text-slate-800">3. Quality Control (QC Inspector)</h4>
                 </div>
                 <div class="p-4 space-y-2.5 text-[11px] text-slate-600 font-medium">
-                  <p class="font-bold text-slate-800">Prosedur Inspeksi Mutu & Kesiapan:</p>
+                  <p class="font-bold text-slate-800">Quality &amp; Readiness Inspection Procedure:</p>
                   <ul class="list-disc pl-4 space-y-1">
-                    <li>Lakukan inspeksi fisik muatan (untuk bahan baku) atau kebersihan bak truk (untuk barang jadi).</li>
-                    <li>Input hasil analisis lab (kadar air, benda asing, dll) secara objektif.</li>
-                    <li>Tentukan keputusan hasil pemeriksaan: **Passed (Lolos)** atau **Rejected (Ditolak)**.</li>
-                    <li>Jika berstatus ditolak, wajib menginput alasan penolakan secara jelas dan melampirkan foto bukti kondisi fisik muatan.</li>
+                    <li>Perform cargo physical sampling (raw materials) or truck box cleanliness checks (finished goods).</li>
+                    <li>Input lab test parameters (moisture, foreign matter, PA values) objectively.</li>
+                    <li>Record inspection decision: **Passed** or **Rejected**.</li>
+                    <li>If rejected, clearly document the rejection reason and attach supporting photo proof where required.</li>
                   </ul>
                 </div>
               </div>
@@ -165,106 +166,106 @@
               <div class="bg-white border border-slate-200 rounded-xl overflow-hidden shadow-sm">
                 <div class="bg-slate-50 px-4 py-2.5 border-b border-slate-100 flex items-center gap-2">
                   <span class="material-icons text-amber-500">warehouse</span>
-                  <h4 class="text-xs sm:text-sm font-black text-slate-800">4. Operator Gudang (Warehouse)</h4>
+                  <h4 class="text-xs sm:text-sm font-black text-slate-800">4. Warehouse Operator</h4>
                 </div>
                 <div class="p-4 space-y-2.5 text-[11px] text-slate-600 font-medium">
-                  <p class="font-bold text-slate-800">Prosedur Bongkar & Muat Barang:</p>
+                  <p class="font-bold text-slate-800">Loading &amp; Unloading Procedure:</p>
                   <ul class="list-disc pl-4 space-y-1">
-                    <li>Klik **Start Loading / Unloading** saat aktivitas fisik dimulai di ramp/dock gudang.</li>
-                    <li>Periksa dokumen fisik surat jalan pengantar barang bawaan armada.</li>
-                    <li>Input jumlah bag/tonase aktual yang diterima atau dimuat ke dalam truk.</li>
-                    <li>Unggah lampiran foto kondisi barang, lalu klik **Complete Warehouse**.</li>
+                    <li>Click **Start Loading / Unloading** when physical dock activity begins.</li>
+                    <li>Verify the carrier's physical delivery note (SJ) documents.</li>
+                    <li>Input the actual bag count or quantity received or loaded onto the truck.</li>
+                    <li>Attach photo evidence of cargo condition if required, then click **Complete Warehouse**.</li>
                   </ul>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Section 3: Keamanan Sandi & Sesi Akun -->
+          <!-- Section 3: Password & Account Session Security -->
           <div class="space-y-3">
             <h3 class="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
-              <span class="material-icons text-rose-500 text-lg">admin_panel_settings</span> Kebijakan Keamanan Akun & Daur Hidup Sandi
+              <span class="material-icons text-rose-500 text-lg">admin_panel_settings</span> Account Security Policy &amp; Password Lifecycle
             </h3>
             <div class="bg-white border border-slate-200 rounded-xl shadow-sm p-4 text-[11px] font-medium space-y-2.5 leading-relaxed text-slate-600">
               <div class="flex items-start gap-2">
                 <span class="material-icons text-rose-500 text-sm mt-0.5">security_update_warning</span>
                 <div>
-                  <b>Ganti Password Wajib (Forced Password Change):</b> 
-                  Akun baru atau akun yang baru di-reset oleh administrator akan ditandai dengan bendera `mustChangePassword=true`. Rute operasional Anda akan diblokir sementara sebelum Anda melakukan penggantian kata sandi pada login pertama kali.
+                  <b>Forced Password Change:</b> 
+                  New accounts or accounts reset by an administrator are flagged with `mustChangePassword=true`. Operational routes are blocked until you update your password on first login.
                 </div>
               </div>
               <div class="flex items-start gap-2">
                 <span class="material-icons text-amber-500 text-sm mt-0.5">key</span>
                 <div>
-                  <b>Validasi Kompleksitas Sandi:</b> 
-                  Kata sandi baru tidak boleh sama dengan kata sandi sebelumnya. Disarankan menggunakan kombinasi minimal 8 karakter yang mengandung huruf besar, huruf kecil, angka, dan simbol khusus demi mencegah peretasan akun.
+                  <b>Password Complexity Policy:</b> 
+                  Your new password must differ from the current password, contain 8–72 characters, and include lowercase (a-z), uppercase (A-Z), and numeric (0-9) characters.
                 </div>
               </div>
               <div class="flex items-start gap-2">
-                <span class="material-icons text-indigo-500 text-sm mt-0.5">hourglass_empty</span>
+                <span class="material-icons text-[#3A6ABF] text-sm mt-0.5">hourglass_empty</span>
                 <div>
-                  <b>Masa Berlaku Sandi Sementara:</b> 
-                  Kata sandi sementara yang diberikan oleh administrator secara default akan kedaluwarsa dalam **24 jam**. Harap segera gunakan kata sandi tersebut sebelum hangus.
+                  <b>Temporary Password Validity:</b> 
+                  Temporary passwords issued by an administrator expire by default after **24 hours**. Use and replace the temporary password before expiry.
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Section 4: Tips Troubleshooting & Kontak Administrator -->
+          <!-- Section 4: Troubleshooting Tips & Admin Contact -->
           <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
             <!-- Tips -->
             <div class="space-y-3">
               <h3 class="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
-                <span class="material-icons text-amber-500 text-lg">lightbulb</span> Tips Operasional Harian
+                <span class="material-icons text-amber-500 text-lg">lightbulb</span> Daily Operational Tips
               </h3>
               <ul class="list-disc pl-5 text-[11px] text-slate-600 font-medium space-y-2 bg-white border border-slate-200 rounded-xl shadow-sm p-4 h-[180px] overflow-y-auto">
-                <li>Lakukan pengecekan konektivitas jaringan lokal timbangan sebelum memulai shift.</li>
-                <li>Dilarang me-refresh halaman web saat proses submit data timbang/gudang sedang berputar (loading).</li>
-                <li>Gunakan browser Google Chrome versi terbaru demi kestabilan rendering peta antrean.</li>
-                <li>Setiap file screenshot atau dokumen wajib dikompres jika ukurannya melebihi batas sistem 10 MB.</li>
-                <li>Jika rute menu menghilang, periksa kembali apakah role akun Anda berubah, lalu lakukan relogin.</li>
+                <li>Verify local weighbridge network connectivity before starting your shift.</li>
+                <li>Do not refresh the page while weighbridge or warehouse data submission is loading.</li>
+                <li>Use the latest Google Chrome browser for optimal queue board and modal rendering.</li>
+                <li>Compress any screenshot or document exceeding the 10 MB system upload limit.</li>
+                <li>If menu routes disappear, check whether your account role changed and log in again.</li>
               </ul>
             </div>
 
             <!-- Troubleshooting -->
             <div class="space-y-3">
               <h3 class="text-xs sm:text-sm font-black text-slate-800 uppercase tracking-widest flex items-center gap-2">
-                <span class="material-icons text-red-500 text-lg">build</span> Tabel Solusi Kendala Cepat
+                <span class="material-icons text-red-500 text-lg">build</span> Quick Troubleshooting Guide
               </h3>
               <div class="overflow-x-auto border border-slate-200 rounded-xl shadow-sm bg-white h-[180px] custom-scrollbar overflow-y-auto">
                 <table class="w-full text-[11px] text-left">
                   <thead class="bg-slate-50 font-black text-slate-600 uppercase sticky top-0">
                     <tr>
-                      <th class="px-3 py-2 border-b">Masalah</th>
-                      <th class="px-3 py-2 border-b">Kemungkinan</th>
-                      <th class="px-3 py-2 border-b">Solusi</th>
+                      <th class="px-3 py-2 border-b">Issue</th>
+                      <th class="px-3 py-2 border-b">Possible Cause</th>
+                      <th class="px-3 py-2 border-b">Solution</th>
                     </tr>
                   </thead>
                   <tbody class="text-slate-600 font-medium divide-y divide-slate-100">
                     <tr>
-                      <td class="px-3 py-2">Akun terkunci</td>
-                      <td class="px-3 py-2">Salah kata sandi > 5x</td>
-                      <td class="px-3 py-2">Hubungi Admin untuk reset</td>
+                      <td class="px-3 py-2">Account locked</td>
+                      <td class="px-3 py-2">Wrong password &gt; 5x</td>
+                      <td class="px-3 py-2">Contact Admin for reset</td>
                     </tr>
                     <tr>
                       <td class="px-3 py-2">Error 403 Forbidden</td>
-                      <td class="px-3 py-2">Role akses terlarang</td>
-                      <td class="px-3 py-2">Minta admin cek setelan role</td>
+                      <td class="px-3 py-2">Insufficient role access</td>
+                      <td class="px-3 py-2">Ask admin to verify role permissions</td>
                     </tr>
                     <tr>
-                      <td class="px-3 py-2">Scale Reading tidak terbaca</td>
-                      <td class="px-3 py-2">Kabel serial timbangan lepas</td>
-                      <td class="px-3 py-2">Kencangkan kabel COM/USB timbangan</td>
+                      <td class="px-3 py-2">Scale reading unavailable</td>
+                      <td class="px-3 py-2">Scale serial cable loose</td>
+                      <td class="px-3 py-2">Secure COM/USB scale cable</td>
                     </tr>
                     <tr>
-                      <td class="px-3 py-2">Upload Gagal</td>
-                      <td class="px-3 py-2">Ukuran file melebihi 10MB</td>
-                      <td class="px-3 py-2">Kompres gambar ke resolusi lebih rendah</td>
+                      <td class="px-3 py-2">Upload failed</td>
+                      <td class="px-3 py-2">File exceeds 10MB</td>
+                      <td class="px-3 py-2">Compress image to lower resolution</td>
                     </tr>
                     <tr>
-                      <td class="px-3 py-2">Sesi login habis tiba-tiba</td>
-                      <td class="px-3 py-2">Token akses kedaluwarsa</td>
-                      <td class="px-3 py-2">Sistem otomatis meminta relogin</td>
+                      <td class="px-3 py-2">Unexpected session timeout</td>
+                      <td class="px-3 py-2">Access token expired</td>
+                      <td class="px-3 py-2">Sign in again when prompted</td>
                     </tr>
                   </tbody>
                 </table>
@@ -279,12 +280,12 @@
           style="background: #FAFBFF; border-top: 1px solid #E8EEF7;">
           <p class="text-[10px] sm:text-[11px] text-slate-500 font-medium italic text-center sm:text-left flex items-center">
             <span class="material-icons text-amber-500 text-[14px] mr-1.5">info</span>
-            Butuh bantuan teknis lebih lanjut? Hubungi Admin Utama: 
+            Need further technical assistance? Contact Lead Admin: 
             <a href="mailto:rahmat.auliya@kapalapi.co.id?subject=GMS%20Support%20Request" class="text-[#4A8BDF] font-bold hover:underline ml-1">rahmat.auliya@kapalapi.co.id</a>
           </p>
           <button @click="close" class="w-full sm:w-auto group relative overflow-hidden flex justify-center items-center space-x-1.5 px-6 py-2.5 rounded-xl transition-all duration-300 hover:shadow-md active:scale-[0.97]"
             style="background: linear-gradient(135deg, #4A8BDF, #3A6ABF); box-shadow: 0 4px 12px rgba(74,139,223,0.25);">
-            <span class="text-xs font-black text-white uppercase tracking-widest">Mengerti</span>
+            <span class="text-xs font-black text-white uppercase tracking-widest">Got It</span>
           </button>
         </div>
 

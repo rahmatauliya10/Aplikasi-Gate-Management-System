@@ -28,22 +28,22 @@ export function resolveConfiguredApiOrigin(rawBaseUrl = import.meta.env.VITE_API
   const effectiveConfig = rawBaseUrl === undefined || rawBaseUrl === null ? '/api' : rawBaseUrl
 
   if (typeof effectiveConfig !== 'string') {
-    throw new Error('Konfigurasi VITE_API_BASE_URL tidak valid: harus berupa string.')
+    throw new Error('Invalid VITE_API_BASE_URL configuration: must be a string.')
   }
 
   if (/[\0\r\n\t\\]/.test(effectiveConfig)) {
-    throw new Error('Konfigurasi VITE_API_BASE_URL tidak valid: karakter kontrol atau backslash tidak diizinkan.')
+    throw new Error('Invalid VITE_API_BASE_URL configuration: control characters or backslashes are not allowed.')
   }
 
   const trimmed = effectiveConfig.trim()
   if (!trimmed) {
-    throw new Error('Konfigurasi VITE_API_BASE_URL tidak valid: string kosong tidak diizinkan.')
+    throw new Error('Invalid VITE_API_BASE_URL configuration: empty string is not allowed.')
   }
 
   // Handle valid relative paths
   if (trimmed.startsWith('/')) {
     if (trimmed.startsWith('//')) {
-      throw new Error('Konfigurasi VITE_API_BASE_URL tidak valid: bentuk protocol-relative (//) tidak diizinkan.')
+      throw new Error('Invalid VITE_API_BASE_URL configuration: protocol-relative form (//) is not allowed.')
     }
     return currentOrigin
   }
@@ -53,15 +53,15 @@ export function resolveConfiguredApiOrigin(rawBaseUrl = import.meta.env.VITE_API
   try {
     parsed = new URL(trimmed)
   } catch (e) {
-    throw new Error(`Konfigurasi VITE_API_BASE_URL tidak valid: format URL malformed (${trimmed}).`)
+    throw new Error(`Invalid VITE_API_BASE_URL configuration: malformed URL format (${trimmed}).`)
   }
 
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-    throw new Error(`Konfigurasi VITE_API_BASE_URL tidak valid: skema protokol (${parsed.protocol}) harus http: atau https:.`)
+    throw new Error(`Invalid VITE_API_BASE_URL configuration: protocol scheme (${parsed.protocol}) must be http: or https:.`)
   }
 
   if (!parsed.hostname) {
-    throw new Error('Konfigurasi VITE_API_BASE_URL tidak valid: hostname tidak ditemukan.')
+    throw new Error('Invalid VITE_API_BASE_URL configuration: hostname not found.')
   }
 
   return parsed.origin
@@ -99,7 +99,7 @@ export function assertSafeRequestDestination(config, expectedOrigin = TRUSTED_AP
 
   // 1. Reject control characters, newlines, tabs, and backslashes in URL or baseURL
   if (/[\0\r\n\t\\]/.test(requestedUrl) || /[\0\r\n\t\\]/.test(requestedBase)) {
-    throw new Error('Permintaan ditolak: URL memuat karakter tidak valid atau ambigu.')
+    throw new Error('Request rejected: URL contains invalid or ambiguous characters.')
   }
 
   // 2. Reject unsupported schemes on requested URL or requested baseURL
@@ -107,7 +107,7 @@ export function assertSafeRequestDestination(config, expectedOrigin = TRUSTED_AP
   if (urlSchemeMatch) {
     const scheme = urlSchemeMatch[1].toLowerCase()
     if (scheme !== 'http' && scheme !== 'https') {
-      throw new Error('Permintaan ditolak: Skema protokol URL tidak diizinkan.')
+      throw new Error('Request rejected: URL protocol scheme is not allowed.')
     }
   }
 
@@ -115,7 +115,7 @@ export function assertSafeRequestDestination(config, expectedOrigin = TRUSTED_AP
   if (baseSchemeMatch) {
     const scheme = baseSchemeMatch[1].toLowerCase()
     if (scheme !== 'http' && scheme !== 'https') {
-      throw new Error('Permintaan ditolak: Skema protokol URL tidak diizinkan.')
+      throw new Error('Request rejected: URL protocol scheme is not allowed.')
     }
   }
 
@@ -124,7 +124,7 @@ export function assertSafeRequestDestination(config, expectedOrigin = TRUSTED_AP
   try {
     resolvedUri = api.getUri(config)
   } catch (e) {
-    throw new Error('Permintaan ditolak: Format URL target tidak valid.')
+    throw new Error('Request rejected: invalid target URL format.')
   }
 
   // 4. Resolve effective target URL against the ACTUAL BROWSER PAGE ORIGIN (currentOrigin), NOT expectedOrigin!
@@ -132,17 +132,17 @@ export function assertSafeRequestDestination(config, expectedOrigin = TRUSTED_AP
   try {
     targetUrl = new URL(resolvedUri, currentOrigin)
   } catch (e) {
-    throw new Error('Permintaan ditolak: Format URL target tidak valid.')
+    throw new Error('Request rejected: invalid target URL format.')
   }
 
   // 5. Enforce allowed schemes on resolved target
   if (targetUrl.protocol !== 'http:' && targetUrl.protocol !== 'https:') {
-    throw new Error('Permintaan ditolak: Skema protokol URL tidak diizinkan.')
+    throw new Error('Request rejected: URL protocol scheme is not allowed.')
   }
 
   // 6. Strict Origin Confinement: Target origin MUST match expectedOrigin exactly
   if (targetUrl.origin !== expectedOrigin) {
-    throw new Error('Permintaan ditolak: Tujuan transport berada di luar origin API resmi.')
+    throw new Error('Request rejected: transport destination is outside the official API origin.')
   }
 
   return targetUrl
@@ -213,9 +213,9 @@ api.interceptors.response.use(
       
       if (isLoginRequest || isRefreshRequest) {
         if (isLoginRequest) {
-          error.gmsMessage = error.response?.data?.message || 'Username atau password salah.';
+          error.gmsMessage = error.response?.data?.message || 'Incorrect username or password.';
         } else {
-          error.gmsMessage = 'Sesi login sudah habis. Silakan login ulang.';
+          error.gmsMessage = 'Your login session has expired. Please log in again.';
           try {
             const { useAuthStore } = await import('../stores/authStore')
             useAuthStore().clearAuth()
@@ -272,21 +272,21 @@ api.interceptors.response.use(
           }
         } catch (e) {}
 
-        error.gmsMessage = 'Sesi login sudah habis. Silakan login ulang.';
+        error.gmsMessage = 'Your login session has expired. Please log in again.';
         return Promise.reject(error);
       } finally {
         isRefreshing = false;
       }
     } else if (error.response && error.response.status === 403) {
       if (error.response.data && error.response.data.code === 'PASSWORD_CHANGE_REQUIRED') {
-        error.gmsMessage = 'Anda wajib mengganti temporary password sebelum menggunakan aplikasi.';
+        error.gmsMessage = 'You must change your temporary password before using the application.';
         import('../router').then(({ default: router }) => {
           if (router.currentRoute.value.path !== '/change-password') {
              router.push('/change-password')
           }
         })
       } else {
-        error.gmsMessage = error.response?.data?.message || 'Anda tidak memiliki akses ke halaman ini.';
+        error.gmsMessage = error.response?.data?.message || 'You do not have permission to access this page.';
       }
     } else {
       error.gmsMessage = getErrorMessage(error);

@@ -1,6 +1,6 @@
 <template>
   <div class="space-y-6">
-    <PageHeader title="Rekap Transaksi &amp; Analisa Operasional" subtitle="Gate-to-Gate Operations Intelligence &amp; Scale Audit" :showBadge="false">
+    <PageHeader title="Transaction Summary &amp; Operations Analytics" subtitle="Gate-to-Gate Operations Intelligence &amp; Scale Audit" :showBadge="false">
       <div class="flex items-center space-x-3">
         <!-- Bulk PDF Download Button -->
         <button @click="downloadBulkPDF" :disabled="selectedTruckIds.length === 0" class="px-5 py-2.5 text-xs rounded-xl font-black flex items-center space-x-1.5 transition-all shadow-sm duration-300"
@@ -35,8 +35,8 @@
           <span class="text-3xl font-black text-slate-900 font-mono tracking-tight">{{ avgTAT }}</span>
           <span class="text-xs font-black text-slate-500 uppercase">minutes</span>
         </div>
-        <p class="mt-3 text-[10px] font-bold text-slate-500">SLA belum ditetapkan</p>
-        <p class="mt-2 text-[10px] text-slate-500">Ringkasan durasi tercatat; bukan indikator kepatuhan SLA.</p>
+        <p class="mt-3 text-[10px] font-bold text-slate-500">SLA not configured</p>
+        <p class="mt-2 text-[10px] text-slate-500">Summary of recorded duration; not an SLA compliance indicator.</p>
       </div>
 
       <!-- Stat 2: Active Bottleneck -->
@@ -46,7 +46,7 @@
         </div>
         <p class="text-[9px] font-black text-slate-500 uppercase tracking-widest leading-none">Primary Bottleneck Area</p>
         <p class="text-lg font-black text-slate-900 mt-3 truncate">{{ majorBottleneck }}</p>
-        <p class="mt-3 text-[10px] text-slate-500">Tahap terlama berdasarkan durasi tercatat; bukan pelanggaran SLA.</p>
+        <p class="mt-3 text-[10px] text-slate-500">Longest stage based on recorded duration; not an SLA breach.</p>
       </div>
 
       <!-- Stat 3: Tonnage Reconciled -->
@@ -59,7 +59,7 @@
           <span class="text-3xl font-black text-slate-900 font-mono tracking-tight">{{ totalTonnage }}</span>
           <span class="text-xs font-black text-slate-500 uppercase">metric tons</span>
         </div>
-        <p class="mt-3 text-[10px] text-slate-500">Berat net tercatat sesuai filter, bukan bukti volume bongkar atau kalibrasi.</p>
+        <p class="mt-3 text-[10px] text-slate-500">Recorded net weight per active filter; not unloading volume or calibration proof.</p>
       </div>
 
       <!-- Stat 4: Security Integrity Check -->
@@ -98,7 +98,7 @@
       <div class="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3">
         <!-- Search Input -->
         <div class="relative flex-1 max-w-md">
-          <input v-model="searchQuery" type="text" placeholder="Cari No. Plat, Nama Supir, atau Vendor..." 
+          <input v-model="searchQuery" type="text" placeholder="Search Plate No., Driver, or Vendor..." 
             class="w-full h-11 pl-11 pr-10 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all">
           <span class="material-icons absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 text-lg">search</span>
           <button v-if="searchQuery" @click="searchQuery = ''" class="absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 transition-colors">
@@ -108,7 +108,7 @@
 
         <!-- Date Range Quick Presets -->
         <div class="flex items-center space-x-1 p-1 rounded-2xl bg-slate-100/90 border border-slate-200/50 shadow-inner">
-          <button v-for="p in [{ key: 'ALL', label: 'SEMUA' }, { key: 'TODAY', label: 'HARI INI' }, { key: 'THIS_WEEK', label: 'MINGGU INI' }, { key: 'THIS_MONTH', label: 'BULAN INI' }]" :key="p.key"
+          <button v-for="p in [{ key: 'ALL', label: 'ALL' }, { key: 'TODAY', label: 'TODAY' }, { key: 'THIS_WEEK', label: 'THIS WEEK' }, { key: 'THIS_MONTH', label: 'THIS MONTH' }]" :key="p.key"
                   @click="applyDatePreset(p.key)"
                   :class="datePreset === p.key ? 'bg-white shadow-xs text-[#4A8BDF] font-black rounded-xl border-b-2 border-[#4A8BDF]' : 'text-slate-500 hover:text-slate-800 font-bold'"
                   class="px-4 py-2 text-[11px] tracking-wider transition-all duration-200">
@@ -132,16 +132,16 @@
       <!-- ROW 2: Custom Date Range Picker -->
       <div class="flex items-center space-x-3">
         <span class="material-icons text-[#4A8BDF] text-xl">event</span>
-        <span class="text-xs font-black text-slate-500 uppercase tracking-widest">PERIODE:</span>
+        <span class="text-xs font-black text-slate-500 uppercase tracking-widest">PERIOD:</span>
         
         <div class="relative">
-          <input type="date" v-model="startDate" @change="datePreset = 'CUSTOM'" class="h-11 px-4 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] cursor-pointer" title="Tanggal Mulai" />
+          <input type="date" v-model="startDate" @change="datePreset = 'CUSTOM'" class="h-11 px-4 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] cursor-pointer" title="Start Date" />
         </div>
-        <span class="text-xs font-bold text-slate-400">s/d</span>
+        <span class="text-xs font-bold text-slate-400">to</span>
         <div class="relative">
-          <input type="date" v-model="endDate" @change="datePreset = 'CUSTOM'" class="h-11 px-4 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] cursor-pointer" title="Tanggal Akhir" />
+          <input type="date" v-model="endDate" @change="datePreset = 'CUSTOM'" class="h-11 px-4 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] cursor-pointer" title="End Date" />
         </div>
-        <button v-if="startDate || endDate" @click="applyDatePreset('ALL')" class="text-rose-500 hover:bg-rose-50 rounded-xl px-2.5 py-1 text-xs font-black transition-colors" title="Reset Tanggal">
+        <button v-if="startDate || endDate" @click="applyDatePreset('ALL')" class="text-rose-500 hover:bg-rose-50 rounded-xl px-2.5 py-1 text-xs font-black transition-colors" title="Reset Dates">
           ✕ Reset
         </button>
       </div>
@@ -152,7 +152,7 @@
         <div class="relative">
           <span class="material-icons absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-base pointer-events-none">format_list_bulleted</span>
           <select v-model="statusFilter" class="w-full h-11 pl-10 pr-8 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] transition-all cursor-pointer">
-            <option value="ALL">Semua Status</option>
+            <option value="ALL">All Statuses</option>
             <option value="COMPLETED">Completed Only</option>
             <option value="CANCELLED">Cancelled / Voided</option>
             <option value="ACTIVE">Active &amp; Reopened</option>
@@ -163,7 +163,7 @@
         <div class="relative">
           <span class="material-icons absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-base pointer-events-none">hub</span>
           <select v-model="destinationFilter" class="w-full h-11 pl-10 pr-8 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] transition-all cursor-pointer">
-            <option value="ALL">Semua Hub (GBB/GBJ/GSP)</option>
+            <option value="ALL">All Hubs (GBB/GBJ/GSP)</option>
             <option value="GBB">GBB (Raw Materials)</option>
             <option value="GBJ">GBJ (Finished Goods)</option>
             <option value="GSP">GSP (Spareparts)</option>
@@ -174,11 +174,11 @@
         <div class="relative">
           <span class="material-icons absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-base pointer-events-none">filter_alt</span>
           <select v-model="bottleneckFilter" class="w-full h-11 pl-10 pr-8 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] transition-all cursor-pointer">
-            <option value="ALL">Semua Bottleneck</option>
-            <option value="waitingIn">Tahap terlama: Weigh In</option>
-            <option value="warehouse">Tahap terlama: Warehouse</option>
-            <option value="qc">Tahap terlama: Quality Control</option>
-            <option value="waitingOut">Tahap terlama: Weigh Out</option>
+            <option value="ALL">All Bottlenecks</option>
+            <option value="waitingIn">Longest Stage: Weigh In</option>
+            <option value="warehouse">Longest Stage: Warehouse</option>
+            <option value="qc">Longest Stage: Quality Control</option>
+            <option value="waitingOut">Longest Stage: Weigh Out</option>
           </select>
         </div>
 
@@ -186,10 +186,10 @@
         <div class="relative">
           <span class="material-icons absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-base pointer-events-none">extension</span>
           <select v-model="integrityFilter" class="w-full h-11 pl-10 pr-8 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#EF4444] transition-all cursor-pointer">
-            <option value="ALL">Semua Integrasi</option>
-            <option value="SAFE">SAFE (Sesuai)</option>
-            <option value="WARNING">WARNING (Penyusutan)</option>
-            <option value="CRITICAL">CRITICAL (Investigasi)</option>
+            <option value="ALL">All Integrity Levels</option>
+            <option value="SAFE">SAFE (Matched)</option>
+            <option value="WARNING">WARNING (Variance)</option>
+            <option value="CRITICAL">CRITICAL (Investigate)</option>
           </select>
         </div>
 
@@ -197,10 +197,10 @@
         <div class="relative">
           <span class="material-icons absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 text-base pointer-events-none">schedule</span>
           <select v-model="sortBy" class="w-full h-11 pl-10 pr-8 bg-white border border-slate-200 shadow-xs rounded-2xl text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] transition-all cursor-pointer">
-            <option value="gateInDesc">Datang Terbaru</option>
-            <option value="gateInAsc">Datang Terawal (Pertama)</option>
-            <option value="tatDesc">TAT Terlama</option>
-            <option value="deviationDesc">Deviasi Terbesar</option>
+            <option value="gateInDesc">Newest Arrivals</option>
+            <option value="gateInAsc">Earliest Arrivals</option>
+            <option value="tatDesc">Longest TAT</option>
+            <option value="deviationDesc">Largest Deviation</option>
           </select>
         </div>
       </div>
@@ -223,13 +223,13 @@
                 <th class="px-4 py-3 text-left text-[#4A8BDF] w-[130px] min-w-[130px]">
                   <div class="flex items-center space-x-1">
                     <span class="material-icons text-xs">event</span>
-                    <span>Kedatangan</span>
+                    <span>Arrival</span>
                   </div>
                 </th>
-                <th class="px-4 py-3 text-left w-[100px] min-w-[100px]">Timb. In</th>
+                <th class="px-4 py-3 text-left w-[100px] min-w-[100px]">Weigh In</th>
                 <th class="px-4 py-3 text-left w-[100px] min-w-[100px]">Warehouse</th>
                 <th class="px-4 py-3 text-left w-[100px] min-w-[100px]">QC Check</th>
-                <th class="px-4 py-3 text-left w-[100px] min-w-[100px]">Timb. Out</th>
+                <th class="px-4 py-3 text-left w-[100px] min-w-[100px]">Weigh Out</th>
                 <th class="px-4 py-3 text-left w-[140px] min-w-[140px]">Process Timeline</th>
                 <th class="px-4 py-3 text-right w-[95px] min-w-[95px]">Total TAT</th>
               </template>
@@ -270,7 +270,7 @@
                     <!-- Badges Column -->
                     <div class="flex flex-col space-y-1 min-w-0 flex-1">
                       <div class="flex items-center space-x-1 flex-wrap gap-y-1">
-                        <span v-if="truck.dailySequence" class="px-1.5 py-0.5 rounded-md text-[8.5px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200 shrink-0">
+                        <span v-if="truck.dailySequence" class="px-1.5 py-0.5 rounded-md text-[8.5px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5] shrink-0">
                           #{{ String(truck.dailySequence).padStart(3, '0') }}
                         </span>
                         <span class="px-1.5 py-0.5 rounded-md text-[8.5px] font-black uppercase tracking-wider border shrink-0" :style="getProcessBadgeStyle(truck)">
@@ -283,8 +283,8 @@
                       </div>
 
                       <div v-if="getCorrectionCount(truck) > 0">
-                        <span class="inline-flex items-center px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[8.5px] font-mono font-black rounded uppercase tracking-wider shadow-xs" :title="`${getCorrectionCount(truck)} Koreksi Admin dicatat`">
-                          {{ getCorrectionCount(truck) }} KOREKSI
+                        <span class="inline-flex items-center px-1.5 py-0.5 bg-amber-100 border border-amber-300 text-amber-900 text-[8.5px] font-mono font-black rounded uppercase tracking-wider shadow-xs" :title="`${getCorrectionCount(truck)} Admin Correction(s) recorded`">
+                          {{ getCorrectionCount(truck) }} {{ getCorrectionCount(truck) === 1 ? 'CORRECTION' : 'CORRECTIONS' }}
                         </span>
                       </div>
                     </div>
@@ -347,7 +347,7 @@
                   <td class="px-4 py-3 border-y border-slate-100 w-[140px] min-w-[140px]">
                     <div class="flex items-center space-x-0.5 w-[120px] h-3 bg-slate-100 rounded-full overflow-hidden p-0.5">
                       <div class="h-full rounded-l-full bg-blue-400" :style="{ width: getPercentageWidth(truck.durations.waitingIn, truck.durations.total) + '%' }" title="Waiting In"></div>
-                      <div class="h-full bg-indigo-400" :style="{ width: getPercentageWidth(truck.durations.warehouse, truck.durations.total) + '%' }" title="Warehouse"></div>
+                      <div class="h-full bg-[#4A8BDF]" :style="{ width: getPercentageWidth(truck.durations.warehouse, truck.durations.total) + '%' }" title="Warehouse"></div>
                       <div class="h-full bg-emerald-400" :style="{ width: getPercentageWidth(truck.durations.qc, truck.durations.total) + '%' }" title="QC Check"></div>
                       <div class="h-full rounded-r-full bg-teal-400" :style="{ width: getPercentageWidth(truck.durations.waitingOut, truck.durations.total) + '%' }" title="Weigh Out"></div>
                     </div>
@@ -441,7 +441,7 @@
                     <!-- Column 1: Milestone Timeline -->
                     <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex flex-col">
                       <div class="flex items-center space-x-2 pb-3 mb-3 border-b border-slate-50">
-                        <span class="material-icons text-indigo-500 text-sm">route</span>
+                        <span class="material-icons text-[#4A8BDF] text-sm">route</span>
                         <h4 class="text-[9px] font-black text-slate-700 uppercase tracking-wider">Process Timestamps &amp; SLA</h4>
                       </div>
                       <div class="relative pl-5 border-l-2 border-slate-100 space-y-2.5 flex-1">
@@ -513,7 +513,7 @@
                     <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-100 flex flex-col justify-between">
                       <div>
                         <div class="flex items-center space-x-2 pb-3 mb-3 border-b border-slate-50">
-                          <span class="material-icons text-sm" :class="truck.processType === 'GBJ' ? 'text-indigo-500' : 'text-blue-500'">{{ truck.processType === 'GBJ' ? 'local_shipping' : 'science' }}</span>
+                          <span class="material-icons text-sm" :class="truck.processType === 'GBJ' ? 'text-[#3A6ABF]' : 'text-[#4A8BDF]'">{{ truck.processType === 'GBJ' ? 'local_shipping' : 'science' }}</span>
                           <h4 class="text-[9px] font-black text-slate-700 uppercase tracking-wider">{{ truck.processType === 'GBJ' ? 'QC Vehicle Checklist' : 'Quality Assurance Cert' }}</h4>
                         </div>
                         
@@ -528,7 +528,7 @@
                             <span class="text-[10px] font-black text-slate-700 font-mono">{{ truck.qcDetails.totalFM }}%</span>
                           </div>
                           <div class="bg-slate-50 p-1.5 rounded text-center" v-if="truck.qcDetails.bijiOK !== null && truck.qcDetails.bijiOK !== undefined">
-                            <span class="text-[7px] font-black text-slate-400 uppercase tracking-wider block">Biji Baik</span>
+                            <span class="text-[7px] font-black text-slate-400 uppercase tracking-wider block">Good Beans</span>
                             <span class="text-[10px] font-black text-slate-700 font-mono">{{ truck.qcDetails.bijiOK }}%</span>
                           </div>
                         </div>

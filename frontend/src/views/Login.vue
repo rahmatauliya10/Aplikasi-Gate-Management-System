@@ -37,8 +37,8 @@
       <div class="login-card" :class="{ 'shake': shakeCard, 'card-loaded': mounted }">
         <!-- Card Header -->
         <div class="card-header">
-          <h2 class="card-title">Selamat Datang</h2>
-          <p class="card-subtitle">Masuk ke sistem untuk melanjutkan</p>
+          <h2 class="card-title">Welcome Back</h2>
+          <p class="card-subtitle">Sign in to continue</p>
         </div>
 
         <!-- Status Indicator -->
@@ -113,10 +113,10 @@
           <button type="submit" class="btn-login" :disabled="isLoading" id="login-submit">
             <span v-if="isLoading" class="btn-loader">
               <span class="spinner"></span>
-              <span>Memproses...</span>
+              <span>Signing in...</span>
             </span>
             <span v-else class="btn-content">
-              <span>Masuk</span>
+              <span>Sign In</span>
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
                 <line x1="5" y1="12" x2="19" y2="12"/>
                 <polyline points="12 5 19 12 12 19"/>
@@ -127,7 +127,7 @@
           <!-- Try Again -->
           <Transition name="fade-slide">
             <button v-if="loginFailed" type="button" class="btn-retry" @click="resetForm">
-              Coba Lagi
+              Try Again
             </button>
           </Transition>
         </form>
@@ -184,7 +184,7 @@ onMounted(() => {
   setTimeout(() => { mounted.value = true }, 100)
   
   if (route.query.expired) {
-    statusMsg.value = 'Sesi login sudah habis. Silakan login ulang.'
+    statusMsg.value = 'Your login session has expired. Please log in again.'
     statusClass.value = 'status-error'
     statusIcon.value = '⚠️'
     loginFailed.value = true
@@ -227,23 +227,23 @@ const handleLogin = async () => {
     if (result.success) {
       loginSuccess.value = true
       if (result.mustChangePassword) {
-        statusMsg.value = 'Wajib ganti password! Mengalihkan...'
+        statusMsg.value = 'Password change required! Redirecting...'
         statusClass.value = 'status-success'
         statusIcon.value = '⚠️'
-        notificationStore.addNotification('Login Success', 'Anda wajib mengganti password sementara Anda.', 'warning')
+        notificationStore.addNotification('Login Success', 'You must change your temporary password.', 'warning')
         setTimeout(() => {
           router.replace('/change-password')
         }, 1200)
         return
       }
 
-      statusMsg.value = 'Login Berhasil! Mengalihkan...'
+      statusMsg.value = 'Login Successful! Redirecting...'
       statusClass.value = 'status-success'
       statusIcon.value = '✅'
       try {
         sessionStorage.removeItem('gms_login_reminder_dismissed')
       } catch (e) {}
-      notificationStore.addNotification('Login Success', `Selamat datang kembali, ${authStore.user.name || 'User'}!`, 'success')
+      notificationStore.addNotification('Login Success', `Welcome back, ${authStore.user.name || 'User'}!`, 'success')
       setTimeout(() => { 
         if (authStore.user.role === 'SECURITY') {
           router.push('/gate-in')
@@ -256,16 +256,16 @@ const handleLogin = async () => {
         }
       }, 1200)
     } else {
-      statusMsg.value = result.message || 'Username atau password salah'
+      statusMsg.value = result.message || 'Incorrect username or password'
       statusClass.value = 'status-error'
       statusIcon.value = '❌'
       loginFailed.value = true
-      notificationStore.addNotification('Login Failed', result.message || 'Username atau password salah', 'error')
+      notificationStore.addNotification('Login Failed', result.message || 'Incorrect username or password', 'error')
       shakeCard.value = true
       setTimeout(() => { shakeCard.value = false }, 600)
     }
   } catch (err) {
-    const errMsg = authStore.error || 'Terjadi kesalahan sistem'
+    const errMsg = authStore.error || 'A system error occurred'
     statusMsg.value = errMsg
     statusClass.value = 'status-error'
     statusIcon.value = '❌'
