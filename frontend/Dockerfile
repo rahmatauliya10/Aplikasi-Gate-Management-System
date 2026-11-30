@@ -12,7 +12,7 @@ ENV VITE_USE_MOCK_API=false
 RUN npm run build
 
 # Production Stage
-FROM nginx:1.27.4-alpine AS production-stage
+FROM nginx:1.27.4-alpine-slim AS production-stage
 RUN sed -i 's/https/http/g' /etc/apk/repositories \
     && apk upgrade --no-cache
 COPY --from=build-stage /app/dist /usr/share/nginx/html
