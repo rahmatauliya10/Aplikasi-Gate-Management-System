@@ -8,8 +8,8 @@
             <span class="material-icons text-xl">gavel</span>
           </div>
           <div>
-            <h3 class="text-base font-black tracking-tight">Disposisi Utility (Four-Eyes Principle)</h3>
-            <p class="text-xs text-amber-100 font-medium">Otoritas Keputusan Deviasi Mutu Batubara</p>
+            <h3 class="text-base font-black tracking-tight">Utility Disposition (Four-Eyes Principle)</h3>
+            <p class="text-xs text-amber-100 font-medium">Coal Quality Deviation Decision Authority</p>
           </div>
         </div>
         <button @click="$emit('close')" class="text-white/80 hover:text-white transition-colors">
@@ -20,12 +20,12 @@
       <!-- Modal Body -->
       <div class="p-6 space-y-5">
         <div class="p-4 rounded-2xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-          <span class="font-bold block mb-1">Prinsip Pemisahan Wewenang (Four-Eyes Principle):</span>
-          Sistem memastikan pejabat penyetuju disposisi berbeda dari analis laboratorium yang melakukan pengujian sampel.
+          <span class="font-bold block mb-1">Segregation of Duties (Four-Eyes Principle):</span>
+          The system ensures the disposition approver is different from the laboratory analyst who tested the sample.
         </div>
 
         <div>
-          <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-2">Keputusan Disposisi *</label>
+          <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-2">Disposition Decision *</label>
           <div class="grid grid-cols-2 gap-3">
             <button
               type="button"
@@ -35,7 +35,7 @@
               id="btn-disp-accept"
             >
               <span class="material-icons text-base">check_circle</span>
-              <span>Terima Bersyarat</span>
+              <span>Conditional Accept</span>
             </button>
 
             <button
@@ -46,19 +46,19 @@
               id="btn-disp-reject"
             >
               <span class="material-icons text-base">cancel</span>
-              <span>Tolak Muatan</span>
+              <span>Reject Cargo</span>
             </button>
           </div>
         </div>
 
         <div>
           <label class="block text-xs font-black text-slate-700 uppercase tracking-wider mb-1">
-            Alasan Teknis & Dasar Persetujuan Disposisi *
+            Technical Reason &amp; Disposition Approval Basis *
           </label>
           <textarea
             v-model="reason"
             rows="3"
-            placeholder="Contoh: Kadar air 35.5% diterima bersyarat dengan rekomendasi penyesuaian rasio blending boiler line 2..."
+            placeholder="Example: 35.5% moisture conditionally accepted with recommendation to adjust boiler line 2 blending ratio..."
             id="input-disp-reason"
             class="w-full p-3 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#4A8BDF]"
           ></textarea>
@@ -72,7 +72,7 @@
           @click="$emit('close')"
           class="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-100 transition-colors"
         >
-          Batal
+          Cancel
         </button>
 
         <button
@@ -83,7 +83,7 @@
           id="btn-submit-disposition"
         >
           <span v-if="isSubmitting" class="material-icons text-sm animate-spin">autorenew</span>
-          <span>Sahkan Keputusan Disposisi</span>
+          <span>Confirm Disposition Decision</span>
         </button>
       </div>
     </div>

@@ -62,7 +62,7 @@ export async function getReopenMatrix() {
   const matrix = response?.data?.data || response?.data
 
   if (!matrix || typeof matrix !== 'object' || Array.isArray(matrix)) {
-    throw new Error('Respons matriks target REOPEN tidak valid.')
+    throw new Error('Invalid REOPEN target matrix response.')
   }
 
   return matrix

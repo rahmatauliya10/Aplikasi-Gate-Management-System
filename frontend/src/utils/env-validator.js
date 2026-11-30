@@ -1,6 +1,6 @@
 export function validateApiBaseUrl(rawUrl, allowedHosts = []) {
   if (!rawUrl || rawUrl.trim() !== rawUrl) {
-    throw new Error('VITE_API_BASE_URL wajib valid');
+    throw new Error('VITE_API_BASE_URL must be valid');
   }
 
   if (rawUrl === '/api' || rawUrl.startsWith('/api/')) {
@@ -17,18 +17,18 @@ export function validateApiBaseUrl(rawUrl, allowedHosts = []) {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error('VITE_API_BASE_URL wajib valid');
+    throw new Error('VITE_API_BASE_URL must be valid');
   }
 
   if (parsed.protocol !== 'https:') {
-    throw new Error('Production API wajib menggunakan HTTPS');
+    throw new Error('Production API must use HTTPS');
   }
 
   if (
     allowedHosts.length > 0 &&
     !allowedHosts.includes(parsed.hostname)
   ) {
-    throw new Error('API host tidak berada dalam allowlist');
+    throw new Error('API host is not in the allowlist');
   }
 
   return true;

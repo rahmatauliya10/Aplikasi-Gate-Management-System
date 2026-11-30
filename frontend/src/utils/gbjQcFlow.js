@@ -79,8 +79,8 @@ export function evaluateGbjChecklist(states, checklistLabels = GBJ_VEHICLE_CHECK
   const notOkLabels = notOkItems.map(item => `${item.index + 1}. ${item.label}`)
 
   const defaultNotes = passed
-    ? 'Lolos QC Vehicle Checklist GBJ'
-    : `[REJECT QC VEHICLE GBJ] Temuan NOT OK (${notOkLabels.length} item): ${notOkLabels.join('; ')}`
+    ? 'Passed GBJ QC Vehicle Checklist'
+    : `[REJECT QC VEHICLE GBJ] NOT OK Findings (${notOkLabels.length} item(s)): ${notOkLabels.join('; ')}`
 
   return {
     isComplete,

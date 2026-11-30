@@ -175,10 +175,10 @@ export function buildGbjCorrectionItems(record, form) {
     String(form.gbjDeviationReason ?? '') !== String(record.deviationReason ?? '')
   if (!checklistChanged && !decisionChanged) return []
   if (!isCanonicalGbjChecklist(original) || statuses.length !== persisted.length || statuses.some(value => typeof value !== 'boolean')) {
-    throw new Error('Checklist GBJ current tidak canonical; item kosong/historis tidak boleh direkonstruksi.')
+    throw new Error('Current GBJ checklist is not canonical; empty or historical items cannot be reconstructed.')
   }
   if (!['NORMAL_PASS', 'APPROVED_WITH_DEVIATION', 'REJECTED'].includes(form.gbjDecisionMode)) {
-    throw new Error('Pilih keputusan QC GBJ secara eksplisit sebelum menyimpan perubahan QC.')
+    throw new Error('Select an explicit GBJ QC decision before saving QC changes.')
   }
   const items = persisted.map((item, index) => ({ ...item, ok: statuses[index], ...(photos[index] !== (item.photo ?? null) ? { photo: photos[index] } : {}) }))
   const changed = []
@@ -189,14 +189,14 @@ export function buildGbjCorrectionItems(record, form) {
   if ((form.gbjDecisionMode === 'NORMAL_PASS' && hasDeviation) ||
       (form.gbjDecisionMode === 'REJECTED' && !hasDeviation) ||
       (form.gbjDecisionMode === 'APPROVED_WITH_DEVIATION' && (!hasDeviation || critical || String(form.gbjDeviationReason ?? '').trim().length < 10))) {
-    throw new Error('Keputusan GBJ tidak konsisten dengan temuan dan alasan deviation.')
+    throw new Error('GBJ decision is inconsistent with findings and deviation reason.')
   }
   for (const item of items.filter(item => !item.ok)) {
     const match = typeof item.photo === 'string' && item.photo.match(/^data:image\/(?:jpeg|png|webp);base64,([A-Za-z0-9+/]+={0,2})$/)
-    if (!match) throw new Error('Item GBJ NOT OK wajib memiliki bukti foto valid.')
+    if (!match) throw new Error('NOT OK GBJ items must have valid photo evidence.')
     let decoded
-    try { decoded = atob(match[1]) } catch { throw new Error('Base64 bukti GBJ tidak valid.') }
-    if (!decoded.length || btoa(decoded) !== match[1] || decoded.length > 2 * 1024 * 1024) throw new Error('Bukti GBJ harus valid dan maksimal 2 MB.')
+    try { decoded = atob(match[1]) } catch { throw new Error('GBJ evidence base64 payload is invalid.') }
+    if (!decoded.length || btoa(decoded) !== match[1] || decoded.length > 2 * 1024 * 1024) throw new Error('GBJ photo evidence must be valid and under 2 MB.')
   }
   const effective = { decisionMode: form.gbjDecisionMode, result: form.gbjDecisionMode === 'REJECTED' ? 'REJECT' : 'PASS', hasDeviation, deviationReason: form.gbjDeviationReason || null }
   for (const [key, value] of Object.entries(effective)) {
@@ -207,7 +207,7 @@ export function buildGbjCorrectionItems(record, form) {
 
 export function buildGspCorrectionChecklist(original, values) {
   if (!original || !Array.isArray(original.items) || !Array.isArray(values) || values.length !== original.items.length || values.some(value => typeof value !== 'boolean')) {
-    throw new Error('Checklist GSP current tidak lengkap; nilai tidak boleh dibuat otomatis.')
+    throw new Error('Current GSP checklist is incomplete; values cannot be auto-generated.')
   }
   const items = original.items.map((item, index) => ({ ...item, result: values[index] ? 'OK' : 'NOT_OK' }))
   if (items.every((item, index) => item.result === original.items[index].result)) return null
@@ -265,22 +265,22 @@ export function buildPaCorrectionPatch(profile, original = {}, next = {}) {
     PAC_PA: ['ph', 'density', 'aluminaContent'],
     RAPID_KLEN_PA: ['ph', 'density', 'alkalinityNa2O', 'alkalinityNaOH', 'alkalinityNa2o', 'alkalinityNaoh'],
   }[profile]
-  if (!scalar) throw new Error('Profil PA tidak didukung untuk koreksi.')
+  if (!scalar) throw new Error('PA profile is not supported for correction.')
   const patch = {}
   for (const [key, value] of Object.entries(next)) {
     if (key === nested) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Parameter sensory/visual tidak valid.')
+      if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid sensory/visual parameters.')
       const changes = {}
       for (const [field, text] of Object.entries(value)) {
-        if (!nestedFields.includes(field) || typeof text !== 'string' || !text.trim()) throw new Error('Field sensory/visual tidak valid.')
+        if (!nestedFields.includes(field) || typeof text !== 'string' || !text.trim()) throw new Error('Invalid sensory/visual field.')
         if (text !== original[key]?.[field]) changes[field] = text
       }
       if (Object.keys(changes).length) patch[key] = changes
     } else {
-      if (!scalar.includes(key)) throw new Error(`Parameter PA tidak diizinkan: ${key}`)
+      if (!scalar.includes(key)) throw new Error(`PA parameter not allowed: ${key}`)
       if (['calorieBand', 'targetCalorie'].includes(key)) {
-        if (typeof value !== 'string' || !value.trim()) throw new Error('Target kalori wajib diisi.')
-      } else if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('Pengukuran PA harus angka finite.')
+        if (typeof value !== 'string' || !value.trim()) throw new Error('Calorie target is required.')
+      } else if (typeof value !== 'number' || !Number.isFinite(value)) throw new Error('PA measurement must be a finite number.')
       if (value !== original[key]) patch[key] = value
     }
   }

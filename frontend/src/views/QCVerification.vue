@@ -27,7 +27,7 @@
               <div class="col-span-2 bg-slate-100/90 p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col justify-between hover:-translate-y-0.5 hover:border-slate-300 transition-all duration-300">
                 <div class="flex items-center justify-between mb-1.5">
                   <span class="text-[9px] font-black text-slate-500 uppercase tracking-[0.15em]">Plate Number</span>
-                  <span v-if="selectedTruck.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <span v-if="selectedTruck.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                     #{{ String(selectedTruck.dailySequence).padStart(3, '0') }}
                   </span>
                 </div>
@@ -61,11 +61,11 @@
               <!-- Stage 1: QC Vehicle / GSP PA Analysis / Sampling Awal -->
               <div v-if="selectedTruck.status === 'QC_VEHICLE_PENDING' || selectedTruck.status === 'QC_VEHICLE_IN_PROGRESS'" class="space-y-4">
                 <button @click="openQcStage1Modal(selectedTruck)" class="w-full py-4 rounded-2xl font-black text-white flex items-center justify-center space-x-2 transition-all shadow-lg hover:shadow-xl hover:-translate-y-1"
-                  :style="getProcessType(selectedTruck) === 'GBJ' ? 'background:linear-gradient(135deg,#3B82F6,#1D4ED8);' : getProcessType(selectedTruck) === 'GSP' ? 'background:linear-gradient(135deg,#0F766E,#115E59);' : 'background:linear-gradient(135deg,#6366f1,#3730a3);'"
+                  :style="getProcessType(selectedTruck) === 'GBJ' ? 'background:linear-gradient(135deg,#4A8BDF,#3A6ABF);' : getProcessType(selectedTruck) === 'GSP' ? 'background:linear-gradient(135deg,#0F766E,#115E59);' : 'background:linear-gradient(135deg,#800057,#A0006D);'"
                   id="btn-start-qc-action">
                   <span v-if="isProcessing" class="material-icons text-xl animate-spin">autorenew</span>
                   <span v-else class="material-icons text-xl">{{ getProcessType(selectedTruck) === 'GBJ' ? 'fact_check' : 'biotech' }}</span>
-                  <span class="text-base tracking-wide">{{ isProcessing ? 'Starting QC...' : (getProcessType(selectedTruck) === 'GBJ' ? '📋 Input QC Vehicle Checklist (GBJ)' : getProcessType(selectedTruck) === 'GSP' ? '🧪 Analisis PA Laboratorium (Pre-Unloading)' : '🧪 Enter Initial QC Sampling (Pre-Unloading)') }}</span>
+                  <span class="text-base tracking-wide">{{ isProcessing ? 'Starting QC...' : (getProcessType(selectedTruck) === 'GBJ' ? '📋 Input QC Vehicle Checklist (GBJ)' : getProcessType(selectedTruck) === 'GSP' ? '🧪 Lab PA Analysis (Pre-Unloading)' : '🧪 Enter Initial QC Sampling (Pre-Unloading)') }}</span>
                 </button>
               </div>
 
@@ -76,7 +76,7 @@
                   id="btn-start-coal-retest">
                   <span v-if="isProcessing" class="material-icons text-xl animate-spin">autorenew</span>
                   <span v-else class="material-icons text-xl">refresh</span>
-                  <span class="text-base tracking-wide">{{ isProfileCoal(selectedTruck) ? '🔄 Lakukan Uji Ulang PA Batubara (Round 2)' : (isProfilePac(selectedTruck) ? '🔄 Lakukan Uji Ulang PA PAC (Round 2)' : '🔄 Lakukan Uji Ulang PA Rapid Klen (Round 2)') }}</span>
+                  <span class="text-base tracking-wide">{{ isProfileCoal(selectedTruck) ? '🔄 Perform Coal PA Retest (Round 2)' : (isProfilePac(selectedTruck) ? '🔄 Perform PAC PA Retest (Round 2)' : '🔄 Perform Rapid Klen PA Retest (Round 2)') }}</span>
                 </button>
               </div>
 
@@ -84,36 +84,36 @@
               <div v-else-if="selectedTruck.status === 'QC_VEHICLE_PASSED'" class="p-5 rounded-2xl bg-emerald-50 border border-emerald-200 text-center space-y-2 shadow-sm" id="card-qc-passed">
                 <div class="flex items-center justify-center gap-2 text-emerald-800 font-black text-sm">
                   <span class="material-icons text-xl text-emerald-600">check_circle</span>
-                  <span>QC Selesai: Muatan Lolos (PASSED)</span>
+                  <span>QC Complete: Cargo Passed (PASSED)</span>
                 </div>
-                <p class="text-xs text-emerald-700 font-medium">Pemeriksaan QC telah disetujui. Kendaraan siap untuk melanjutkan proses bongkar muatan di gudang / GSP.</p>
+                <p class="text-xs text-emerald-700 font-medium">QC inspection has been approved. Vehicle is ready to proceed with unloading at the warehouse / GSP.</p>
               </div>
 
               <!-- QC Rejected (Process Stopped) -->
               <div v-else-if="selectedTruck.status === 'QC_VEHICLE_REJECTED'" class="p-5 rounded-2xl bg-rose-50 border border-rose-200 text-center space-y-2 shadow-sm" id="card-qc-rejected">
                 <div class="flex items-center justify-center gap-2 text-rose-800 font-black text-sm">
                   <span class="material-icons text-xl text-rose-600">cancel</span>
-                  <span>Muatan Ditolak (QC REJECTED)</span>
+                  <span>Cargo Rejected (QC REJECTED)</span>
                 </div>
-                <p class="text-xs text-rose-700 font-medium">Hasil evaluasi mutu tidak memenuhi standar acuan operasional. Proses dihentikan dan muatan ditolak.</p>
+                <p class="text-xs text-rose-700 font-medium">Quality evaluation did not meet operational reference standards. Process halted and cargo rejected.</p>
               </div>
 
               <!-- GSP Waiting Disposition Notice -->
               <div v-else-if="selectedTruck.status === 'WAITING_GSP_DISPOSITION'" class="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-2 shadow-sm" id="card-gsp-waiting">
                 <div class="flex items-center justify-center gap-2 text-amber-800 font-black text-sm">
                   <span class="material-icons text-xl text-amber-600">gavel</span>
-                  <span>Menunggu Disposisi Gudang GSP</span>
+                  <span>Awaiting GSP Warehouse Disposition</span>
                 </div>
-                <p class="text-xs text-amber-700 font-medium">Hasil evaluasi mutu OOS sedang menunggu keputusan penerimaan operasional oleh Gudang GSP.</p>
+                <p class="text-xs text-amber-700 font-medium">Out-of-specification (OOS) quality result is awaiting an operational receiving decision by GSP Warehouse.</p>
               </div>
 
               <!-- GSP Waiting Utility Disposition (Legacy Read-Only Notice) -->
               <div v-else-if="selectedTruck.status === 'WAITING_UTILITY_DISPOSITION'" class="p-5 rounded-2xl bg-amber-50 border border-amber-200 text-center space-y-2 shadow-sm" id="card-utility-legacy">
                 <div class="flex items-center justify-center gap-2 text-amber-800 font-black text-sm">
                   <span class="material-icons text-xl text-amber-600">history</span>
-                  <span>Status Historis: Menunggu Disposisi (Legacy)</span>
+                  <span>Historical Status: Awaiting Disposition (Legacy)</span>
                 </div>
-                <p class="text-xs text-amber-700 font-medium">Alur Disposisi Utility dinonaktifkan pada alur GSP aktif saat ini.</p>
+                <p class="text-xs text-amber-700 font-medium">Utility Disposition flow is disabled in the current active GSP workflow.</p>
               </div>
 
               <!-- Stage 3: QC Analisis Mutu Lengkap (Post-Unloading) for GBB -->
@@ -143,7 +143,7 @@
           
           <div class="px-8 py-6 bg-white/60 backdrop-blur-md border-b border-slate-100 flex flex-col gap-5 z-10 relative">
             <div class="flex items-center space-x-4">
-              <div class="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100 shadow-inner group cursor-help">
+              <div class="w-12 h-12 rounded-2xl bg-[#E6F0FA] flex items-center justify-center border border-[#CCE0F5] shadow-inner group cursor-help">
                 <span class="material-icons text-[#4A8BDF] group-hover:scale-125 transition-transform duration-500">fact_check</span>
               </div>
               <div>
@@ -192,7 +192,7 @@
                 @click="selectTruck(truck)"
                 :data-testid="'truck-card-' + truck.id"
                 class="group relative bg-white/70 backdrop-blur-md p-5 rounded-[2rem] cursor-pointer transition-all duration-500 border border-white shadow-[0_4px_20px_rgba(0,0,0,0.02)] overflow-hidden"
-                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-indigo-400 hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
+                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-[#4A8BDF] hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
               >
                 <div class="absolute left-0 top-3 bottom-3 w-1 rounded-r-full transition-all duration-300 bg-sky-500"
                   :style="{ opacity: selectedTruck?.id === truck.id ? '1' : '0.5' }"></div>
@@ -201,7 +201,7 @@
                   <div>
                     <div class="text-[10px] font-black text-slate-600 uppercase tracking-widest mb-1 flex items-center space-x-1.5">
                       <span>Process Type</span>
-                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                         #{{ String(truck.dailySequence).padStart(3, '0') }}
                       </span>
                     </div>
@@ -270,8 +270,8 @@
               <span class="material-icons text-[#4A8BDF]">science</span>
             </div>
             <div>
-              <h3 class="text-lg font-black text-indigo-900 tracking-tight">Quality Analysis</h3>
-              <p class="text-xs font-bold text-indigo-600 tracking-wider uppercase">{{ selectedTruck?.plateNumber }}</p>
+              <h3 class="text-lg font-black text-slate-900 tracking-tight">Quality Analysis</h3>
+              <p class="text-xs font-bold text-[#3A6ABF] tracking-wider uppercase">{{ selectedTruck?.plateNumber }}</p>
             </div>
           </div>
           <button @click="showVerificationModal = false" class="w-8 h-8 rounded-full bg-white/50 hover:bg-white flex items-center justify-center text-slate-500 hover:text-slate-800 transition-colors">
@@ -283,7 +283,7 @@
         <div class="p-6 overflow-y-auto hide-scrollbar flex-1 space-y-5">
           <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div class="space-y-1.5">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider">Odor *</label>
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider">Odor *</label>
               <div class="relative">
                 <select v-model="qcForm.bau" class="w-full h-12 pl-4 pr-10 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none appearance-none cursor-pointer border border-slate-200 focus:border-[#4A8BDF] transition-colors">
                   <option value="" disabled>Select Odor Status</option><option value="Normal">Normal</option><option value="Abnormal">Abnormal</option>
@@ -292,7 +292,7 @@
               </div>
             </div>
             <div class="space-y-1.5">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider">Color *</label>
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider">Color *</label>
               <div class="relative">
                 <select v-model="qcForm.warna" class="w-full h-12 pl-4 pr-10 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none appearance-none cursor-pointer border border-slate-200 focus:border-[#4A8BDF] transition-colors">
                   <option value="" disabled>Select Color Status</option><option value="Normal">Normal</option><option value="Abnormal">Abnormal</option>
@@ -301,28 +301,28 @@
               </div>
             </div>
             <div class="space-y-1.5">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider">Moisture Content *</label>
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider">Moisture Content *</label>
               <div class="relative">
-                <input v-model.number="qcForm.kadarAir" type="number" step="0.01" class="w-full h-12 pl-4 pr-8 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#4A8BDF] transition-colors" placeholder="11.65">
+                <input v-model.number="qcForm.kadarAir" type="number" min="0" max="100" step="0.01" class="w-full h-12 pl-4 pr-8 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#4A8BDF] transition-colors" placeholder="11.65">
                 <span class="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 font-black select-none">%</span>
               </div>
             </div>
             <div class="space-y-1.5">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider">Total FM *</label>
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider">Total FM *</label>
               <div class="relative">
-                <input v-model.number="qcForm.totalFM" type="number" step="0.01" class="w-full h-12 pl-4 pr-8 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#4A8BDF] transition-colors" placeholder="0.56">
+                <input v-model.number="qcForm.totalFM" type="number" min="0" max="100" step="0.01" class="w-full h-12 pl-4 pr-8 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#4A8BDF] transition-colors" placeholder="0.56">
                 <span class="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 font-black select-none">%</span>
               </div>
             </div>
             <div class="space-y-1.5">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider">Good Beans *</label>
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider">Good Beans *</label>
               <div class="relative">
-                <input v-model.number="qcForm.bijiOK" type="number" step="0.01" class="w-full h-12 pl-4 pr-8 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#4A8BDF] transition-colors" placeholder="89.37">
+                <input v-model.number="qcForm.bijiOK" type="number" min="0" max="100" step="0.01" class="w-full h-12 pl-4 pr-8 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#4A8BDF] transition-colors" placeholder="89.37">
                 <span class="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 font-black select-none">%</span>
               </div>
             </div>
             <div class="space-y-1.5">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider">Status *</label>
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider">Status *</label>
               <div class="relative">
                 <select v-model="qcForm.status" class="w-full h-12 pl-4 pr-10 bg-slate-50 hover:bg-white focus:bg-white rounded-xl text-sm font-bold text-slate-800 outline-none appearance-none cursor-pointer border border-slate-200 focus:border-[#4A8BDF] transition-colors">
                   <option value="" disabled>Select Final Status</option><option value="ACCEPTED">ACCEPTED</option><option value="ACCEPTED (Note)">ACCEPTED (Note)</option><option value="REJECTED">REJECTED</option>
@@ -345,7 +345,7 @@
             </div>
             
             <div class="space-y-1.5 md:col-span-2">
-              <label class="text-[10px] font-black text-indigo-800 uppercase tracking-wider flex items-center justify-between">
+              <label class="text-[10px] font-black text-slate-700 uppercase tracking-wider flex items-center justify-between">
                 <span>Notes / Concession Reason</span>
                 <span v-if="qcForm.status === 'ACCEPTED (Note)' || qcForm.status === 'REJECTED'" class="text-red-500 font-bold">* Required for Approve with Note & Reject</span>
               </label>
@@ -386,11 +386,11 @@
             <!-- Header -->
             <div class="px-8 py-5 flex justify-between items-center bg-slate-50 border-b border-slate-100 sticky top-0 z-10 shrink-0">
               <div class="flex items-center space-x-3">
-                <div class="w-10 h-10 rounded-xl flex items-center justify-center bg-indigo-50 border border-indigo-100">
-                  <span class="material-icons text-indigo-600 text-xl">biotech</span>
+                <div class="w-10 h-10 rounded-xl flex items-center justify-center bg-[#E6F0FA] border border-[#CCE0F5]">
+                  <span class="material-icons text-[#3A6ABF] text-xl">biotech</span>
                 </div>
                 <div>
-                  <h3 class="text-base font-black text-slate-800 tracking-tight">Form QC Sampling Awal</h3>
+                  <h3 class="text-base font-black text-slate-800 tracking-tight">Initial QC Sampling Form</h3>
                   <p class="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-0.5">Pre-Unloading Sampling GBB/GSP</p>
                 </div>
               </div>
@@ -403,14 +403,14 @@
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-5">
                 <div class="space-y-2">
                   <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Visual Physical Sample *</label>
-                  <select v-model="samplingForm.visual" class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all">
+                  <select v-model="samplingForm.visual" class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all">
                     <option value="Normal">Normal / Meets Specifications</option>
                     <option value="Abnormal">Abnormal / Non-Compliant</option>
                   </select>
                 </div>
                 <div class="space-y-2">
                   <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Initial Sample Odor *</label>
-                  <select v-model="samplingForm.odor" class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm outline-none focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 transition-all">
+                  <select v-model="samplingForm.odor" class="w-full h-11 px-3.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-700 shadow-sm outline-none focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 transition-all">
                     <option value="Normal">Normal / Characteristic</option>
                     <option value="Abnormal">Abnormal / Musty / Rancid</option>
                   </select>
@@ -422,13 +422,13 @@
                   <span v-if="samplingForm.moistureEst === null || samplingForm.moistureEst === ''" class="text-rose-500 font-bold text-[9px] uppercase tracking-widest bg-rose-50 px-2 py-0.5 rounded-full border border-rose-100">* Required</span>
                 </label>
                 <div class="relative">
-                  <input v-model.number="samplingForm.moistureEst" type="number" step="0.1" placeholder="Example: 12.5" class="w-full h-11 pl-4 pr-10 bg-white border border-slate-200 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 rounded-xl text-sm font-semibold text-slate-700 shadow-sm outline-none transition-all placeholder:text-slate-400 placeholder:font-medium" />
+                  <input v-model.number="samplingForm.moistureEst" type="number" step="0.1" placeholder="Example: 12.5" class="w-full h-11 pl-4 pr-10 bg-white border border-slate-200 focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 rounded-xl text-sm font-semibold text-slate-700 shadow-sm outline-none transition-all placeholder:text-slate-400 placeholder:font-medium" />
                   <div class="absolute right-3 top-1/2 -translate-y-1/2 flex items-center justify-center text-slate-400 font-black select-none pointer-events-none w-5 h-5 bg-slate-50 rounded text-xs border border-slate-100">%</div>
                 </div>
               </div>
               <div class="space-y-2">
                 <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Initial Sampling Notes</label>
-                <textarea v-model="samplingForm.note" rows="3" placeholder="Enter initial physical sampling notes prior to unloading..." class="w-full p-4 bg-white border border-slate-200 focus:border-indigo-500 focus:ring-4 focus:ring-indigo-500/10 rounded-xl text-sm font-medium text-slate-700 shadow-sm outline-none resize-none transition-all placeholder:text-slate-400"></textarea>
+                <textarea v-model="samplingForm.note" rows="3" placeholder="Enter initial physical sampling notes prior to unloading..." class="w-full p-4 bg-white border border-slate-200 focus:border-[#4A8BDF] focus:ring-4 focus:ring-[#4A8BDF]/10 rounded-xl text-sm font-medium text-slate-700 shadow-sm outline-none resize-none transition-all placeholder:text-slate-400"></textarea>
               </div>
             </div>
             <!-- Footer -->
@@ -611,12 +611,12 @@
             <div class="p-6 space-y-4">
               <!-- Summary of Findings -->
               <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-                <span class="text-[11px] font-black text-slate-600 uppercase tracking-wider">Temuan Non-Conformity ({{ gbjEvaluation.notOkItems.length }} item):</span>
+                <span class="text-[11px] font-black text-slate-600 uppercase tracking-wider">Non-Conformity Findings ({{ gbjEvaluation.notOkItems.length }} items):</span>
                 <div v-for="item in gbjEvaluation.notOkItems" :key="item.index" class="text-xs text-slate-700 pl-3 border-l-2 border-amber-400">
                   <p class="font-bold">{{ item.index + 1 }}. {{ item.label }}</p>
                   <div class="flex items-center space-x-2 mt-0.5">
                     <span class="text-[10px] font-bold text-amber-700 bg-amber-100 px-1.5 py-0.5 rounded">Severity: {{ item.severity }}</span>
-                    <span class="text-[10px] text-emerald-600 font-bold">✓ Bukti foto terlampir</span>
+                    <span class="text-[10px] text-emerald-600 font-bold">✓ Photo proof attached</span>
                   </div>
                 </div>
               </div>
@@ -624,7 +624,7 @@
               <!-- Reason Input -->
               <div class="space-y-1.5">
                 <label class="text-xs font-black text-slate-700 flex justify-between items-center">
-                  <span>Alasan Kendaraan Tetap Diterima (Dispensasi) *</span>
+                  <span>Reason for Conditional Vehicle Acceptance (Concession) *</span>
                   <span class="text-[10px] font-bold" :class="deviationReason.trim().length >= 10 ? 'text-emerald-600' : 'text-slate-400'">
                     {{ deviationReason.trim().length }}/10 min char
                   </span>
@@ -634,10 +634,10 @@
                   rows="3"
                   class="w-full px-3.5 py-2.5 rounded-xl border text-xs font-medium text-slate-700 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-amber-500/20 focus:border-amber-500 transition-all custom-scrollbar resize-none"
                   :class="deviationReason.trim().length > 0 && deviationReason.trim().length < 10 ? 'border-red-300 bg-red-50/30' : 'border-slate-200 bg-white'"
-                  placeholder="Jelaskan alasan/justifikasi penerimaan kendaraan meskipun terdapat temuan deviasi (contoh: Area kotor telah dibersihkan di tempat dan dilapisi terpal bersih baru)..."
+                  placeholder="Explain the justification for accepting the vehicle despite deviation findings (e.g., dirty area cleaned on-site and covered with a new clean tarp)..."
                 ></textarea>
                 <p v-if="deviationReason.trim().length > 0 && deviationReason.trim().length < 10" class="text-[10px] text-red-500 font-bold">
-                  Alasan deviasi wajib diisi minimal 10 karakter.
+                  Deviation reason must be at least 10 characters.
                 </p>
               </div>
             </div>
@@ -645,14 +645,14 @@
             <!-- Footer -->
             <div class="px-6 py-4 border-t border-slate-100 bg-slate-50 flex items-center justify-end space-x-3">
               <button @click="showDeviationModal = false" :disabled="isProcessing" class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 hover:bg-slate-200 transition-all">
-                Batal
+                Cancel
               </button>
               <button @click="confirmDeviation" :disabled="isProcessing || deviationReason.trim().length < 10"
                 class="px-5 py-2.5 rounded-xl text-xs font-black text-white flex items-center space-x-2 transition-all shadow-sm active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed"
                 style="background:linear-gradient(135deg,#F59E0B,#D97706);">
                 <span v-if="isProcessing" class="material-icons text-sm animate-spin">autorenew</span>
                 <span class="material-icons text-sm" v-else>verified</span>
-                <span>{{ isProcessing ? 'Memproses...' : 'Konfirmasi Approve With Deviation' }}</span>
+                <span>{{ isProcessing ? 'Processing...' : 'Confirm Approve With Deviation' }}</span>
               </button>
             </div>
           </div>
@@ -667,7 +667,7 @@
         <div class="absolute inset-0" @click="showGspPaModal = false"></div>
         <div class="bg-white rounded-3xl shadow-2xl w-[95vw] sm:max-w-2xl mx-auto relative z-10 overflow-hidden flex flex-col max-h-[95vh] sm:max-h-[90vh]">
           <!-- Header -->
-          <div class="bg-gradient-to-r from-slate-50 to-indigo-50/50 px-6 py-5 border-b border-slate-200 flex justify-between items-center shrink-0">
+          <div class="bg-gradient-to-r from-slate-50 to-[#E6F0FA]/50 px-6 py-5 border-b border-slate-200 flex justify-between items-center shrink-0">
             <div class="flex items-center space-x-3">
               <div class="w-10 h-10 rounded-xl bg-slate-900 text-white flex items-center justify-center shadow-sm">
                 <span class="material-icons">science</span>
@@ -706,11 +706,11 @@
             />
             <div v-else-if="isProfileExempt(selectedTruck)" class="p-8 text-center text-emerald-700 bg-emerald-50 rounded-2xl border border-emerald-200">
               <span class="material-icons text-3xl mb-2 text-emerald-600">verified</span>
-              <p class="font-black text-sm">Produk ini berstatus PA EXEMPT (Bebas Analisis PA Laboratorium).</p>
-              <p class="text-xs text-emerald-600 mt-1">Tidak memerlukan formulir analisis QC Laboratorium.</p>
+              <p class="font-black text-sm">This product has PA EXEMPT status (Exempt from Laboratory PA Analysis).</p>
+              <p class="text-xs text-emerald-600 mt-1">Does not require a QC Laboratory analysis form.</p>
             </div>
             <div v-else class="p-8 text-center text-slate-500">
-              <p class="font-bold">Formulir analisis untuk produk ini belum dikonfigurasi.</p>
+              <p class="font-bold">The analysis form for this product has not been configured yet.</p>
             </div>
           </div>
         </div>
@@ -741,6 +741,7 @@ import ChemicalRapidKlenForm from '../components/qc/ChemicalRapidKlenForm.vue'
 import { useUnsavedWarning } from '../composables/useUnsavedWarning'
 import { useTransactionDeepLink } from '../composables/useTransactionDeepLink'
 import api from '../services/api'
+import { getErrorMessage } from '../utils/errorMessage'
 import {
   GBJ_VEHICLE_CHECKLIST,
   getQcStage1Mode,
@@ -850,6 +851,20 @@ const authStore = useAuthStore()
 const qcStore = useQcStore()
 const toast = useToast()
 const { confirm } = useConfirm()
+
+const showQcErrorToast = (prefix, error) => {
+  const detail = error?.gmsMessage || getErrorMessage(error)
+  toast.error(detail ? `${prefix}: ${detail}` : prefix, 6000)
+}
+
+const getInvalidPercentLabels = (fields) =>
+  fields
+    .filter(({ value }) => value !== null && value !== undefined && value !== '')
+    .filter(({ value }) => {
+      const num = Number(value)
+      return !Number.isFinite(num) || num < 0 || num > 100
+    })
+    .map(({ label, value }) => `${label} (${value}%)`)
 const selectedTruck = ref(null)
 const showDetailsModal = ref(false)
 const showVerificationModal = ref(false)
@@ -1022,7 +1037,7 @@ const submitGbjChecklist = async (decisionMode = 'NORMAL_PASS') => {
 
   const evalRes = evaluateGbjChecklist(checklistStates.value, vehicleChecklist)
   if (!evalRes.isComplete) {
-    toast.error('Lengkapi semua 5 item checklist terlebih dahulu!')
+    toast.error('Please complete all 5 checklist items first!')
     return
   }
 
@@ -1037,10 +1052,10 @@ const submitGbjChecklist = async (decisionMode = 'NORMAL_PASS') => {
   const ok = await confirm({
     title: `${actionText}?`,
     message: isPass
-      ? `Konfirmasi QC Vehicle Checklist PASS untuk armada ${getPlateNumber(selectedTruck.value)}? Truk akan dapat diproses ke Loading GBJ.`
-      : `Konfirmasi DITOLAK (REJECT) untuk armada ${getPlateNumber(selectedTruck.value)} karena terdapat ${evalRes.notOkItems.length} temuan item NOT OK?`,
+      ? `Confirm QC Vehicle Checklist PASS for fleet ${getPlateNumber(selectedTruck.value)}? The truck will proceed to GBJ Loading.`
+      : `Confirm REJECT for fleet ${getPlateNumber(selectedTruck.value)} due to ${evalRes.notOkItems.length} NOT OK findings?`,
     type: isPass ? 'success' : 'danger',
-    confirmText: isPass ? 'Ya, Pass Verification' : 'Ya, Reject Truk'
+    confirmText: isPass ? 'Yes, Pass Verification' : 'Yes, Reject Truck'
   })
 
   if (ok) {
@@ -1050,7 +1065,7 @@ const submitGbjChecklist = async (decisionMode = 'NORMAL_PASS') => {
 
 const confirmDeviation = async () => {
   if (deviationReason.value.trim().length < 10) {
-    toast.error('Alasan deviation wajib diisi minimal 10 karakter.')
+    toast.error('Deviation reason must be at least 10 characters.')
     return
   }
   await executeGbjSubmit('APPROVED_WITH_DEVIATION', deviationReason.value)
@@ -1070,18 +1085,18 @@ const executeGbjSubmit = async (decisionMode, reason) => {
     if (updatedTruck) truckStore.upsertTruck(updatedTruck)
 
     if (decisionMode === 'NORMAL_PASS') {
-      toast.success(`QC Vehicle Checklist ${getPlateNumber(selectedTruck.value)} DISATUJUI (PASS). Truk siap masuk ke Loading GBJ.`)
+      toast.success(`QC Vehicle Checklist ${getPlateNumber(selectedTruck.value)} APPROVED (PASS). Truck is ready for GBJ Loading.`)
     } else if (decisionMode === 'APPROVED_WITH_DEVIATION') {
-      toast.success(`QC Vehicle Checklist ${getPlateNumber(selectedTruck.value)} DISATUJUI DENGAN DEVIASI. Truk siap masuk ke Loading GBJ.`)
+      toast.success(`QC Vehicle Checklist ${getPlateNumber(selectedTruck.value)} APPROVED WITH DEVIATION. Truck is ready for GBJ Loading.`)
     } else {
-      toast.error(`QC Vehicle Checklist ${getPlateNumber(selectedTruck.value)} DITOLAK (REJECT).`)
+      toast.error(`QC Vehicle Checklist ${getPlateNumber(selectedTruck.value)} REJECTED.`)
     }
 
     selectedTruck.value = null
     showChecklistModal.value = false
     showDeviationModal.value = false
   } catch (e) {
-    toast.error('Gagal menyimpan hasil QC Vehicle Checklist GBJ')
+    showQcErrorToast('Failed to save GBJ QC Vehicle Checklist result', e)
   } finally {
     isProcessing.value = false
   }
@@ -1105,7 +1120,7 @@ const triggerStartQc = async (truck) => {
         selectedTruck.value = updatedTruck;
       }
     } catch(e) {
-      toast.error('Gagal memulai QC');
+      showQcErrorToast('Failed to start QC', e);
       isProcessing.value = false;
       return false;
     }
@@ -1138,13 +1153,13 @@ const openGspPaModal = async (truck, round) => {
 
   // Profile check for PA_EXEMPT (Section 22)
   if (truck.gspAnalysisProfile === 'PA_EXEMPT') {
-    toast.error('Produk berstatus PA_EXEMPT dan tidak memerlukan analisis laboratorium.')
+    toast.error('Product has PA_EXEMPT status and does not require laboratory analysis.')
     return
   }
 
   const cargoName = (truck.product?.name || truck.cargoSubType || truck.cargoType || '').toUpperCase()
   if (cargoName.includes('SOLAR')) {
-    toast.error('Komoditas Solar berstatus PA_NOT_REQUIRED dan tidak memerlukan analisis laboratorium.')
+    toast.error('Solar commodity has PA_NOT_REQUIRED status and does not require laboratory analysis.')
     return
   }
 
@@ -1173,7 +1188,7 @@ const openGspPaModal = async (truck, round) => {
       truckStore.upsertTruck(normalizedUpdated);
       selectedTruck.value = truckStore.getTruckById(authoritativeId) || normalizedUpdated;
     } catch (e) {
-      toast.error(e.response?.data?.message || 'Gagal memulai analisis PA');
+      showQcErrorToast('Failed to start PA analysis', e);
       isProcessing.value = false;
       return;
     } finally {
@@ -1195,13 +1210,13 @@ const handleGspPaSubmit = async (payload) => {
       revision: selectedTruck.value.revision,
     });
     const data = res.data;
-    toast.success(data.message || 'Analisis PA berhasil dicatat');
+    toast.success(data.message || 'PA analysis recorded successfully');
     await truckStore.fetchTrucks();
     await qcStore.fetchQueue();
     selectedTruck.value = null;
     showGspPaModal.value = false;
   } catch (err) {
-    toast.error(err.response?.data?.message || 'Gagal menyimpan analisis PA');
+    showQcErrorToast('Failed to save PA analysis', err);
   } finally {
     isProcessing.value = false;
   }
@@ -1221,14 +1236,14 @@ const openQcStage1Modal = async (truck) => {
   } else if (mode === 'SAMPLING_AWAL') {
     await openSamplingAwalModal(truck);
   } else {
-    toast.error('Process Type transaksi tidak valid. QC tidak dapat dilanjutkan.');
+    toast.error('Invalid transaction Process Type. QC cannot proceed.');
   }
 };
 
 const openSamplingAwalModal = async (truck) => {
   const mode = getQcStage1Mode(truck);
   if (mode !== 'SAMPLING_AWAL') {
-    toast.error('Process Type transaksi tidak valid untuk Sampling Awal.');
+    toast.error('Invalid transaction Process Type for Initial Sampling.');
     return;
   }
   const success = await triggerStartQc(truck);
@@ -1242,21 +1257,21 @@ const submitSamplingAwal = async (truck, passed) => {
   if (isProcessing.value) return;
 
   if (passed && !isSamplingValid.value) {
-    toast.error('Validasi gagal. Ketiga parameter wajib diisi (*): Fisik Visual, Bau Sampel, dan Estimasi Kadar Air!');
+    toast.error('Validation failed. All three required (*) parameters must be filled: Visual Physical Sample, Sample Odor, and Estimated Moisture!');
     return;
   }
 
   if (!passed && (!samplingForm.value.note || !samplingForm.value.note.trim())) {
-    toast.error('Alasan penolakan wajib dicantumkan pada kolom catatan sampling!');
+    toast.error('Rejection reason must be stated in the sampling notes field!');
     return;
   }
 
-  const actionText = passed ? 'Approve Sampling Awal' : 'Reject Sampling Awal';
+  const actionText = passed ? 'Approve Initial Sampling' : 'Reject Initial Sampling';
   const ok = await confirm({
     title: `${actionText}?`,
-    message: `Konfirmasi ${actionText.toLowerCase()} untuk armada ${getPlateNumber(truck)}?`,
+    message: `Confirm ${actionText.toLowerCase()} for fleet ${getPlateNumber(truck)}?`,
     type: passed ? 'success' : 'danger',
-    confirmText: passed ? 'Ya, Approve' : 'Ya, Reject'
+    confirmText: passed ? 'Yes, Approve' : 'Yes, Reject'
   });
 
   if (ok) {
@@ -1278,24 +1293,24 @@ const submitSamplingAwal = async (truck, passed) => {
             { label: 'Estimasi Moisture', ok: true, value: Number(samplingForm.value.moistureEst) }
           ]
         },
-        notes: samplingForm.value.note || (passed ? 'Lolos sampling awal QC' : 'Ditolak pada sampling awal QC')
+        notes: samplingForm.value.note || (passed ? 'Passed QC initial sampling' : 'Rejected at QC initial sampling')
       };
 
       const response = await qcStore.submitVehicleResult(truck.id, payload);
       const updatedTruck = response?.data || response;
       if (updatedTruck) truckStore.upsertTruck(updatedTruck);
 
-      const targetWarehouse = getProcessType(truck) === 'GSP' ? 'Gudang GSP' : 'Gudang GBB';
+      const targetWarehouse = getProcessType(truck) === 'GSP' ? 'GSP Warehouse' : 'GBB Warehouse';
       if (passed) {
-        toast.success(`Sampling Awal ${getPlateNumber(truck)} disetujui. Siap dibongkar di ${targetWarehouse}.`);
+        toast.success(`Initial Sampling ${getPlateNumber(truck)} approved. Ready for unloading at ${targetWarehouse}.`);
       } else {
-        toast.error(`Sampling Awal ${getPlateNumber(truck)} DITOLAK.`);
+        toast.error(`Initial Sampling ${getPlateNumber(truck)} REJECTED.`);
       }
 
       selectedTruck.value = null;
       showSamplingModal.value = false;
     } catch (e) {
-      toast.error('Gagal menyimpan hasil sampling awal');
+      showQcErrorToast('Failed to save initial sampling result', e);
     } finally {
       isProcessing.value = false;
     }
@@ -1310,7 +1325,7 @@ const openGbbModal = async (truck) => {
 const openGbjModal = async (truck) => {
   const mode = getQcStage1Mode(truck);
   if (mode !== 'GBJ_VEHICLE_CHECK') {
-    toast.error('Transaksi bukan proses GBJ.');
+    toast.error('Transaction is not a GBJ process.');
     return;
   }
   checklistStates.value = vehicleChecklist.map(() => ({ status: null, photo: null }));
@@ -1323,28 +1338,38 @@ const verifyIncomingDecision = async (truck, decisionType) => {
 
   if (decisionType === 'APPROVE_CLEAN' || decisionType === 'APPROVE_NOTE') {
     if (!qcForm.value.bau || !qcForm.value.warna || qcForm.value.kadarAir === null || qcForm.value.kadarAir === '' || qcForm.value.totalFM === null || qcForm.value.totalFM === '') {
-      toast.error('Validasi gagal. Mohon lengkapi semua parameter hasil uji lab (*)!');
+      toast.error('Validation failed. Please complete all required (*) lab analysis parameters!');
       return;
     }
   }
 
+  const invalidPercents = getInvalidPercentLabels([
+    { label: 'Moisture Content', value: qcForm.value.kadarAir },
+    { label: 'Total FM', value: qcForm.value.totalFM },
+    { label: 'Good Beans', value: qcForm.value.bijiOK },
+  ]);
+  if (invalidPercents.length > 0) {
+    toast.error(`Validation failed: ${invalidPercents.join(', ')} value must be between 0% and 100%.`, 6000);
+    return;
+  }
+
   if ((decisionType === 'APPROVE_NOTE' || decisionType === 'REJECT') && (!qcForm.value.note || !qcForm.value.note.trim())) {
-    toast.error(decisionType === 'APPROVE_NOTE' ? 'Catatan / Alasan Konsesi Wajib Diisi untuk Approve with Note!' : 'Alasan penolakan wajib dicantumkan pada kolom catatan!');
+    toast.error(decisionType === 'APPROVE_NOTE' ? 'Notes / Concession Reason is required for Approve with Note!' : 'Rejection reason must be stated in the notes field!');
     return;
   }
 
   const isPass = decisionType !== 'REJECT';
-  const actionLabel = decisionType === 'APPROVE_NOTE' ? 'Approve with Note (Diterima Dengan Catatan)' : (isPass ? 'Approve' : 'Reject');
+  const actionLabel = decisionType === 'APPROVE_NOTE' ? 'Approve with Note (Accepted With Note)' : (isPass ? 'Approve' : 'Reject');
   const typeStyle = isPass ? 'success' : 'danger';
-  const confirmBtnText = decisionType === 'APPROVE_NOTE' ? 'Ya, Diterima Dengan Catatan' : (isPass ? 'Approve' : 'Yes, Reject');
+  const confirmBtnText = decisionType === 'APPROVE_NOTE' ? 'Yes, Accept With Note' : (isPass ? 'Approve' : 'Yes, Reject');
 
-  const ok = await confirm({ title: `Konfirmasi ${actionLabel}?`, message: `Lanjutkan proses ${actionLabel} untuk truk bernomor polisi ${getPlateNumber(truck)}?`, type: typeStyle, confirmText: confirmBtnText });
+  const ok = await confirm({ title: `Confirm ${actionLabel}?`, message: `Proceed with ${actionLabel} for truck plate ${getPlateNumber(truck)}?`, type: typeStyle, confirmText: confirmBtnText });
   if (ok) {
     isProcessing.value = true;
     try {
       const finalNote = decisionType === 'APPROVE_NOTE' 
-        ? `[DITERIMA DENGAN CATATAN] ${qcForm.value.note.trim()}` 
-        : (qcForm.value.note || (isPass ? 'Lolos uji lab mutu GBB' : 'Ditolak hasil uji lab'));
+        ? `[ACCEPTED WITH NOTE] ${qcForm.value.note.trim()}` 
+        : (qcForm.value.note || (isPass ? 'Passed GBB quality lab analysis' : 'Rejected by quality lab result'));
 
       const payload = {
         result: isPass ? 'PASS' : 'REJECT',
@@ -1363,15 +1388,15 @@ const verifyIncomingDecision = async (truck, decisionType) => {
       if (updatedTruck) truckStore.upsertTruck(updatedTruck);
 
       if (isPass) {
-        toast.success(`Analisis Mutu ${getPlateNumber(truck)} disetujui (${decisionType === 'APPROVE_NOTE' ? 'Dengan Catatan' : 'Clean'}). Lanjutkan ke Weighbridge Out.`);
+        toast.success(`Quality Analysis ${getPlateNumber(truck)} approved (${decisionType === 'APPROVE_NOTE' ? 'With Note' : 'Clean'}). Proceed to Weighbridge Out.`);
       } else {
-        toast.error(`Analisis Mutu ${getPlateNumber(truck)} DITOLAK.`);
+        toast.error(`Quality Analysis ${getPlateNumber(truck)} REJECTED.`);
       }
 
       selectedTruck.value = null;
       showVerificationModal.value = false;
     } catch (e) {
-      toast.error('Gagal menyimpan analisis mutu');
+      showQcErrorToast('Failed to save quality analysis', e);
     } finally {
       isProcessing.value = false;
     }

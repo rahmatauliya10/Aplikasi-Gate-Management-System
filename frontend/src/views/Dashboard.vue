@@ -102,9 +102,9 @@
              <!-- Deviation Stats -->
              <div class="grid grid-cols-1 sm:grid-cols-3 gap-4 mb-8">
                 <div v-for="type in ['GBB', 'GBJ', 'GSP']" :key="type" class="p-4 sm:p-5 rounded-2xl transition-all duration-300 hover:-translate-y-0.5 hover:shadow-md group"
-                     :style="type === 'GBB' ? 'background:linear-gradient(135deg,#FFF7ED,#FFF1F2);border:1px solid #FDDCB5' : type === 'GBJ' ? 'background:linear-gradient(135deg,#EEF2FF,#F0F5FF);border:1px solid #C7D2FE' : 'background:linear-gradient(135deg,#ECFDF5,#F0FDF4);border:1px solid #A7F3D0'">
+                     :style="type === 'GBB' ? 'background:linear-gradient(135deg,#FFF7ED,#FFF1F2);border:1px solid #FDDCB5' : type === 'GBJ' ? 'background:linear-gradient(135deg,#E6F0FA,#F8FAFC);border:1px solid #CCE0F5' : 'background:linear-gradient(135deg,#ECFDF5,#F0FDF4);border:1px solid #A7F3D0'">
                   <span class="text-[10px] font-black uppercase tracking-widest block mb-2 sm:mb-3"
-                        :class="type === 'GBB' ? 'text-amber-600' : type === 'GBJ' ? 'text-indigo-500' : 'text-emerald-600'">{{ type }} Deviation</span>
+                        :class="type === 'GBB' ? 'text-amber-700' : type === 'GBJ' ? 'text-[#3A6ABF]' : 'text-emerald-700'">{{ type }} Deviation</span>
                   <div class="flex items-end justify-between">
                     <div>
                       <span class="text-2xl sm:text-3xl font-black font-mono tracking-tighter" :class="getDiscrepancyColor(getStatFor(type).avgDiscrepancy)">
@@ -113,7 +113,7 @@
                       <span class="text-[9px] sm:text-[10px] text-slate-400 uppercase font-black ml-1">AVERAGE</span>
                     </div>
                     <span class="material-icons text-2xl sm:text-3xl transition-transform duration-300 group-hover:scale-110"
-                          :class="type === 'GBB' ? 'text-amber-200' : type === 'GBJ' ? 'text-indigo-200' : 'text-emerald-200'">{{ type === 'GBB' ? 'category' : type === 'GBJ' ? 'check_box' : 'science' }}</span>
+                          :class="type === 'GBB' ? 'text-amber-200' : type === 'GBJ' ? 'text-[#99C1EB]' : 'text-emerald-200'">{{ type === 'GBB' ? 'category' : type === 'GBJ' ? 'check_box' : 'science' }}</span>
                   </div>
                 </div>
              </div>
@@ -207,7 +207,7 @@
                 <span class="text-lg font-black text-slate-800 font-mono">{{ formatMinutes(avgStageTimes.waitingIn) }}<span v-if="typeof avgStageTimes.waitingIn === 'number'" class="text-[10px] text-slate-600 font-bold ml-1">MIN</span></span>
               </div>
               <div class="w-full h-2.5 rounded-full overflow-hidden" style="background:#F1F5F9">
-                <div class="h-full rounded-full transition-all duration-1000 animate-fill" style="background:linear-gradient(90deg,#818CF8,#3A6ABF)" :style="{ width: stageBarWidth(avgStageTimes.waitingIn, 5) }"></div>
+                <div class="h-full rounded-full transition-all duration-1000 animate-fill" style="background:linear-gradient(90deg,#4A8BDF,#3A6ABF)" :style="{ width: stageBarWidth(avgStageTimes.waitingIn, 5) }"></div>
               </div>
             </div>
             <div class="group">
@@ -222,10 +222,10 @@
             <div class="group">
               <div class="flex justify-between items-end mb-2">
                 <span class="text-xs font-black text-slate-700 uppercase tracking-wider">QC Verify</span>
-                <span class="text-lg font-black text-indigo-600 font-mono">{{ formatMinutes(avgStageTimes.qc) }}<span v-if="typeof avgStageTimes.qc === 'number'" class="text-[10px] text-slate-600 font-bold ml-1">MIN</span></span>
+                <span class="text-lg font-black text-[#3A6ABF] font-mono">{{ formatMinutes(avgStageTimes.qc) }}<span v-if="typeof avgStageTimes.qc === 'number'" class="text-[10px] text-slate-600 font-bold ml-1">MIN</span></span>
               </div>
               <div class="w-full h-2.5 rounded-full overflow-hidden" style="background:#F1F5F9">
-                <div class="h-full rounded-full transition-all duration-1000" style="background:linear-gradient(90deg,#818CF8,#4338CA)" :style="{ width: stageBarWidth(avgStageTimes.qc, 5) }"></div>
+                <div class="h-full rounded-full transition-all duration-1000" style="background:linear-gradient(90deg,#4A8BDF,#3A6ABF)" :style="{ width: stageBarWidth(avgStageTimes.qc, 5) }"></div>
               </div>
             </div>
             <div class="group">
@@ -275,7 +275,7 @@
                 <div>
                   <div class="flex items-center space-x-1.5">
                     <span class="font-bold text-slate-900 text-xs sm:text-sm font-sans tracking-wide block">{{ truck?.plateNumber || truck?.licensePlate || '-' }}</span>
-                    <span v-if="truck?.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-semibold font-sans bg-indigo-50 text-indigo-700 border border-indigo-200 tabular-nums">
+                    <span v-if="truck?.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-semibold font-sans bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5] tabular-nums">
                       #{{ String(truck.dailySequence).padStart(3, '0') }}
                     </span>
                   </div>
@@ -307,7 +307,7 @@
                 />
               </td>
               <td class="px-2 sm:px-4 py-3 whitespace-nowrap text-center border-y border-r border-slate-100 rounded-r-2xl">
-                 <button @click="viewDetails(truck)" class="w-8 h-8 rounded-lg inline-flex items-center justify-center transition-all duration-300 text-slate-400 hover:text-[#4A8BDF] hover:bg-indigo-50/80 border border-transparent hover:border-[#4A8BDF]/20" title="View Details">
+                 <button @click="viewDetails(truck)" class="w-8 h-8 rounded-lg inline-flex items-center justify-center transition-all duration-300 text-slate-400 hover:text-[#4A8BDF] hover:bg-[#E6F0FA]/80 border border-transparent hover:border-[#4A8BDF]/20" title="View Details">
                    <span class="material-icons text-[18px]">visibility</span>
                  </button>
               </td>

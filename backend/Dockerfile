@@ -12,8 +12,10 @@
 # ------------------------------------------------------------------------------
 FROM node:22-alpine AS builder
 
+# Resilient Alpine repository configuration avoiding TLS handshake drops on restricted networks
 # Install native compilation toolchain for argon2 / bcrypt
-RUN apk add --no-cache python3 make g++
+RUN sed -i 's/https/http/g' /etc/apk/repositories \
+    && apk add --no-cache python3 make g++
 
 WORKDIR /app
 
@@ -32,7 +34,9 @@ RUN npm run build
 # ------------------------------------------------------------------------------
 FROM node:22-alpine AS migrator
 
-RUN apk upgrade --no-cache && apk add --no-cache postgresql-client dumb-init
+RUN sed -i 's/https/http/g' /etc/apk/repositories \
+    && apk upgrade --no-cache \
+    && apk add --no-cache postgresql-client dumb-init
 
 WORKDIR /app
 
@@ -56,7 +60,8 @@ CMD ["sh", "-c", "npx prisma migrate deploy && node scripts/verify-migration-inv
 # ------------------------------------------------------------------------------
 FROM node:22-alpine AS prod_deps
 
-RUN apk add --no-cache python3 make g++
+RUN sed -i 's/https/http/g' /etc/apk/repositories \
+    && apk add --no-cache python3 make g++
 
 WORKDIR /app
 
@@ -74,7 +79,9 @@ COPY --from=builder /app/node_modules/@prisma/client ./node_modules/@prisma/clie
 # ------------------------------------------------------------------------------
 FROM node:22-alpine AS runtime
 
-RUN apk upgrade --no-cache && apk add --no-cache \
+RUN sed -i 's/https/http/g' /etc/apk/repositories \
+    && apk upgrade --no-cache \
+    && apk add --no-cache \
     postgresql-client \
     dumb-init \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack

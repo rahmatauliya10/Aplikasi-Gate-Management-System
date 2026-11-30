@@ -87,11 +87,11 @@ export const useMasterDataStore = defineStore('masterData', {
       const toast = useToast()
       try {
         const res = await api.post('/product-catalog', payload)
-        toast.success(`Produk '${payload.name}' berhasil ditambahkan ke katalog GSP!`, 3500)
+        toast.success(`Product '${payload.name}' added to GSP catalog!`, 3500)
         await this.fetchGspProducts()
         return { success: true, data: res.data }
       } catch (error) {
-        const msg = error.response?.data?.message || 'Gagal menambahkan produk katalog GSP'
+        const msg = error.response?.data?.message || 'Failed to add GSP catalog product'
         toast.error(msg, 4500)
         return { success: false, error: msg }
       } finally {
@@ -104,11 +104,11 @@ export const useMasterDataStore = defineStore('masterData', {
       const toast = useToast()
       try {
         const res = await api.patch(`/product-catalog/${id}`, payload)
-        toast.success('Katalog produk berhasil diperbarui!', 3500)
+        toast.success('Product catalog updated successfully!', 3500)
         await this.fetchGspProducts()
         return { success: true, data: res.data }
       } catch (error) {
-        const msg = error.response?.data?.message || 'Gagal memperbarui katalog produk'
+        const msg = error.response?.data?.message || 'Failed to update product catalog'
         toast.error(msg, 4500)
         return { success: false, error: msg }
       } finally {
@@ -122,13 +122,13 @@ export const useMasterDataStore = defineStore('masterData', {
         const nextStatus = !prod.isActive
         await api.patch(`/product-catalog/${prod.id}`, { isActive: nextStatus })
         toast.success(
-          `Status produk '${prod.name}' diubah menjadi ${nextStatus ? 'AKTIF' : 'NONAKTIF'}.`,
+          `Product '${prod.name}' status changed to ${nextStatus ? 'ACTIVE' : 'INACTIVE'}.`,
           3500
         )
         await this.fetchGspProducts()
         return { success: true }
       } catch (error) {
-        const msg = error.response?.data?.message || 'Gagal mengubah status aktif produk'
+        const msg = error.response?.data?.message || 'Failed to change product active status'
         toast.error(msg, 4500)
         return { success: false, error: msg }
       }
@@ -138,11 +138,11 @@ export const useMasterDataStore = defineStore('masterData', {
       const toast = useToast()
       try {
         const res = await api.delete(`/product-catalog/${id}`)
-        toast.success(res.data?.message || 'Produk berhasil diproses', 3500)
+        toast.success(res.data?.message || 'Product processed successfully', 3500)
         await this.fetchGspProducts()
         return { success: true }
       } catch (error) {
-        const msg = error.response?.data?.message || 'Gagal menghapus produk'
+        const msg = error.response?.data?.message || 'Failed to delete product'
         toast.error(msg, 4500)
         return { success: false, error: msg }
       }

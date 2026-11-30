@@ -5,11 +5,11 @@ import PaAnalysisParameters from '../components/qc/PaAnalysisParameters.vue'
 describe('PA parameter result panel', () => {
   it('keeps conflicting stored values visible and puts metadata in expandable details', () => {
     const wrapper = mount(PaAnalysisParameters, { props: { record: { parameters: { moisture: 29, totalMoisture: 31, metadata: { source: 'Lab asli' } } } } })
-    expect(wrapper.text()).toContain('Ada nilai alias tersimpan yang berbeda')
+    expect(wrapper.text()).toContain('Different saved alias values exist')
     expect(wrapper.get('[data-pa-parameter="moisture"]').text()).toContain('29')
     expect(wrapper.get('[data-pa-parameter="totalMoisture"]').text()).toContain('31')
-    expect(wrapper.text()).toContain('Sumber: moisture')
-    expect(wrapper.text()).toContain('Sumber: totalMoisture')
+    expect(wrapper.text()).toContain('Source: moisture')
+    expect(wrapper.text()).toContain('Source: totalMoisture')
     expect(wrapper.get('details').attributes('open')).toBeUndefined()
     expect(wrapper.get('details').text()).toContain('Lab asli')
     expect(wrapper.text()).not.toContain('OOS')
@@ -26,7 +26,7 @@ describe('PA parameter result panel', () => {
   })
   it('displays an empty state without default measurements or decisions', () => {
     const wrapper = mount(PaAnalysisParameters, { props: { record: { parameters: {} } } })
-    expect(wrapper.text()).toContain('Belum ada parameter analisa yang tercatat')
+    expect(wrapper.text()).toContain('No analysis parameters recorded yet')
     expect(wrapper.findAll('[data-pa-parameter]')).toHaveLength(0)
     wrapper.unmount()
   })

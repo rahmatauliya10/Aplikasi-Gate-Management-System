@@ -1,40 +1,40 @@
 <template>
   <div class="space-y-6">
     <!-- Header -->
-    <div class="flex items-center justify-between p-4 bg-purple-50 rounded-2xl border border-purple-200">
+    <div class="flex items-center justify-between p-4 bg-[#F5E6F0] rounded-2xl border border-[#A0006D]/25">
       <div class="flex items-center space-x-3">
-        <div class="w-10 h-10 rounded-xl bg-purple-700 text-white flex items-center justify-center font-black">
+        <div class="w-10 h-10 rounded-xl bg-[#800057] text-white flex items-center justify-center font-black">
           <span class="material-icons text-xl">sanitizer</span>
         </div>
         <div>
-          <h4 class="text-sm font-black text-slate-800 uppercase tracking-wider">Analisis PA — Bahan Kimia Pembersih CIP</h4>
+          <h4 class="text-sm font-black text-slate-800 uppercase tracking-wider">PA Analysis — CIP Cleaning Chemical</h4>
           <p class="text-[11px] text-slate-500 font-medium">Rapid Klen / PRO-CIP B++ (SOP-GSP-2026.1)</p>
         </div>
       </div>
-      <span class="px-3 py-1 rounded-full text-xs font-black bg-purple-100 text-purple-800 border border-purple-300">
-        Uji Tunggal Sebelum Bongkar
+      <span class="px-3 py-1 rounded-full text-xs font-black bg-[#F5E6F0] text-[#800057] border border-[#A0006D]/30">
+        Single Pre-Unloading Test
       </span>
     </div>
 
     <!-- 1. Sensory Evaluation -->
     <div class="space-y-3">
       <h5 class="text-xs font-black text-slate-700 uppercase tracking-wider flex items-center gap-2">
-        <span class="w-2 h-2 rounded-full bg-purple-700"></span>
-        1. Pemeriksaan Visual & Kemasan (Authoritative Laboratory Sheet)
+        <span class="w-2 h-2 rounded-full bg-[#800057]"></span>
+        1. Visual & Packaging Inspection (Authoritative Laboratory Sheet)
       </h5>
       <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
         <!-- Visual -->
         <div>
-          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Kondisi Visual *</label>
+          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Visual Condition *</label>
           <select
             v-model="formData.sensory.visual"
             id="select-rapid-visual"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isVisualValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           >
-            <option value="Jernih">Jernih (Sesuai)</option>
-            <option value="Keruh">Keruh (OOS)</option>
-            <option value="Berwarna">Berwarna (OOS)</option>
+            <option value="Jernih">Clear (In Spec)</option>
+            <option value="Keruh">Cloudy (OOS)</option>
+            <option value="Berwarna">Colored (OOS)</option>
           </select>
         </div>
 
@@ -47,22 +47,22 @@
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isForeignMattersValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           >
-            <option value="Tidak ada kontaminasi">Tidak ada kontaminasi (Sesuai)</option>
-            <option value="Ada kontaminasi">Ada kontaminasi (OOS)</option>
+            <option value="Tidak ada kontaminasi">No contamination (In Spec)</option>
+            <option value="Ada kontaminasi">Contamination detected (OOS)</option>
           </select>
         </div>
 
-        <!-- Kemasan -->
+        <!-- Packaging -->
         <div>
-          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Integritas Kemasan *</label>
+          <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Packaging Integrity *</label>
           <select
             v-model="formData.sensory.packagingLabel"
             id="select-rapid-packaging"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isPackagingValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           >
-            <option value="Kemasan & label tidak rusak">Kemasan & label tidak rusak (Sesuai)</option>
-            <option value="Kemasan rusak / Segel terbuka">Kemasan rusak / Segel terbuka (OOS)</option>
+            <option value="Kemasan & label tidak rusak">Packaging & label intact (In Spec)</option>
+            <option value="Kemasan rusak / Segel terbuka">Packaging damaged / Seal broken (OOS)</option>
           </select>
         </div>
       </div>
@@ -72,10 +72,10 @@
     <div class="space-y-4 p-4 rounded-2xl bg-slate-50 border border-slate-200">
       <div class="flex items-center justify-between">
         <h5 class="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-2">
-          <span class="material-icons text-base text-purple-700">science</span>
-          2. Parameter Alkalinitas & Fisika Laboratorium
+          <span class="material-icons text-base text-[#800057]">science</span>
+          2. Laboratory Alkalinity & Physical Parameters
         </h5>
-        <span class="text-[10px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">Batas Wajib Strict (>)</span>
+        <span class="text-[10px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200">Strict Limit (&gt;)</span>
       </div>
 
       <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -89,13 +89,13 @@
             type="text"
             inputmode="decimal"
             v-model="formData.alkalinityNa2O"
-            placeholder="Contoh: 36.20"
+            placeholder="Example: 36.20"
             id="input-rapid-na2o"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isNa2OValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           />
           <p v-if="formData.alkalinityNa2O != null && !isNa2OValid" class="text-[10px] font-bold text-red-500 mt-1">
-            Wajib &gt; 35.00% (batas persis = GAGAL)
+            Must be &gt; 35.00% (exact boundary = FAIL)
           </p>
         </div>
 
@@ -109,13 +109,13 @@
             type="text"
             inputmode="decimal"
             v-model="formData.alkalinityNaOH"
-            placeholder="Contoh: 46.50"
+            placeholder="Example: 46.50"
             id="input-rapid-naoh"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isNaOHValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           />
           <p v-if="formData.alkalinityNaOH != null && !isNaOHValid" class="text-[10px] font-bold text-red-500 mt-1">
-            Wajib &gt; 45.16% (batas persis = GAGAL)
+            Must be &gt; 45.16% (exact boundary = FAIL)
           </p>
         </div>
 
@@ -129,13 +129,13 @@
             type="text"
             inputmode="decimal"
             v-model="formData.ph"
-            placeholder="Contoh: 13.000"
+            placeholder="Example: 13.000"
             id="input-rapid-ph"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isPhValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           />
           <p v-if="formData.ph != null && !isPhValid" class="text-[10px] font-bold text-red-500 mt-1">
-            Wajib &gt; 12.000 (batas persis = GAGAL)
+            Must be &gt; 12.000 (exact boundary = FAIL)
           </p>
         </div>
 
@@ -149,13 +149,13 @@
             type="text"
             inputmode="decimal"
             v-model="formData.density"
-            placeholder="Contoh: 1.425"
+            placeholder="Example: 1.425"
             id="input-rapid-density"
             class="w-full h-10 px-3 bg-white rounded-xl border text-xs font-bold text-slate-800 focus:outline-none transition-colors"
             :class="isDensityValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/50'"
           />
           <p v-if="formData.density != null && !isDensityValid" class="text-[10px] font-bold text-red-500 mt-1">
-            Wajib &gt; 1.400 (batas persis = GAGAL)
+            Must be &gt; 1.400 (exact boundary = FAIL)
           </p>
         </div>
       </div>
@@ -163,11 +163,11 @@
 
     <!-- Notes -->
     <div>
-      <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Catatan Analis</label>
+      <label class="block text-[11px] font-black text-slate-600 uppercase mb-1">Analyst Notes</label>
       <textarea
         v-model="formData.notes"
         rows="2"
-        placeholder="Keterangan hasil titrasi atau nomor batch supplier..."
+        placeholder="Titration notes or supplier batch number..."
         class="w-full p-3 bg-white rounded-xl border border-slate-200 text-xs font-medium text-slate-800 focus:outline-none focus:border-[#4A8BDF]"
       ></textarea>
     </div>
@@ -184,7 +184,7 @@
         id="btn-rapid-release"
       >
         <span class="material-icons text-base">send</span>
-        <span>Kirim Hasil Analisis PA (Sesuai Spesifikasi)</span>
+        <span>Submit PA Analysis Result (In Spec)</span>
       </button>
 
       <!-- OOS Submission (Requires GSP Disposition) -->
@@ -197,7 +197,7 @@
         id="btn-rapid-reject"
       >
         <span class="material-icons text-base">warning</span>
-        <span>Kirim Hasil Analisis PA (OOS — Disposisi Gudang GSP)</span>
+        <span>Submit PA Analysis Result (OOS — GSP Disposition)</span>
       </button>
     </div>
   </div>

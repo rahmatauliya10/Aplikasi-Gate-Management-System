@@ -9,7 +9,7 @@
       
       <div class="px-8 py-6 bg-white/60 backdrop-blur-md border-b border-slate-100 flex flex-wrap justify-between items-center gap-4 z-10 relative">
         <div class="flex items-center space-x-4">
-          <div class="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100 shadow-inner group cursor-help">
+          <div class="w-12 h-12 rounded-2xl bg-[#E6F0FA] flex items-center justify-center border border-[#CCE0F5] shadow-inner group cursor-help">
             <span class="material-icons text-[#4A8BDF] group-hover:scale-125 transition-transform duration-500">exit_to_app</span>
           </div>
           <div>
@@ -54,7 +54,7 @@
                 <div>
                   <div class="text-[10px] font-black text-slate-600 uppercase tracking-widest mb-1.5 flex items-center space-x-1.5">
                     <span>Plate Number</span>
-                    <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                       #{{ String(truck.dailySequence).padStart(3, '0') }}
                     </span>
                   </div>
@@ -86,7 +86,7 @@
               <!-- Actions Section -->
               <div class="flex items-center space-x-3 shrink-0 border-t md:border-t-0 md:border-l border-slate-100 pt-4 md:pt-0 md:pl-4">
                 <button @click="selectedTruck = truck; showDetailsModal = true"
-                  class="flex items-center justify-center w-10 h-10 rounded-xl text-[#4A8BDF] bg-[#E6F0FA] border border-[#CCE0F5] hover:bg-indigo-100 hover:border-indigo-300 transition-all group-hover:shadow-[0_4px_12px_rgba(74,139,223,0.15)]"
+                  class="flex items-center justify-center w-10 h-10 rounded-xl text-[#4A8BDF] bg-[#E6F0FA] border border-[#CCE0F5] hover:bg-[#CCE0F5]/60 hover:border-[#4A8BDF] transition-all group-hover:shadow-[0_4px_12px_rgba(74,139,223,0.15)]"
                   title="View Details">
                   <span class="material-icons text-xl">visibility</span>
                 </button>

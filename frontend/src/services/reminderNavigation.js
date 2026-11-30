@@ -39,20 +39,20 @@ export function canAccessReminderRoute(user, meta) {
 export async function navigateToReminder({ item, router, user, markAsRead, onSuccess, warn }) {
   const location = resolveReminderLocation(item)
   if (!location) {
-    warn('Tujuan notifikasi tidak valid. Silakan muat ulang daftar tugas.')
+    warn('Invalid notification target. Please reload your task list.')
     return false
   }
   try {
     const resolved = router.resolve(location)
     if (resolved.name !== location.name || !canAccessReminderRoute(user, resolved.meta)) {
-      warn('Tindak lanjut transaksi ini berada pada bagian lain atau akses Anda tidak tersedia.')
+      warn('This follow-up belongs to another department or you do not have access.')
       return false
     }
     const failure = await router.push(location)
     if (failure && !isNavigationFailure(failure, NavigationFailureType.duplicated)) return false
     const current = router.currentRoute.value
     if (current.name !== location.name || current.query.transactionId !== location.query.transactionId) {
-      warn('Transaksi belum terbuka. Periksa akses atau sesi Anda.')
+      warn('Transaction could not be opened. Check your access or session.')
       return false
     }
     // Reading a notification is separate from the operational transaction workflow.
@@ -60,7 +60,7 @@ export async function navigateToReminder({ item, router, user, markAsRead, onSuc
     onSuccess()
     return true
   } catch {
-    warn('Transaksi belum dapat dibuka. Silakan coba kembali.')
+    warn('Transaction could not be opened yet. Please try again.')
     return false
   }
 }

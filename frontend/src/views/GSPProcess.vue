@@ -18,7 +18,7 @@
               <div class="col-span-2 bg-slate-100/90 p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col justify-between hover:-translate-y-0.5 hover:border-slate-300 transition-all duration-300">
                 <div class="flex items-center justify-between mb-1.5">
                   <span class="text-[9px] font-black text-slate-500 uppercase tracking-[0.15em]">Plate Number</span>
-                  <span v-if="selectedTruck.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <span v-if="selectedTruck.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                     #{{ String(selectedTruck.dailySequence).padStart(3, '0') }}
                   </span>
                 </div>
@@ -57,8 +57,8 @@
             </div>
             
             <div class="mt-6 relative z-10">
-              <button @click="showDetailsModal = true" class="relative w-full overflow-hidden flex items-center justify-center space-x-2 py-3.5 px-4 rounded-xl transition-all duration-300 text-xs font-black uppercase tracking-widest text-indigo-600 bg-[#E6F0FA] border border-[#CCE0F5] hover:border-indigo-300 hover:shadow-[0_4px_20px_rgba(74,139,223,0.2)] group">
-                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-indigo-200/50 to-transparent -translate-x-full group-hover:animate-shimmer pointer-events-none"></div>
+              <button @click="showDetailsModal = true" class="relative w-full overflow-hidden flex items-center justify-center space-x-2 py-3.5 px-4 rounded-xl transition-all duration-300 text-xs font-black uppercase tracking-widest text-[#3A6ABF] bg-[#E6F0FA] border border-[#CCE0F5] hover:border-[#4A8BDF] hover:shadow-[0_4px_20px_rgba(74,139,223,0.2)] group">
+                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-[#CCE0F5]/50 to-transparent -translate-x-full group-hover:animate-shimmer pointer-events-none"></div>
                 <span class="material-icons text-[18px]">travel_explore</span>
                 <span>VIEW FULL ANALYSIS</span>
               </button>
@@ -70,21 +70,21 @@
               <div v-if="(selectedTruck.status === 'QC_VEHICLE_PASSED' || selectedTruck.status === 'PA_NOT_REQUIRED') && (!selectedTruck.suratJalanNumber || !selectedTruck.poNumber)" class="space-y-4 p-5 rounded-2xl" style="background:linear-gradient(135deg,#FFFBEB,#FFF7ED);border:1px solid #FDE68A">
                 <div class="flex items-center space-x-2 text-[#800057] mb-2">
                   <span class="material-icons text-lg">warning_amber</span>
-                  <span class="text-[11px] font-black uppercase tracking-wider">Lengkapi Data Surat Jalan & PO</span>
+                  <span class="text-[11px] font-black uppercase tracking-wider">Complete Delivery Note (SJ) & PO Data</span>
                 </div>
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div class="space-y-1.5" v-if="!selectedTruck.suratJalanNumber">
-                    <label class="text-[10px] font-black text-amber-800 uppercase tracking-wider">Delivery Note / Surat Jalan *</label>
+                    <label class="text-[10px] font-black text-amber-800 uppercase tracking-wider">Delivery Note (SJ) *</label>
                     <input v-model="suratJalanInput" id="input-gsp-surat-jalan" type="text" class="w-full h-11 px-3 bg-white rounded-xl text-sm font-bold text-slate-800 outline-none transition-all uppercase placeholder:font-normal" style="border:1px solid #FDE68A" placeholder="SJ-XXXXX">
                   </div>
                   <div class="space-y-1.5" v-if="!selectedTruck.poNumber">
-                    <label class="text-[10px] font-black text-amber-800 uppercase tracking-wider">No PO *</label>
+                    <label class="text-[10px] font-black text-amber-800 uppercase tracking-wider">PO Number *</label>
                     <input v-model="poNumberInput" id="input-gsp-po-number" type="text" class="w-full h-11 px-3 bg-white rounded-xl text-sm font-bold text-slate-800 outline-none transition-all uppercase placeholder:font-normal" style="border:1px solid #FDE68A" placeholder="PO-XXXXX">
                   </div>
                 </div>
                 <button @click="saveSecurityInfo" :disabled="isProcessing" class="w-full btn-primary py-2.5 mt-2 flex justify-center items-center space-x-2" id="btn-save-security-gsp">
                   <span v-if="isProcessing" class="material-icons animate-spin">autorenew</span>
-                  <span>Siapkan Data & Lanjutkan Pemeriksaan</span>
+                  <span>Prepare Data & Continue Inspection</span>
                 </button>
               </div>
 
@@ -100,19 +100,19 @@
                       <span class="material-icons text-xl">fact_check</span>
                     </div>
                     <div>
-                      <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">Tahap Inspeksi: Pemeriksaan Pra-Bongkar GSP</h4>
-                      <p class="text-[10px] text-slate-500 font-medium">SOP-GSP-2026.1 &bull; 9 Parameter Kendaraan, Dokumen &amp; Fisik Muatan</p>
+                      <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">Inspection Stage: GSP Pre-Unloading Check</h4>
+                      <p class="text-[10px] text-slate-500 font-medium">SOP-GSP-2026.1 &bull; 9 Vehicle, Document &amp; Cargo Physical Parameters</p>
                     </div>
                   </div>
                   <span class="text-[10px] font-bold px-2.5 py-1 rounded-full bg-teal-50 text-teal-700 border border-teal-200">
-                    Wajib Sebelum Bongkar
+                    Required Before Unloading
                   </span>
                 </div>
 
                 <div class="p-3.5 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 space-y-1.5">
-                  <p class="font-bold text-slate-800">Instruksi Pemeriksaan:</p>
+                  <p class="font-bold text-slate-800">Inspection Instructions:</p>
                   <p class="text-[11px] text-slate-600 leading-relaxed">
-                    Sesuai SOP Penerimaan GSP, fisik kendaraan, segel tangki/bak, kondisi kemasan, dan dokumen harus diverifikasi melalui form checklist pra-bongkar sebelum pembongkaran muatan diizinkan.
+                    Per GSP Receiving SOP, vehicle physical condition, tank/box seals, packaging integrity, and documents must be verified via the pre-unloading checklist before cargo unloading is permitted.
                   </p>
                 </div>
 
@@ -123,7 +123,7 @@
                   id="btn-open-checklist-modal"
                 >
                   <span class="material-icons text-base">fact_check</span>
-                  <span>BUKA PEMERIKSAAN PRA-BONGKAR GSP (9 PARAMETER)</span>
+                  <span>OPEN GSP PRE-UNLOADING INSPECTION (9 PARAMETERS)</span>
                 </button>
               </div>
 
@@ -139,19 +139,19 @@
                       <span class="material-icons text-xl">gavel</span>
                     </div>
                     <div>
-                      <h4 class="text-xs font-black text-amber-900 uppercase tracking-wider">Menunggu Keputusan Penerimaan GSP</h4>
-                      <p class="text-[10px] text-amber-700 font-medium">Ketidaksesuaian Pra-Bongkar (Checklist NOT OK)</p>
+                      <h4 class="text-xs font-black text-amber-900 uppercase tracking-wider">Awaiting GSP Receiving Decision</h4>
+                      <p class="text-[10px] text-amber-700 font-medium">Pre-Unloading Non-Conformity (Checklist NOT OK)</p>
                     </div>
                   </div>
                   <span class="text-[10px] font-black px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-300 animate-pulse">
-                    Menunggu Keputusan
+                    Awaiting Decision
                   </span>
                 </div>
 
                 <div class="p-3.5 bg-amber-50 rounded-xl border border-amber-200 text-xs text-amber-900 space-y-1.5">
-                  <p class="font-bold text-amber-950">Hasil Pemeriksaan Pra-Bongkar Memuat Butir NOT OK</p>
+                  <p class="font-bold text-amber-950">Pre-Unloading Inspection Contains NOT OK Items</p>
                   <p class="text-[11px] leading-relaxed text-amber-900">
-                    Sistem tidak melakukan auto-reject. PIC Gudang GSP atau Administrator dapat menentukan keputusan penerimaan muatan: <b>Terima dengan Catatan (Konsesi)</b> atau <b>Tolak Muatan</b>.
+                    The system does not auto-reject. GSP Warehouse PIC or Administrator must determine the cargo receiving decision: <b>Accept with Note (Concession)</b> or <b>Reject Cargo</b>.
                   </p>
                 </div>
 
@@ -162,7 +162,7 @@
                   id="btn-open-checklist-decision-modal"
                 >
                   <span class="material-icons text-base">rule</span>
-                  <span>BUKA FORM KEPUTUSAN PENERIMAAN GSP</span>
+                  <span>OPEN GSP RECEIVING DECISION FORM</span>
                 </button>
               </div>
 
@@ -170,10 +170,10 @@
               <div v-if="['QC_VEHICLE_PENDING', 'QC_RETEST_REQUIRED'].includes(selectedTruck.status)" class="space-y-3 p-5 rounded-2xl bg-amber-50/80 border border-amber-200">
                 <div class="flex items-center space-x-2 text-amber-800">
                   <span class="material-icons text-xl animate-pulse">pending</span>
-                  <span class="text-xs font-black uppercase tracking-wider">Menunggu Hasil QC / PA Analysis</span>
+                  <span class="text-xs font-black uppercase tracking-wider">Awaiting QC / PA Analysis Result</span>
                 </div>
                 <p class="text-xs font-medium text-amber-700 leading-relaxed">
-                  Muatan ini memerlukan persetujuan lulus uji laboratorium (RELEASE) sebelum proses bongkar di gudang GSP dapat dimulai.
+                  This cargo requires laboratory approval (RELEASE) before unloading at the GSP warehouse can begin.
                 </p>
                 <div class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[11px] font-bold bg-amber-100 text-amber-800 border border-amber-300">
                   <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
@@ -193,19 +193,19 @@
                       <span class="material-icons text-xl">gavel</span>
                     </div>
                     <div>
-                      <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">Disposisi Mutu Gudang GSP</h4>
-                      <p class="text-[10px] text-slate-500 font-medium">Hasil lab OOS memerlukan keputusan penerimaan terkendali</p>
+                      <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GSP Warehouse Quality Disposition</h4>
+                      <p class="text-[10px] text-slate-500 font-medium">OOS lab result requires controlled receiving decision</p>
                     </div>
                   </div>
                   <span class="text-[10px] font-black px-2.5 py-1 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
-                    Ronde {{ activePaRound }} dari 2
+                    Round {{ activePaRound }} of 2
                   </span>
                 </div>
 
                 <!-- Parameters finding preview -->
                 <div v-if="activePaData" class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-xs">
                   <div class="flex justify-between items-center text-[11px] font-bold text-slate-600">
-                    <span>Produk: {{ activePaData.productName || selectedTruck.cargoSubType }}</span>
+                    <span>Product: {{ activePaData.productName || selectedTruck.cargoSubType }}</span>
                     <span class="font-mono text-slate-500">{{ activePaData.productCategory }}</span>
                   </div>
                   <div class="grid grid-cols-2 gap-2 pt-1 text-[11px]">
@@ -226,7 +226,7 @@
                       <span class="font-black text-slate-800">{{ activePaData.parameters.alkalinityNaOH }}%</span>
                     </div>
                     <div class="col-span-2 flex justify-between p-2 rounded-lg bg-white border border-slate-100">
-                      <span class="text-slate-500">Sensori:</span>
+                      <span class="text-slate-500">Sensory:</span>
                       <span class="font-medium text-slate-700 truncate">
                         {{ activePaData.parameters?.sensory?.visual || '-' }} | {{ activePaData.parameters?.sensory?.foreignMatters || '-' }}
                       </span>
@@ -238,31 +238,31 @@
                 <div v-if="hasCriticalDefect" class="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 space-y-1">
                   <div class="flex items-center space-x-1.5 font-black text-xs">
                     <span class="material-icons text-rose-600 text-sm">block</span>
-                    <span>Penyimpangan Kritis Terdeteksi</span>
+                    <span>Critical Deviation Detected</span>
                   </div>
                   <p class="text-[11px] leading-relaxed text-rose-700">
-                    Benda asing atau kerusakan kemasan tidak memenuhi syarat toleransi. Sesuai SOP GSP, muatan dengan cacat kritis tidak dapat diterima dengan catatan dan harus ditolak.
+                    Foreign matter or packaging damage does not meet tolerance requirements. Per GSP SOP, cargo with critical defects cannot be accepted with note and must be rejected.
                   </p>
                 </div>
 
                 <!-- Inline Note input when Accept With Note clicked -->
                 <div v-if="showAcceptWithNoteForm" class="space-y-2 p-3.5 rounded-xl bg-emerald-50/60 border border-emerald-200">
                   <label class="block text-[10px] font-black uppercase tracking-wider text-emerald-900">
-                    Alasan Penerimaan dengan Catatan (Wajib, min. 5 karakter) *
+                    Accept With Note Reason (Required, min. 5 characters) *
                   </label>
                   <textarea
                     v-model="dispositionNoteInput"
                     id="input-disposition-note"
                     rows="2"
                     class="w-full p-2.5 bg-white border border-emerald-300 rounded-xl text-xs font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-emerald-400"
-                    placeholder="Contoh: Disetujui penerimaan dengan deviasi minor pH oleh PIC GSP..."
+                    placeholder="Example: Approved for receiving with minor pH deviation by GSP PIC..."
                   ></textarea>
                   <div class="flex space-x-2 pt-1">
                     <button
                       @click="showAcceptWithNoteForm = false"
                       class="flex-1 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-200/80 hover:bg-slate-300 transition-all"
                     >
-                      Batal
+                      Cancel
                     </button>
                     <button
                       @click="executeDisposition('ACCEPT_WITH_NOTE')"
@@ -270,7 +270,7 @@
                       class="flex-1 py-2 rounded-xl text-xs font-black text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 transition-all shadow-sm"
                       id="btn-confirm-accept-note"
                     >
-                      Konfirmasi Penerimaan
+                      Confirm Acceptance
                     </button>
                   </div>
                 </div>
@@ -282,21 +282,21 @@
                     :disabled="isProcessing || hasCriticalDefect"
                     class="py-2.5 px-3 rounded-xl font-black text-[11px] uppercase tracking-wider text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition-all flex items-center justify-center space-x-1.5"
                     id="btn-disposition-accept"
-                    :title="hasCriticalDefect ? 'Tidak dapat diterima dengan catatan karena ada cacat kritis' : ''"
+                    :title="hasCriticalDefect ? 'Cannot accept with note due to a critical defect' : ''"
                   >
                     <span class="material-icons text-sm">assignment_turned_in</span>
-                    <span>Terima Catatan</span>
+                    <span>Accept With Note</span>
                   </button>
 
                   <button
                     @click="promptRetest"
                     :disabled="isProcessing || isMaxRetestReached"
-                    class="py-2.5 px-3 rounded-xl font-black text-[11px] uppercase tracking-wider text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center space-x-1.5"
+                    class="py-2.5 px-3 rounded-xl font-black text-[11px] uppercase tracking-wider text-[#2A4A9F] bg-[#E6F0FA] border border-[#CCE0F5] hover:bg-[#CCE0F5]/60 disabled:opacity-40 disabled:cursor-not-allowed transition-all flex items-center justify-center space-x-1.5"
                     id="btn-disposition-retest"
-                    :title="isMaxRetestReached ? 'Batas maksimum 2 ronde telah tercapai' : ''"
+                    :title="isMaxRetestReached ? 'Maximum limit of 2 rounds reached' : ''"
                   >
                     <span class="material-icons text-sm">replay</span>
-                    <span>Uji Ulang</span>
+                    <span>Request Retest</span>
                   </button>
 
                   <button
@@ -306,7 +306,7 @@
                     id="btn-disposition-reject"
                   >
                     <span class="material-icons text-sm">cancel</span>
-                    <span>Tolak Muatan</span>
+                    <span>Reject Cargo</span>
                   </button>
                 </div>
               </div>
@@ -319,17 +319,17 @@
               >
                 <div class="flex items-center justify-center gap-2 text-amber-800 font-black text-sm">
                   <span class="material-icons text-xl text-amber-600">hourglass_empty</span>
-                  <span>Status Historis: Menunggu Disposisi Utility (Legacy)</span>
+                  <span>Historical Status: Awaiting Utility Disposition (Legacy)</span>
                 </div>
-                <p class="text-xs text-amber-700 font-medium">Transaksi ini berada pada status historis yang bersifat read-only. Tidak dapat diproses disposisi baru.</p>
+                <p class="text-xs text-amber-700 font-medium">This transaction is in a read-only historical status. New dispositions cannot be processed.</p>
               </div>
               <div v-if="selectedTruck.status === 'WAREHOUSE_IN_PROGRESS'" class="space-y-4 p-5 rounded-2xl bg-white border border-slate-200 shadow-sm" id="card-gsp-receiving">
                 <div class="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div class="flex items-center space-x-2">
-                    <span class="material-icons text-indigo-600 text-xl">inventory_2</span>
+                    <span class="material-icons text-[#3A6ABF] text-xl">inventory_2</span>
                     <div>
-                      <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">Penerimaan Material GSP</h4>
-                      <p class="text-[10px] text-slate-500 font-medium">Pencatatan kuantitas diterima sesuai satuan master material</p>
+                      <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider">GSP Material Receiving</h4>
+                      <p class="text-[10px] text-slate-500 font-medium">Recording received quantity per master material unit</p>
                     </div>
                   </div>
                 </div>
@@ -338,7 +338,7 @@
                 <div v-if="!selectedTruck.receiptUnit" class="p-4 bg-red-50 border border-red-200 rounded-xl text-red-800 text-xs font-bold" id="alert-missing-receipt-unit">
                   <div class="flex items-center space-x-2">
                     <span class="material-icons text-red-600 text-lg">error</span>
-                    <span>Satuan penerimaan (receiptUnit) transaksi GSP belum terkonfigurasi. Proses penerimaan ditahan.</span>
+                    <span>Receiving unit (receiptUnit) for this GSP transaction is not configured. Receiving process halted.</span>
                   </div>
                 </div>
 
@@ -347,8 +347,8 @@
                   <!-- Read-only UOM Badge -->
                   <div class="flex items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200">
                     <div>
-                      <span class="text-[11px] font-black text-slate-600 uppercase block">Satuan Penerimaan Material</span>
-                      <span class="text-[10px] text-slate-400">Terkonfigurasi dari Master Product Catalog</span>
+                      <span class="text-[11px] font-black text-slate-600 uppercase block">Material Receiving Unit</span>
+                      <span class="text-[10px] text-slate-400">Configured from Master Product Catalog</span>
                     </div>
                     <span class="px-3.5 py-1.5 rounded-lg text-xs font-black bg-blue-100 text-blue-800 font-mono" id="badge-receipt-unit">
                       {{ selectedTruck.receiptUnit }}
@@ -358,13 +358,13 @@
                   <!-- Decimal String Quantity Input -->
                   <div>
                     <label class="block text-[11px] font-black text-slate-700 uppercase mb-1">
-                      Jumlah Diterima ({{ selectedTruck.receiptUnit }}) *
+                      Quantity Received ({{ selectedTruck.receiptUnit }}) *
                     </label>
                     <div class="relative">
                       <input
                         type="text"
                         v-model="receivedQuantityInput"
-                        placeholder="Contoh: 8000.250"
+                        placeholder="Example: 8000.250"
                         id="input-gsp-received-quantity"
                         class="w-full h-11 px-3.5 pr-14 bg-white rounded-xl border text-sm font-mono font-bold text-slate-800 focus:outline-none transition-colors"
                         :class="isQuantityValid ? 'border-slate-200 focus:border-[#4A8BDF]' : 'border-red-400 bg-red-50/30'"
@@ -378,7 +378,7 @@
                       {{ quantityValidationMessage }}
                     </p>
                     <p v-else class="text-[10px] text-slate-400 mt-1">
-                      Maksimal 3 angka di belakang koma (contoh: 8000.250). Tanpa tanda koma atau notasi eksponen.
+                      Maximum 3 decimal places (e.g., 8000.250). No commas or scientific notation.
                     </p>
                   </div>
 
@@ -387,12 +387,12 @@
                     type="button"
                     @click="handleCompleteReceiving"
                     :disabled="isProcessing || !isQuantityValid"
-                    class="w-full py-3.5 px-4 rounded-xl font-black text-xs uppercase tracking-wider text-white bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 disabled:cursor-not-allowed shadow-md transition-all flex items-center justify-center gap-2"
+                    class="w-full py-3.5 px-4 rounded-xl font-black text-xs uppercase tracking-wider text-white bg-[#3A6ABF] hover:bg-[#2A4A9F] disabled:opacity-50 disabled:cursor-not-allowed shadow-md transition-all flex items-center justify-center gap-2"
                     id="btn-complete-gsp-receiving"
                   >
                     <span v-if="isProcessing" class="material-icons text-base animate-spin">autorenew</span>
                     <span v-else class="material-icons text-base">save</span>
-                    <span>Selesaikan Penerimaan GSP</span>
+                    <span>Complete GSP Receiving</span>
                   </button>
                 </div>
               </div>
@@ -413,7 +413,7 @@
           
           <div class="px-8 py-6 bg-white/60 backdrop-blur-md border-b border-slate-100 flex flex-wrap justify-between items-center gap-4 z-10 relative">
             <div class="flex items-center space-x-4">
-              <div class="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100 shadow-inner group cursor-help">
+              <div class="w-12 h-12 rounded-2xl bg-[#E6F0FA] flex items-center justify-center border border-[#CCE0F5] shadow-inner group cursor-help">
                 <span class="material-icons text-[#4A8BDF] group-hover:scale-125 transition-transform duration-500">inventory</span>
               </div>
               <div>
@@ -450,7 +450,7 @@
               <div v-for="(truck, i) in paginatedGspTrucks" :key="truck.id"
                 @click="selectTruck(truck)"
                 class="group relative bg-white/70 backdrop-blur-md p-5 rounded-[2rem] cursor-pointer transition-all duration-500 border border-white shadow-[0_4px_20px_rgba(0,0,0,0.02)] overflow-hidden"
-                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-indigo-400 hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
+                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-[#4A8BDF] hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
               >
                 <div class="absolute left-0 top-3 bottom-3 w-1 rounded-r-full transition-all duration-300 bg-[#4A8BDF]"
                   :style="{ opacity: selectedTruck?.id === truck.id ? '1' : '0.5' }"></div>
@@ -459,7 +459,7 @@
                   <div>
                     <div class="text-[10px] font-black text-slate-600 uppercase tracking-widest mb-1 flex items-center space-x-1.5">
                       <span>Arrival Time</span>
-                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                         #{{ String(truck.dailySequence).padStart(3, '0') }}
                       </span>
                     </div>
@@ -528,19 +528,19 @@
             </div>
             <div>
               <div class="flex items-center space-x-2">
-                <h3 class="text-sm font-black text-slate-800 uppercase tracking-wider">Pemeriksaan Pra-Bongkar GSP</h3>
+                <h3 class="text-sm font-black text-slate-800 uppercase tracking-wider">GSP Pre-Unloading Inspection</h3>
                 <span class="px-2 py-0.5 rounded-full text-[9px] font-black uppercase tracking-wider bg-teal-100 text-teal-800 border border-teal-200">
                   SOP-GSP-2026.1
                 </span>
               </div>
               <p class="text-[11px] font-bold text-slate-500 mt-0.5">
-                Plat: <span class="font-mono text-slate-800">{{ getPlateNumber(selectedTruck) }}</span> &bull; Driver: {{ selectedTruck.driverName || '-' }} &bull; Muatan: {{ selectedTruck.cargoSubType || selectedTruck.cargoType || 'GSP' }}
+                Plate: <span class="font-mono text-slate-800">{{ getPlateNumber(selectedTruck) }}</span> &bull; Driver: {{ selectedTruck.driverName || '-' }} &bull; Cargo: {{ selectedTruck.cargoSubType || selectedTruck.cargoType || 'GSP' }}
               </p>
             </div>
           </div>
           <div class="flex items-center space-x-2">
             <span class="text-xs font-black px-2.5 py-1 rounded-full" :class="isChecklistComplete ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-amber-100 text-amber-800 border border-amber-200'">
-              {{ answeredCount }}/9 Terjawab
+              {{ answeredCount }}/9 Answered
             </span>
             <button @click="handleClosePreUnloadModal" class="w-8 h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-red-500 hover:bg-red-50 transition-colors">
               <span class="material-icons text-lg">close</span>
@@ -553,7 +553,7 @@
           <div class="p-3 bg-teal-50/60 rounded-xl border border-teal-200/70 text-xs text-teal-900 flex items-start space-x-2">
             <span class="material-icons text-teal-600 text-base mt-0.5">info</span>
             <p class="leading-relaxed font-medium">
-              Periksa 9 butir fisik kendaraan, segel, dokumen, dan muatan sebelum memulai bongkar. <b>Jika ada item NOT OK</b>, sistem tidak langsung menolak, tetapi wajib mencantumkan catatan temuan dan melampirkan foto bukti.
+              Inspect 9 vehicle physical, seal, document, and cargo items before starting unloading. <b>If any item is NOT OK</b>, the system does not immediately reject, but requires finding notes and photo proof attachment.
             </p>
           </div>
 
@@ -605,12 +605,12 @@
               <div v-if="checklistAnswers[item.code].result === 'NOT_OK'" class="mt-3 pt-3 border-t border-rose-200/80 space-y-2 bg-rose-50/40 p-2.5 rounded-lg">
                 <div>
                   <label class="block text-[10px] font-black text-rose-800 uppercase tracking-wider mb-1">
-                    Catatan Temuan Ketidaksesuaian (Wajib)*
+                    Non-Conformity Finding Notes (Required)*
                   </label>
                   <input
                     type="text"
                     v-model="checklistAnswers[item.code].notes"
-                    placeholder="Contoh: Seal pintu bak robek / ada ceceran cairan..."
+                    placeholder="Example: Box door seal torn / liquid spill found..."
                     class="w-full h-8 px-2.5 text-xs bg-white rounded-lg border border-rose-300 focus:outline-none focus:border-rose-500 text-rose-900 font-medium"
                     :id="`input-note-${item.code}`"
                   />
@@ -619,7 +619,7 @@
                 <!-- Photo Proof Upload Zone -->
                 <div>
                   <label class="block text-[10px] font-black text-rose-800 uppercase tracking-wider mb-1">
-                    Foto Bukti Ketidaksesuaian (Wajib)*
+                    Non-Conformity Photo Proof (Required)*
                   </label>
                   <input
                     type="file"
@@ -637,29 +637,29 @@
                       :id="`btn-upload-photo-${item.code}`"
                     >
                       <span class="material-icons text-sm text-rose-600">add_a_photo</span>
-                      <span>Unggah Foto Bukti</span>
+                      <span>Upload Photo Proof</span>
                     </button>
-                    <span class="text-[10px] text-rose-600 font-medium italic">Wajib melampirkan foto untuk butir NOT OK</span>
+                    <span class="text-[10px] text-rose-600 font-medium italic">Photo attachment required for NOT OK item</span>
                   </div>
 
                   <div v-else class="flex items-center space-x-3 bg-white p-2 rounded-lg border border-rose-200">
                     <AuthenticatedImage
                       :src="checklistAnswers[item.code].photoUrl"
-                      alt="Bukti Foto"
+                      alt="Photo Proof"
                       @click="previewPhotoModalUrl = $event || checklistAnswers[item.code].photoUrl"
                       img-class="w-12 h-12 object-cover rounded-lg border border-slate-200 shadow-sm cursor-pointer hover:opacity-90 transition-opacity"
                       wrapper-class="w-12 h-12 shrink-0"
                     />
                     <div class="flex-1 text-[10px]">
                       <span class="font-bold text-emerald-700 flex items-center gap-1">
-                        <span class="material-icons text-xs">check_circle</span> Foto Bukti Terlampir
+                        <span class="material-icons text-xs">check_circle</span> Photo Proof Attached
                       </span>
                       <button
                         type="button"
                         @click="previewPhotoModalUrl = checklistAnswers[item.code].photoUrl"
                         class="text-blue-600 hover:underline block text-[9.5px] mt-0.5"
                       >
-                        Lihat preview
+                        View preview
                       </button>
                     </div>
                     <div class="flex items-center space-x-1.5">
@@ -668,14 +668,14 @@
                         @click="triggerPhotoUpload(item.code)"
                         class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold"
                       >
-                        Ganti
+                        Replace
                       </button>
                       <button
                         type="button"
                         @click="removePhoto(item.code)"
                         class="px-2 py-1 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 text-[10px] font-bold"
                       >
-                        Hapus
+                        Remove
                       </button>
                     </div>
                   </div>
@@ -694,11 +694,11 @@
             </p>
             <p v-else-if="isChecklistAllOk" class="text-emerald-700 font-bold flex items-center gap-1.5">
               <span class="material-icons text-sm text-emerald-600">verified</span>
-              <span>Seluruh 9 butir compliant (OK). Siap memulai pembongkaran.</span>
+              <span>All 9 items compliant (OK). Ready to start unloading.</span>
             </p>
             <p v-else-if="isChecklistAnyNotOk" class="text-rose-700 font-bold flex items-center gap-1.5">
               <span class="material-icons text-sm text-rose-600">info</span>
-              <span>Ditemukan ketidaksesuaian. Lanjut ke Keputusan Penerimaan GSP.</span>
+              <span>Non-conformity found. Proceed to GSP Receiving Decision.</span>
             </p>
           </div>
 
@@ -708,7 +708,7 @@
               @click="showPreUnloadModal = false"
               class="flex-1 sm:flex-initial px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors"
             >
-              Batal
+              Cancel
             </button>
 
             <!-- If ALL 9 OK -->
@@ -722,10 +722,10 @@
             >
               <span v-if="isProcessing" class="material-icons text-sm animate-spin">autorenew</span>
               <span v-else class="material-icons text-sm">play_arrow</span>
-              <span>SIMPAN &amp; MULAI BONGKAR (ALL 9 OK)</span>
+              <span>SAVE &amp; START UNLOADING (ALL 9 OK)</span>
             </button>
 
-            <!-- If ANY NOT OK: AJUKAN KE KEPUTUSAN PENERIMAAN GSP (NO AUTO REJECT) -->
+            <!-- If ANY NOT OK: SUBMIT TO GSP RECEIVING DECISION (NO AUTO REJECT) -->
             <button
               v-if="isChecklistAnyNotOk"
               type="button"
@@ -736,7 +736,7 @@
             >
               <span v-if="isProcessing" class="material-icons text-sm animate-spin">autorenew</span>
               <span v-else class="material-icons text-sm">gavel</span>
-              <span>LANJUT KE KEPUTUSAN PENERIMAAN GSP</span>
+              <span>PROCEED TO GSP RECEIVING DECISION</span>
             </button>
           </div>
         </div>
@@ -762,9 +762,9 @@
               <span class="material-icons text-xl">gavel</span>
             </div>
             <div>
-              <h3 class="text-sm font-black text-slate-800 uppercase tracking-wider">Keputusan Penerimaan GSP</h3>
+              <h3 class="text-sm font-black text-slate-800 uppercase tracking-wider">GSP Receiving Decision</h3>
               <p class="text-[11px] font-bold text-slate-500 mt-0.5">
-                Disposisi Pemeriksaan Pra-Bongkar &bull; Plat: <span class="font-mono text-slate-800">{{ getPlateNumber(selectedTruck) }}</span>
+                Pre-Unloading Inspection Disposition &bull; Plate: <span class="font-mono text-slate-800">{{ getPlateNumber(selectedTruck) }}</span>
               </p>
             </div>
           </div>
@@ -779,7 +779,7 @@
           <div v-if="notOkItemsList.length > 0" class="p-3.5 bg-rose-50 rounded-xl border border-rose-200 space-y-2">
             <div class="flex items-center space-x-1.5 text-xs font-black text-rose-800">
               <span class="material-icons text-sm text-rose-600">warning</span>
-              <span>Temuan Ketidaksesuaian Checklist ({{ notOkItemsList.length }} Butir NOT OK):</span>
+              <span>Checklist Non-Conformity Findings ({{ notOkItemsList.length }} NOT OK Items):</span>
             </div>
             <div class="space-y-2 pt-1">
               <div v-for="defect in notOkItemsList" :key="defect.code" class="p-2.5 bg-white rounded-lg border border-rose-100 text-xs">
@@ -788,19 +788,19 @@
                   <span class="px-1.5 py-0.5 rounded text-[9px] font-mono font-black bg-rose-100 text-rose-800 uppercase">NOT OK</span>
                 </div>
                 <p v-if="defect.notes" class="text-[11px] text-rose-900 mt-1 italic">
-                  Catatan: "{{ defect.notes }}"
+                  Note: "{{ defect.notes }}"
                 </p>
                 <div v-if="defect.photoUrl" class="mt-2 flex items-center space-x-2">
                   <AuthenticatedImage
                     :src="defect.photoUrl"
-                    alt="Foto Temuan"
+                    alt="Finding Photo"
                     @click="previewPhotoModalUrl = $event || defect.photoUrl"
                     img-class="w-12 h-12 object-cover rounded border border-slate-200 cursor-pointer hover:opacity-90 transition-opacity"
                     wrapper-class="w-12 h-12 shrink-0"
                   />
                   <div class="text-[9px] text-slate-500 flex flex-col">
-                    <span class="font-bold text-slate-700">Foto bukti terlampir</span>
-                    <button type="button" @click="previewPhotoModalUrl = defect.photoUrl" class="text-blue-600 hover:underline text-left">Klik untuk perbesar</button>
+                    <span class="font-bold text-slate-700">Photo proof attached</span>
+                    <button type="button" @click="previewPhotoModalUrl = defect.photoUrl" class="text-blue-600 hover:underline text-left">Click to enlarge</button>
                   </div>
                 </div>
               </div>
@@ -811,16 +811,16 @@
           <div v-if="hasNonConcessibleChecklistDefect" class="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2">
             <span class="material-icons text-rose-600 text-sm mt-0.5">error</span>
             <div>
-              <b class="block font-black uppercase text-[10px] tracking-wider text-rose-800">Larangan Konsesi SOP-GSP-2026.1</b>
-              <span>Ditemukan cacat kritis keselamatan atau kontaminasi biologis (Tabung Gas Expired / Jejak Hama). Berdasarkan SOP resmi, temuan ini dilarang menerima konsesi dan muatan wajib DITOLAK.</span>
+              <b class="block font-black uppercase text-[10px] tracking-wider text-rose-800">SOP-GSP-2026.1 Concession Prohibition</b>
+              <span>Critical safety or biological contamination defects were found (Expired Gas Cylinder / Pest Trace / Non-concessible defect). Per official SOP, concession cannot be granted and cargo MUST BE REJECTED.</span>
             </div>
           </div>
 
           <!-- Decision Options Cards -->
           <div class="space-y-2">
-            <label class="block text-xs font-black text-slate-700 uppercase tracking-wider">Pilih Keputusan Penerimaan *</label>
+            <label class="block text-xs font-black text-slate-700 uppercase tracking-wider">Select Receiving Decision *</label>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <!-- Option 1: Terima dengan Catatan (KONSESI) -->
+              <!-- Option 1: Accept With Note (CONCESSION) -->
               <div
                 @click="!hasNonConcessibleChecklistDefect && (checklistDecisionAction = 'ACCEPT_WITH_NOTE')"
                 class="p-3.5 rounded-xl border-2 transition-all flex flex-col justify-between"
@@ -834,17 +834,17 @@
                 id="btn-decision-accept-note"
               >
                 <div class="flex items-center justify-between mb-1.5">
-                  <span class="text-xs font-black text-amber-900 uppercase">Terima dengan Catatan</span>
+                  <span class="text-xs font-black text-amber-900 uppercase">Accept With Note</span>
                   <span class="material-icons text-sm" :class="checklistDecisionAction === 'ACCEPT_WITH_NOTE' ? 'text-amber-600' : 'text-slate-300'">
                     {{ checklistDecisionAction === 'ACCEPT_WITH_NOTE' ? 'radio_button_checked' : 'radio_button_unchecked' }}
                   </span>
                 </div>
                 <p class="text-[11px] text-amber-800 font-medium leading-relaxed">
-                  Konsesi operasional bersyarat. Muatan diizinkan untuk dibongkar di gudang GSP dengan catatan khusus.
+                  Conditional operational concession. Cargo is permitted for unloading at GSP warehouse with special notes.
                 </p>
               </div>
 
-              <!-- Option 2: Tolak Muatan -->
+              <!-- Option 2: Reject Cargo -->
               <div
                 @click="checklistDecisionAction = 'REJECT'"
                 class="p-3.5 rounded-xl border-2 cursor-pointer transition-all flex flex-col justify-between"
@@ -852,13 +852,13 @@
                 id="btn-decision-reject"
               >
                 <div class="flex items-center justify-between mb-1.5">
-                  <span class="text-xs font-black text-rose-900 uppercase">Tolak Muatan</span>
+                  <span class="text-xs font-black text-rose-900 uppercase">Reject Cargo</span>
                   <span class="material-icons text-sm" :class="checklistDecisionAction === 'REJECT' ? 'text-rose-600' : 'text-slate-300'">
                     {{ checklistDecisionAction === 'REJECT' ? 'radio_button_checked' : 'radio_button_unchecked' }}
                   </span>
                 </div>
                 <p class="text-[11px] text-rose-800 font-medium leading-relaxed">
-                  Muatan ditolak secara permanen. Proses bongkar diblokir dan kendaraan harus segera diarahkan keluar.
+                  Cargo permanently rejected. Unloading is blocked and the vehicle must be directed out immediately.
                 </p>
               </div>
             </div>
@@ -868,29 +868,29 @@
           <div class="space-y-3 bg-white p-4 rounded-xl border border-slate-200">
             <div>
               <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">
-                Alasan Keputusan *
+                Decision Reason *
               </label>
               <select
                 v-model="checklistDecisionReason"
                 class="w-full h-9 px-3 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-bold focus:outline-none focus:border-amber-500"
                 id="select-checklist-decision-reason"
               >
-                <option value="Disetujui PIC Gudang dengan Berita Acara Temuan Minor">Disetujui PIC Gudang dengan Berita Acara Temuan Minor</option>
-                <option value="Disetujui Konsesi Toleransi Pihak Vendor / Supplier">Disetujui Konsesi Toleransi Pihak Vendor / Supplier</option>
-                <option value="Ditolak karena Cacat Fisik / Resiko Kontaminasi Berat">Ditolak karena Cacat Fisik / Resiko Kontaminasi Berat</option>
-                <option value="Ditolak karena Dokumen Tidak Lengkap / Tidak Sesuai">Ditolak karena Dokumen Tidak Lengkap / Tidak Sesuai</option>
-                <option value="Lainnya">Lainnya (Tuliskan pada catatan)</option>
+                <option value="Approved by Warehouse PIC with Minor Finding Minutes">Approved by Warehouse PIC with Minor Finding Minutes</option>
+                <option value="Approved Vendor / Supplier Tolerance Concession">Approved Vendor / Supplier Tolerance Concession</option>
+                <option value="Rejected due to Physical Defect / Severe Contamination Risk">Rejected due to Physical Defect / Severe Contamination Risk</option>
+                <option value="Rejected due to Incomplete / Mismatched Documents">Rejected due to Incomplete / Mismatched Documents</option>
+                <option value="Other">Other (Specify in notes)</option>
               </select>
             </div>
 
             <div>
               <label class="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">
-                Catatan &amp; Justifikasi Keputusan (Wajib, min. 5 karakter) *
+                Decision Notes &amp; Justification (Required, min. 5 characters) *
               </label>
               <textarea
                 v-model="checklistDecisionNotes"
                 rows="2"
-                placeholder="Rincian justifikasi penerimaan atau penolakan muatan..."
+                placeholder="Details of cargo acceptance or rejection justification..."
                 class="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg text-slate-800 font-medium focus:outline-none focus:border-amber-500"
                 id="input-checklist-decision-notes"
               ></textarea>
@@ -905,7 +905,7 @@
             @click="handleCloseChecklistDecisionModal"
             class="px-4 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50 transition-colors"
           >
-            Batal
+            Cancel
           </button>
 
           <button
@@ -918,7 +918,7 @@
           >
             <span v-if="isProcessing" class="material-icons text-sm animate-spin">autorenew</span>
             <span v-else class="material-icons text-sm">{{ checklistDecisionAction === 'ACCEPT_WITH_NOTE' ? 'check' : 'close' }}</span>
-            <span>{{ checklistDecisionAction === 'ACCEPT_WITH_NOTE' ? 'KONFIRMASI TERIMA DENGAN CATATAN' : 'KONFIRMASI TOLAK MUATAN' }}</span>
+            <span>{{ checklistDecisionAction === 'ACCEPT_WITH_NOTE' ? 'CONFIRM ACCEPT WITH NOTE' : 'CONFIRM REJECT CARGO' }}</span>
           </button>
         </div>
       </div>
@@ -936,7 +936,7 @@
         </button>
         <AuthenticatedImage
           :src="previewPhotoModalUrl"
-          alt="Foto Bukti"
+          alt="Photo Proof"
           img-class="max-w-full max-h-[80vh] object-contain rounded-xl mx-auto shadow-sm"
           wrapper-class="min-w-[280px] min-h-[220px]"
         />
@@ -967,29 +967,29 @@ import { selectEffectiveCurrentPa } from '../utils/paCurrentSelector'
 
 // Canonical GSP Pre-Unloading Checklist Items (SOP-GSP-2026.1 / GSP-PREUNLOAD-2026.1)
 const GSP_PREUNLOAD_ITEMS = [
-  { code: 'CLEAN_VEHICLE', label: 'Kendaraan bersih' },
-  { code: 'DOOR_SEAL_GOOD', label: 'Seal pintu kendaraan baik' },
+  { code: 'CLEAN_VEHICLE', label: 'Vehicle is clean' },
+  { code: 'DOOR_SEAL_GOOD', label: 'Vehicle door seal is intact' },
   {
     code: 'NO_EXPIRED_GAS_CYLINDER',
-    label: 'Tidak ditemukan tabung gas yang sudah Exp date masa uji berlakunya',
+    label: 'No expired gas cylinder found beyond inspection validity date',
   },
-  { code: 'ITEMS_NEATLY_ARRANGED', label: 'Barang tertata rapi' },
+  { code: 'ITEMS_NEATLY_ARRANGED', label: 'Goods are neatly arranged' },
   {
     code: 'NO_PEST_OR_ANIMAL_TRACE',
-    label: 'Tidak ditemukan hama / binatang dan/atau jejak / bekas binatang',
+    label: 'No pests / animals and/or animal traces found',
   },
   {
     code: 'GOOD_CLEAN_SEALED',
-    label: 'Barang baik dan bersih serta tersegel',
+    label: 'Goods are in good condition, clean, and sealed',
   },
-  { code: 'COA_MATCHES_BATCH', label: 'CoA tersedia dan sesuai batchnya' },
+  { code: 'COA_MATCHES_BATCH', label: 'CoA is available and matches the batch' },
   {
     code: 'QTY_TYPE_MATCHES_SJ',
-    label: 'Jumlah dan jenis barang sesuai SJ',
+    label: 'Quantity and item type match Delivery Note (SJ)',
   },
   {
     code: 'VEHICLE_NO_LEAK_GOOD',
-    label: 'Kendaraan tidak bocor / kondisi baik',
+    label: 'Vehicle has no leaks / in good condition',
   },
 ]
 
@@ -1055,7 +1055,7 @@ const showChecklistDecisionModal = ref(false)
 const previewPhotoModalUrl = ref(null)
 
 const checklistDecisionAction = ref('ACCEPT_WITH_NOTE')
-const checklistDecisionReason = ref('Disetujui PIC Gudang dengan Berita Acara Temuan Minor')
+const checklistDecisionReason = ref('Approved by Warehouse PIC with Minor Finding Minutes')
 const checklistDecisionNotes = ref('')
 
 const NON_CONCESSIBLE_CODES = [
@@ -1096,10 +1096,10 @@ const openChecklistModal = () => {
 const openChecklistDecisionModal = () => {
   if (hasNonConcessibleChecklistDefect.value) {
     checklistDecisionAction.value = 'REJECT'
-    checklistDecisionReason.value = 'Ditolak karena Cacat Fisik / Resiko Kontaminasi Berat'
+    checklistDecisionReason.value = 'Rejected due to Physical Defect / Severe Contamination Risk'
   } else {
     checklistDecisionAction.value = 'ACCEPT_WITH_NOTE'
-    checklistDecisionReason.value = 'Disetujui PIC Gudang dengan Berita Acara Temuan Minor'
+    checklistDecisionReason.value = 'Approved by Warehouse PIC with Minor Finding Minutes'
   }
   checklistDecisionNotes.value = ''
   showChecklistDecisionModal.value = true
@@ -1122,7 +1122,7 @@ useUnsavedWarning(hasUnsavedTransaction)
 
 const handleClosePreUnloadModal = () => {
   if (isFormDirty.value) {
-    if (!window.confirm('Pemeriksaan checklist belum disimpan. Apakah Anda yakin ingin menutup formulir?')) {
+    if (!window.confirm('Checklist inspection has not been saved. Are you sure you want to close the form?')) {
       return
     }
   }
@@ -1131,7 +1131,7 @@ const handleClosePreUnloadModal = () => {
 
 const handleCloseChecklistDecisionModal = () => {
   if (isFormDirty.value) {
-    if (!window.confirm('Keputusan checklist belum disimpan. Apakah Anda yakin ingin menutup formulir?')) {
+    if (!window.confirm('Checklist decision has not been saved. Are you sure you want to close the form?')) {
       return
     }
   }
@@ -1147,7 +1147,7 @@ const onPhotoFileChange = (code, event) => {
   const file = event.target.files?.[0]
   if (!file) return
   if (file.size > 5 * 1024 * 1024) {
-    toast.error('Ukuran foto maksimal 5 MB')
+    toast.error('Maximum photo size is 5 MB')
     return
   }
   const reader = new FileReader()
@@ -1214,16 +1214,16 @@ const isChecklistValidToSubmit = computed(() => {
 
 const checklistValidationWarning = computed(() => {
   if (!isChecklistComplete.value) {
-    return 'Lengkapi seluruh 9 butir pemeriksaan pra-bongkar sebelum melanjutkan.'
+    return 'Complete all 9 pre-unloading inspection items before proceeding.'
   }
   for (const item of GSP_PREUNLOAD_ITEMS) {
     const ans = checklistAnswers[item.code]
     if (ans.result === 'NOT_OK') {
       if (!ans.notes || !ans.notes.trim()) {
-        return `Catatan temuan wajib diisi untuk butir NOT OK (${item.label}).`
+        return `Finding notes are required for NOT OK item (${item.label}).`
       }
       if (!ans.photoUrl || !ans.photoUrl.trim()) {
-        return `Foto bukti wajib dilampirkan untuk butir NOT OK (${item.label}).`
+        return `Photo proof is required for NOT OK item (${item.label}).`
       }
     }
   }
@@ -1236,17 +1236,17 @@ const receivedQuantityInput = ref('')
 const quantityValidationMessage = computed(() => {
   const val = (receivedQuantityInput.value || '').trim()
   if (!val) return null
-  if (val.includes(',')) return 'Gunakan titik (.) untuk desimal, bukan tanda koma (,).'
-  if (val.toLowerCase().includes('e')) return 'Notasi eksponensial (scientific) tidak diizinkan.'
+  if (val.includes(',')) return 'Use a dot (.) for decimals, not a comma (,).'
+  if (val.toLowerCase().includes('e')) return 'Scientific/exponential notation is not allowed.'
   if (!/^\d+(\.\d{1,3})?$/.test(val)) {
     if (val.includes('.') && val.split('.')[1].length > 3) {
-      return 'Maksimal 3 angka di belakang koma (contoh: 8000.250).'
+      return 'Maximum 3 decimal places (example: 8000.250).'
     }
-    return 'Format angka tidak valid. Gunakan angka positif maksimal 3 desimal.'
+    return 'Invalid number format. Use a positive number with up to 3 decimals.'
   }
   const num = Number(val)
-  if (num <= 0) return 'Jumlah diterima harus lebih besar dari 0.'
-  if (num > 999999999.999) return 'Jumlah melebihi batas maksimum penerimaan.'
+  if (num <= 0) return 'Received quantity must be greater than 0.'
+  if (num > 999999999.999) return 'Quantity exceeds the maximum receiving limit.'
   return null
 })
 
@@ -1327,7 +1327,7 @@ const executeDisposition = async (action, reason) => {
       reason: finalReason,
       revision: selectedTruck.value.revision,
     })
-    toast.success(`Disposisi Gudang GSP berhasil dicatat (${action})`)
+    toast.success(`GSP Warehouse disposition recorded (${action})`)
     showAcceptWithNoteForm.value = false
     dispositionNoteInput.value = ''
     await truckStore.fetchTrucks()
@@ -1339,7 +1339,7 @@ const executeDisposition = async (action, reason) => {
       selectedTruck.value = null
     }
   } catch (err) {
-    toast.error(err.response?.data?.message || 'Gagal mencatat disposisi mutu')
+    toast.error(err.response?.data?.message || 'Failed to record quality disposition')
   } finally {
     isProcessing.value = false
   }
@@ -1347,25 +1347,25 @@ const executeDisposition = async (action, reason) => {
 
 const promptRetest = async () => {
   const confirmed = await confirm({
-    title: 'Minta Uji Ulang (Retest)',
-    message: 'Ajukan permintaan uji ulang (retest) sampel ke QC? Ronde baru (Ronde 2) akan dijadwalkan.',
-    confirmText: 'Minta Retest',
+    title: 'Request Retest',
+    message: 'Submit a sample retest request to QC? A new round (Round 2) will be scheduled.',
+    confirmText: 'Request Retest',
     confirmClass: 'btn-primary',
   })
   if (confirmed) {
-    await executeDisposition('REQUEST_RETEST', 'Permintaan uji ulang sampel oleh Gudang GSP')
+    await executeDisposition('REQUEST_RETEST', 'Sample retest requested by GSP Warehouse')
   }
 }
 
 const promptReject = async () => {
   const confirmed = await confirm({
-    title: 'Tolak Muatan Kimia',
-    message: 'Apakah Anda yakin ingin MENOLAK muatan ini secara permanen? Izin bongkar di gudang GSP akan diblokir.',
-    confirmText: 'Tolak Muatan',
+    title: 'Reject Chemical Cargo',
+    message: 'Are you sure you want to PERMANENTLY REJECT this cargo? Unloading at the GSP warehouse will be blocked.',
+    confirmText: 'Reject Cargo',
     confirmClass: 'btn-danger',
   })
   if (confirmed) {
-    await executeDisposition('REJECT', 'Ditolak oleh Gudang GSP karena ketidaksesuaian mutu OOS')
+    await executeDisposition('REJECT', 'Rejected by GSP Warehouse due to OOS quality non-conformity')
   }
 }
 
@@ -1401,7 +1401,7 @@ const formatTime = formatPlantTime
 
 const saveSecurityInfo = async () => {
   if (!suratJalanInput.value || !poNumberInput.value) {
-    toast.warning('Harap lengkapi nomor Surat Jalan dan PO')
+    toast.warning('Please complete the Delivery Note (SJ) and PO numbers')
     return
   }
   if (isProcessing.value) return
@@ -1415,9 +1415,9 @@ const saveSecurityInfo = async () => {
       selectedTruck.value.suratJalanNumber = sj
       selectedTruck.value.poNumber = po
     }
-    toast.info('Data Surat Jalan & PO telah disiapkan di form; akan disimpan permanen saat verifikasi pra-bongkar diajukan.')
+    toast.info('Delivery Note (SJ) & PO data prepared in form; will be saved permanently when pre-unloading verification is submitted.')
   } catch (err) {
-    toast.error('Gagal menyimpan data Surat Jalan & PO')
+    toast.error('Failed to save Delivery Note (SJ) & PO data')
   } finally {
     isProcessing.value = false
   }
@@ -1453,9 +1453,9 @@ const submitAllOkChecklist = async () => {
       selectedTruck.value = { ...selectedTruck.value, ...updatedTruck }
     }
     showPreUnloadModal.value = false
-    toast.success('Pemeriksaan pra-bongkar 9/9 OK. Proses bongkar GSP dimulai.')
+    toast.success('Pre-unloading check 9/9 OK. GSP unloading process started.')
   } catch (err) {
-    toast.error(err?.response?.data?.message || err?.message || 'Gagal memulai proses bongkar GSP')
+    toast.error(err?.response?.data?.message || err?.message || 'Failed to start GSP unloading process')
   } finally {
     isProcessing.value = false
   }
@@ -1483,18 +1483,18 @@ const submitNotOkChecklist = async () => {
       selectedTruck.value = { ...selectedTruck.value, ...updatedTruck }
     }
     showPreUnloadModal.value = false
-    toast.warning('Hasil checklist tersimpan dengan temuan NOT OK. Masuk ke tahap Keputusan Penerimaan GSP.')
+    toast.warning('Checklist saved with NOT OK findings. Proceeding to GSP Receiving Decision.')
     openChecklistDecisionModal()
   } catch (err) {
     const backendErrors = err?.response?.data?.errors || []
     if (backendErrors.includes('PREUNLOAD_CHECKLIST_ITEMS_NOT_OK')) {
-      toast.warning('Hasil NOT_OK tercatat, bongkar ditahan: temuan ketidaksesuaian tersimpan pada sistem.')
+      toast.warning('NOT_OK result recorded, unloading held: non-conformity findings saved in system.')
       showPreUnloadModal.value = false
       openChecklistDecisionModal()
     } else {
       toast.error(
         err?.response?.data?.message ||
-        'Gagal mencatat audit checklist: silakan periksa kelengkapan catatan dan foto bukti.'
+        'Failed to record audit checklist: please verify completeness of notes and photo proof.'
       )
     }
   } finally {
@@ -1529,13 +1529,13 @@ const executeChecklistDecision = async () => {
     }
     showChecklistDecisionModal.value = false
     if (payload.action === 'ACCEPT_WITH_NOTE') {
-      toast.success('Keputusan Terima dengan Catatan (Konsesi) berhasil dicatat. Proses bongkar diizinkan.')
+      toast.success('Accept with Note (Concession) decision recorded. Unloading process permitted.')
     } else {
-      toast.warning('Muatan ditolak berdasarkan keputusan pemeriksaan pra-bongkar.')
+      toast.warning('Cargo rejected based on pre-unloading inspection decision.')
     }
     await truckStore.fetchTrucks()
   } catch (err) {
-    toast.error(err?.response?.data?.message || err?.message || 'Gagal menyimpan keputusan penerimaan GSP')
+    toast.error(err?.response?.data?.message || err?.message || 'Failed to save GSP receiving decision')
   } finally {
     isProcessing.value = false
   }
@@ -1544,7 +1544,7 @@ const executeChecklistDecision = async () => {
 const handleCompleteReceiving = async () => {
   if (!selectedTruck.value || isProcessing.value || !isQuantityValid.value) return
   if (!selectedTruck.value.receiptUnit) {
-    toast.error('Satuan penerimaan belum terkonfigurasi. Penerimaan ditahan.')
+    toast.error('Receiving unit is not configured. Receiving process held.')
     return
   }
 
@@ -1552,10 +1552,10 @@ const handleCompleteReceiving = async () => {
   const unit = selectedTruck.value.receiptUnit
 
   const ok = await confirm({
-    title: 'Konfirmasi Penerimaan Material',
-    message: `Selesaikan penerimaan kuantitas: ${qty} ${unit} untuk kendaraan ${getPlateNumber(selectedTruck.value)}?`,
+    title: 'Confirm Material Receiving',
+    message: `Complete receiving quantity: ${qty} ${unit} for vehicle ${getPlateNumber(selectedTruck.value)}?`,
     type: 'success',
-    confirmText: 'Ya, Selesaikan',
+    confirmText: 'Yes, Complete',
   })
 
   if (ok) {
@@ -1567,12 +1567,12 @@ const handleCompleteReceiving = async () => {
       })
       const updatedTruck = response?.data || response
       if (updatedTruck) truckStore.upsertTruck(updatedTruck)
-      toast.success(`Penerimaan material ${qty} ${unit} berhasil dicatat.`)
+      toast.success(`Material receiving of ${qty} ${unit} recorded successfully.`)
       selectedTruck.value = null
       receivedQuantityInput.value = ''
       await truckStore.fetchTrucks()
     } catch (e) {
-      toast.error(e?.response?.data?.message || 'Gagal menyelesaikan penerimaan GSP')
+      toast.error(e?.response?.data?.message || 'Failed to complete GSP receiving')
     } finally {
       isProcessing.value = false
     }

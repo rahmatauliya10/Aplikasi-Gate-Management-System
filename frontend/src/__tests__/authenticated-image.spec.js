@@ -52,10 +52,10 @@ describe("Authenticated Photo Loading & Security Tests", () => {
   it("blocks authenticated requests to external origins to protect credentials", async () => {
     const externalUrl = "https://attacker.com/malicious-avatar.png";
     expect(() => normalizeAndValidatePhotoUrl(externalUrl)).toThrow(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
     await expect(fetchAuthenticatedBlob(externalUrl)).rejects.toThrow(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
     expect(api.get).not.toHaveBeenCalled();
   });
@@ -70,7 +70,7 @@ describe("Authenticated Photo Loading & Security Tests", () => {
 
     for (const url of maliciousPrefixUrls) {
       expect(() => normalizeAndValidatePhotoUrl(url)).toThrow(
-        /Permintaan foto ke domain eksternal ditolak|Format URL foto tidak aman/i,
+        /Photo request to external domain rejected|Unsafe photo URL format/i,
       );
       await expect(fetchAuthenticatedBlob(url)).rejects.toThrow();
     }
@@ -88,7 +88,7 @@ describe("Authenticated Photo Loading & Security Tests", () => {
 
     for (const url of maliciousAmbiguousUrls) {
       expect(() => normalizeAndValidatePhotoUrl(url)).toThrow(
-        /karakter kontrol atau backslash tidak diizinkan|Format URL foto tidak valid/i,
+        /control characters or backslashes are not allowed|Invalid photo URL format/i,
       );
       await expect(fetchAuthenticatedBlob(url)).rejects.toThrow();
     }
@@ -106,7 +106,7 @@ describe("Authenticated Photo Loading & Security Tests", () => {
 
     for (const url of embeddedSchemeUrls) {
       expect(() => normalizeAndValidatePhotoUrl(url)).toThrow(
-        /terdeteksi skema protokol|Protokol URL foto tidak didukung/i,
+        /protocol scheme detected|Unsupported photo URL protocol/i,
       );
       await expect(fetchAuthenticatedBlob(url)).rejects.toThrow();
     }
@@ -194,26 +194,26 @@ describe("Authenticated Photo Loading & Security Tests", () => {
     // 4. Reject cross-origin: port alteration (dynamically derived from currentOrigin)
     const crossPort = `${baseProtocol}//${baseHost}:${differentPort}/api/attachments/1/download`;
     expect(() => normalizeAndValidatePhotoUrl(crossPort)).toThrow(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
 
     // 5. Reject cross-origin: suffix manipulation (dynamically derived from currentOrigin hostname)
     const suffixSpoof = `${baseProtocol}//${baseHost}.attacker.com/api/attachments/1/download`;
     expect(() => normalizeAndValidatePhotoUrl(suffixSpoof)).toThrow(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
 
     // 6. Reject cross-origin: subdomain variation (dynamically derived from currentOrigin hostname)
     const subSpoof = `${baseProtocol}//sub.${baseHost}${originUrl.port ? `:${originUrl.port}` : ""}/api/attachments/1/download`;
     expect(() => normalizeAndValidatePhotoUrl(subSpoof)).toThrow(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
 
     // 7. Reject protocol alteration (https: vs http: dynamically inverted)
     const invertedProtocol = baseProtocol === "https:" ? "http:" : "https:";
     const protocolSpoof = `${invertedProtocol}//${originUrl.host}/api/attachments/1/download`;
     expect(() => normalizeAndValidatePhotoUrl(protocolSpoof)).toThrow(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
   });
 
@@ -417,7 +417,7 @@ describe("Authenticated Photo Loading & Security Tests", () => {
       headers: { "content-type": "image/jpeg" },
     });
 
-    await expect(pending).rejects.toThrow("Sesi foto telah berubah");
+    await expect(pending).rejects.toThrow("Photo session changed");
     expect(window.URL.createObjectURL).not.toHaveBeenCalled();
 
     api.get.mockResolvedValueOnce({
@@ -561,7 +561,7 @@ describe("Authenticated Photo Loading & Security Tests", () => {
     await wrapper.vm.$nextTick();
 
     expect(wrapper.find("img").exists()).toBe(false);
-    expect(wrapper.text()).toContain("Foto Tidak Tersedia");
+    expect(wrapper.text()).toContain("Photo Unavailable");
     expect(wrapper.find(".material-icons").text()).toBe("broken_image");
   });
 });

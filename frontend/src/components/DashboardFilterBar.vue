@@ -13,11 +13,11 @@
           :max="todayStr"
           @change="handleCustomDateChange"
           class="h-8 sm:h-9 px-2 sm:px-3 bg-slate-50/80 hover:bg-white border border-slate-200 rounded-xl text-[11px] sm:text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] focus:bg-white transition-all cursor-pointer shadow-2xs font-mono"
-          title="Tanggal Mulai"
+          title="Start Date"
         />
       </div>
 
-      <span class="text-[10px] sm:text-xs font-black text-slate-400 select-none">s/d</span>
+      <span class="text-[10px] sm:text-xs font-black text-slate-400 select-none">to</span>
 
       <div class="relative">
         <input
@@ -26,14 +26,14 @@
           :max="todayStr"
           @change="handleCustomDateChange"
           class="h-8 sm:h-9 px-2 sm:px-3 bg-slate-50/80 hover:bg-white border border-slate-200 rounded-xl text-[11px] sm:text-xs font-bold text-slate-700 outline-none focus:border-[#4A8BDF] focus:bg-white transition-all cursor-pointer shadow-2xs font-mono"
-          title="Tanggal Akhir"
+          title="End Date"
         />
       </div>
 
       <button
         @click="resetToDefault"
         class="h-8 sm:h-9 px-2.5 sm:px-3 bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-900 rounded-xl text-[10px] sm:text-[11px] font-black uppercase tracking-wider transition-all duration-200 flex items-center space-x-1 active:scale-95 shrink-0"
-        title="Reset ke Periode Tahun Berjalan"
+        title="Reset to Current Year"
       >
         <span class="material-icons text-sm" :class="{ 'animate-spin': loading }">refresh</span>
         <span>RESET</span>
@@ -106,12 +106,12 @@ const handleCustomDateChange = () => {
   }
 
   if (internalStartDate.value > internalEndDate.value) {
-    toast.warning('Tanggal mulai tidak boleh melebihi tanggal akhir')
+    toast.warning('Start date cannot exceed end date')
     internalStartDate.value = internalEndDate.value
   }
 
   if (internalEndDate.value > todayStr.value) {
-    toast.warning('Tanggal akhir tidak boleh melebihi hari ini')
+    toast.warning('End date cannot exceed today')
     internalEndDate.value = todayStr.value
   }
 

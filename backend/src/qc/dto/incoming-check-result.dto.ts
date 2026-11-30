@@ -26,16 +26,16 @@ export class IncomingCheckResultDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(100)
+  @IsNumber({}, { message: 'Moisture Content harus berupa angka.' })
+  @Min(0, { message: 'Moisture Content minimal 0%.' })
+  @Max(100, { message: 'Moisture Content maksimal 100%.' })
   moisture?: number;
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(100)
+  @IsNumber({}, { message: 'Total FM harus berupa angka.' })
+  @Min(0, { message: 'Total FM minimal 0%.' })
+  @Max(100, { message: 'Total FM maksimal 100%.' })
   foreignMatter?: number;
 
   @ApiPropertyOptional()
@@ -45,8 +45,8 @@ export class IncomingCheckResultDto {
 
   @ApiPropertyOptional()
   @IsOptional()
-  @IsNumber()
-  @Min(0)
+  @IsNumber({}, { message: 'Sample Weight harus berupa angka.' })
+  @Min(0, { message: 'Sample Weight minimal 0.' })
   sampleWeight?: number;
 
   @ApiPropertyOptional({
@@ -54,9 +54,9 @@ export class IncomingCheckResultDto {
     example: 89.5,
   })
   @IsOptional()
-  @IsNumber()
-  @Min(0)
-  @Max(100)
+  @IsNumber({}, { message: 'Good Beans harus berupa angka.' })
+  @Min(0, { message: 'Good Beans minimal 0%.' })
+  @Max(100, { message: 'Good Beans maksimal 100%.' })
   goodBeanPercentage?: number;
 
   @ApiPropertyOptional()

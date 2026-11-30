@@ -9,7 +9,7 @@ import * as vueRouter from 'vue-router'
  */
 export function useUnsavedWarning(
   isDirtyRef,
-  customMessage = 'Perubahan formulir belum disimpan. Apakah Anda yakin ingin meninggalkan halaman ini?'
+  customMessage = 'Unsaved form changes will be lost. Are you sure you want to leave this page?'
 ) {
   // Warn on in-app Vue Router navigation if router hook is available
   try {

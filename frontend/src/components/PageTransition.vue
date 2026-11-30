@@ -36,7 +36,7 @@
         <div class="mt-8 flex items-center space-x-2" style="animation-delay: 0.2s;">
           <div class="flex space-x-1">
             <span class="w-2 h-2 rounded-full animate-bounce-dot" style="background: #4A8BDF; animation-delay: 0ms;"></span>
-            <span class="w-2 h-2 rounded-full animate-bounce-dot" style="background: #818CF8; animation-delay: 120ms;"></span>
+            <span class="w-2 h-2 rounded-full animate-bounce-dot" style="background: #3A6ABF; animation-delay: 120ms;"></span>
             <span class="w-2 h-2 rounded-full animate-bounce-dot" style="background: #A0006D; animation-delay: 240ms;"></span>
           </div>
           <span class="text-[10px] font-bold text-slate-700 uppercase tracking-widest ml-2">Initializing</span>

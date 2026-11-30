@@ -1,9 +1,9 @@
-const LEGACY_SPEC = 'Referensi spesifikasi historis tidak tersedia'
-const INFORMATION = 'Informasi / tidak dievaluasi'
+const LEGACY_SPEC = 'Historical specification reference unavailable'
+const INFORMATION = 'Informational / not evaluated'
 const isObject = value => value !== null && typeof value === 'object'
 const present = value => value !== undefined && value !== null
 const readableKey = key => key.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]/g, ' ').replace(/^./, c => c.toUpperCase())
-const calorieLabels = { COAL_5600_6000: '5.600–6.000', COAL_GT_6000: '> 6.000' }
+const calorieLabels = { COAL_5600_6000: '5,600–6,000', COAL_GT_6000: '> 6,000' }
 
 /** Display persisted facts against their own frozen specification, never current frontend rules. */
 export function formatPaParameters(record) {
@@ -26,7 +26,7 @@ export function formatPaParameters(record) {
       result.push({
         key: conflict ? entry.path : key, label, group, source: entry.path, conflict,
         value: display(entry.value),
-        specText: conflict ? 'Nilai tersimpan berbeda — perlu pemeriksaan' : known ? String(expected) : informational ? INFORMATION : snapshot ? 'Aturan parameter tidak tersedia pada snapshot' : LEGACY_SPEC,
+        specText: conflict ? 'Conflicting stored values — review required' : known ? String(expected) : informational ? INFORMATION : snapshot ? 'Parameter rule unavailable in snapshot' : LEGACY_SPEC,
         isOk: known && test ? test(entry.value) : null,
       })
     }
@@ -37,24 +37,24 @@ export function formatPaParameters(record) {
     const expected = hasMin && hasMax ? `${min} – ${max}` : hasMin ? `${strict ? '>' : '≥'} ${min}` : hasMax ? `≤ ${max}` : undefined
     addAliases(key, label, paths, 'measurements', expected, value => typeof value === 'number' && Number.isFinite(value) && (!hasMin || (strict ? value > min : value >= min)) && (!hasMax || value <= max))
   }
-  addAliases('calorieBand', 'Target kalori', ['calorieBand', 'targetCalorie'], 'measurements', undefined, null, value => calorieLabels[value] || String(value), true)
+  addAliases('calorieBand', 'Calorie Target', ['calorieBand', 'targetCalorie'], 'measurements', undefined, null, value => calorieLabels[value] || String(value), true)
   const bands = ['calorieBand', 'targetCalorie'].map(get).filter(present)
   const bandConflict = bands.some(value => value !== bands[0])
-  numeric('totalMoisture', 'Total moisture (%)', ['moisture', 'totalMoisture'], undefined, bandConflict ? undefined : thresholds.calorieBands?.[bands[0]]?.maxTotalMoisturePct)
+  numeric('totalMoisture', 'Total Moisture (%)', ['moisture', 'totalMoisture'], undefined, bandConflict ? undefined : thresholds.calorieBands?.[bands[0]]?.maxTotalMoisturePct)
   numeric('ph', 'pH', ['ph'], thresholds.phMin, thresholds.phMax, profile === 'RAPID_KLEN_PA')
-  numeric('density', 'Densitas (g/mL)', ['density'], thresholds.densityMin, thresholds.densityMax, profile === 'RAPID_KLEN_PA')
-  numeric('alkalinityNa2O', 'Alkalinitas Na₂O (%)', ['alkalinityNa2O', 'alkalinityNa2o'], thresholds.na2oMin, undefined, true)
-  numeric('alkalinityNaOH', 'Alkalinitas NaOH (%)', ['alkalinityNaOH', 'alkalinityNaoh'], thresholds.naohMin, undefined, true)
-  addAliases('aluminaContent', 'Alumina (%) — informasi', ['aluminaContent'], 'measurements', undefined, null, String, true)
+  numeric('density', 'Density (g/mL)', ['density'], thresholds.densityMin, thresholds.densityMax, profile === 'RAPID_KLEN_PA')
+  numeric('alkalinityNa2O', 'Alkalinity Na₂O (%)', ['alkalinityNa2O', 'alkalinityNa2o'], thresholds.na2oMin, undefined, true)
+  numeric('alkalinityNaOH', 'Alkalinity NaOH (%)', ['alkalinityNaOH', 'alkalinityNaoh'], thresholds.naohMin, undefined, true)
+  addAliases('aluminaContent', 'Alumina (%) — informational', ['aluminaContent'], 'measurements', undefined, null, String, true)
   const sensoryFields = [
-    ['kondisi', 'Kondisi', ['visual.kondisi', 'kondisi']],
-    ['warna', 'Warna', ['visual.warna', 'warna']],
-    ['levelRank', 'Peringkat batubara', ['visual.levelRank', 'levelRank']],
-    ['kilap', 'Kilap', ['visual.kilap', 'kilap']],
-    ['bahanPengotor', 'Bahan pengotor', ['visual.bahanPengotor', 'bahanPengotor']],
-    ['visual', 'Kondisi visual', ['sensory.visual']],
-    ['foreignMatters', 'Benda asing / kontaminasi', ['sensory.foreignMatters']],
-    ['packagingLabel', 'Kemasan & label', ['sensory.packagingLabel']],
+    ['kondisi', 'Condition', ['visual.kondisi', 'kondisi']],
+    ['warna', 'Color', ['visual.warna', 'warna']],
+    ['levelRank', 'Coal Rank', ['visual.levelRank', 'levelRank']],
+    ['kilap', 'Luster / Gloss', ['visual.kilap', 'kilap']],
+    ['bahanPengotor', 'Impurities', ['visual.bahanPengotor', 'bahanPengotor']],
+    ['visual', 'Visual Condition', ['sensory.visual']],
+    ['foreignMatters', 'Foreign Matters', ['sensory.foreignMatters']],
+    ['packagingLabel', 'Packaging & Label', ['sensory.packagingLabel']],
   ]
   for (const [key, label, paths] of sensoryFields) {
     const rule = rules[key]
@@ -67,10 +67,10 @@ export function formatPaParameters(record) {
       for (const [key, child] of Object.entries(value)) additional(child, path ? `${path}.${key}` : key, label ? `${label} · ${readableKey(key)}` : readableKey(key))
       return
     }
-    result.push({ key: path, label, value: value == null ? '—' : isObject(value) ? (Array.isArray(value) ? 'Daftar kosong' : 'Tidak ada rincian') : String(value), group: 'additional', isOk: null, specText: INFORMATION })
+    result.push({ key: path, label, value: value == null ? '—' : isObject(value) ? (Array.isArray(value) ? 'Empty list' : 'No details') : String(value), group: 'additional', isOk: null, specText: INFORMATION })
   }
   for (const [key, value] of Object.entries(p)) {
-    additional(value, key, key === 'maxAllowedMoisture' ? 'Batas moisture tersimpan (%) — referensi lama' : readableKey(key))
+    additional(value, key, key === 'maxAllowedMoisture' ? 'Stored moisture limit (%) — legacy reference' : readableKey(key))
   }
   return result
 }

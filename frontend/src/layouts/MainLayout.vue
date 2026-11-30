@@ -96,7 +96,7 @@
         style="background: linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%); border-right: 1px solid rgba(15, 23, 42, 0.05);"
       >
         <!-- Background Ambient Elements -->
-        <div class="absolute top-0 right-0 w-64 h-64 bg-indigo-50/30 blur-[100px] pointer-events-none"></div>
+        <div class="absolute top-0 right-0 w-64 h-64 bg-[#4A8BDF]/10 blur-[100px] pointer-events-none"></div>
         <div class="absolute bottom-0 left-0 w-64 h-64 bg-pink-50/30 blur-[100px] pointer-events-none"></div>
 
         <div class="relative z-10 flex flex-col h-full py-4">
@@ -248,7 +248,7 @@ const updateClock = () => {
   clockSecond.value = clock.second
   
   const options = { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' }
-  currentDate.value = now.toLocaleDateString('id-ID', { ...options, timeZone: PLANT_TIME_ZONE })
+  currentDate.value = now.toLocaleDateString('en-GB', { ...options, timeZone: PLANT_TIME_ZONE })
 }
 
 const hasAccess = (roles, warehouseCode = null) => {
