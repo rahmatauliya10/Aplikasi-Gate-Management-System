@@ -2,9 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { getStatusLabel, getStatusBadgeClass } from '../utils/statusLabel'
 
 describe('Solar PA Exemption Display Tests', () => {
-  it('returns neutral "TIDAK PERLU PA" label and non-green badge class for PA_NOT_REQUIRED', () => {
+  it('returns neutral "NO PA REQUIRED" label and non-green badge class for PA_NOT_REQUIRED', () => {
     const label = getStatusLabel('PA_NOT_REQUIRED', 'GSP')
-    expect(label).toBe('TIDAK PERLU PA')
+    expect(label).toBe('NO PA REQUIRED')
     expect(label).not.toContain('LULUS')
     expect(label).not.toContain('PASSED')
 
@@ -15,8 +15,8 @@ describe('Solar PA Exemption Display Tests', () => {
   })
 
   it('returns appropriate labels and orange badge styling for retest and disposition states', () => {
-    expect(getStatusLabel('QC_RETEST_REQUIRED', 'GSP')).toBe('UJI ULANG DIPERLUKAN')
-    expect(getStatusLabel('WAITING_UTILITY_DISPOSITION', 'GSP')).toBe('MENUNGGU DISPOSISI UTILITY')
+    expect(getStatusLabel('QC_RETEST_REQUIRED', 'GSP')).toBe('RETEST REQUIRED')
+    expect(getStatusLabel('WAITING_UTILITY_DISPOSITION', 'GSP')).toBe('AWAITING UTILITY DISPOSITION')
 
     const retestClass = getStatusBadgeClass('QC_RETEST_REQUIRED')
     expect(retestClass).toContain('bg-orange-50')

@@ -5,15 +5,15 @@ export const WAREHOUSES = {
 };
 
 export const WAREHOUSE_LABELS = {
-  GBB: "Gudang Bahan Baku",
-  GBJ: "Gudang Barang Jadi",
-  GSP: "Gudang Sparepart",
+  GBB: "Raw Material Warehouse",
+  GBJ: "Finished Goods Warehouse",
+  GSP: "Sparepart Warehouse",
 };
 
 export const WAREHOUSE_OPTIONS = [
-  { code: "GBB", name: "Gudang Bahan Baku" },
-  { code: "GBJ", name: "Gudang Barang Jadi" },
-  { code: "GSP", name: "Gudang Sparepart" },
+  { code: "GBB", name: "Raw Material Warehouse" },
+  { code: "GBJ", name: "Finished Goods Warehouse" },
+  { code: "GSP", name: "Sparepart Warehouse" },
 ];
 
 export const getFlowByWarehouse = (warehouseCode) => {
@@ -31,7 +31,7 @@ export const getFlowByWarehouse = (warehouseCode) => {
       'Gate Check-In',
       'Weighbridge In',
       'GBB Process',
-      'Analisa Incoming Kopi',
+      'Incoming Coffee Analysis',
       'Weighbridge Out',
       'Gate Check-Out'
     ];

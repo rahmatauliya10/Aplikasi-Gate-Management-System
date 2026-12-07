@@ -36,7 +36,7 @@ function ensureSessionInvalidationListener() {
 
 function createSessionChangedError() {
   return new Error(
-    "Sesi foto telah berubah; hasil permintaan lama dibatalkan.",
+    "Photo session changed; stale request cancelled.",
   );
 }
 
@@ -77,7 +77,7 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
   // Reject control characters, newlines, tabs, and backslashes that cause host/path ambiguity
   if (/[\0\r\n\t\\]/.test(trimmed)) {
     throw new Error(
-      "Format URL foto tidak valid: karakter kontrol atau backslash tidak diizinkan.",
+      "Invalid photo URL format: control characters or backslashes are not allowed.",
     );
   }
 
@@ -91,12 +91,12 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
   try {
     target = new URL(trimmed, currentOrigin);
   } catch (e) {
-    throw new Error(`Format URL foto tidak valid: ${trimmed}`);
+    throw new Error(`Invalid photo URL format: ${trimmed}`);
   }
 
   // Reject unsupported protocols
   if (target.protocol !== "http:" && target.protocol !== "https:") {
-    throw new Error(`Protokol URL foto tidak didukung: ${target.protocol}`);
+    throw new Error(`Unsupported photo URL protocol: ${target.protocol}`);
   }
 
   // STRICT SAME-ORIGIN SECURITY CHECK:
@@ -106,7 +106,7 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
       `[Security Guard] Blocked authenticated photo request to external origin: ${target.origin}`,
     );
     throw new Error(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
   }
 
@@ -126,21 +126,21 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
     normalizedPath.includes("\\")
   ) {
     throw new Error(
-      "Format URL foto tidak aman: path hasil normalisasi harus diawali slash tunggal.",
+      "Unsafe photo URL format: normalized path must start with a single slash.",
     );
   }
 
   // 2. Reject Axios absolute URL patterns (e.g. scheme:// or //host)
   if (/^([a-z][a-z\d+\-.]*:)?\/\//i.test(normalizedPath)) {
     throw new Error(
-      "Format URL foto tidak aman: terdeteksi pola URL absolut yang dapat mengalihkan tujuan Axios.",
+      "Unsafe photo URL format: absolute URL pattern detected that may redirect Axios target.",
     );
   }
 
   // 3. Reject embedded scheme after leading slash (e.g. /http:, /https:, /javascript:, /ftp:)
   if (/^\/[a-z][a-z0-9+.-]*:/i.test(normalizedPath)) {
     throw new Error(
-      "Format URL foto tidak aman: terdeteksi skema protokol dalam path.",
+      "Unsafe photo URL format: protocol scheme detected inside path.",
     );
   }
 
@@ -150,7 +150,7 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
     rechecked = new URL(normalizedPath, currentOrigin);
   } catch (e) {
     throw new Error(
-      `Format path hasil normalisasi tidak valid: ${normalizedPath}`,
+      `Invalid normalized path format: ${normalizedPath}`,
     );
   }
 
@@ -159,7 +159,7 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
       `[Security Guard] Re-check blocked external origin: ${rechecked.origin}`,
     );
     throw new Error(
-      "Permintaan foto ke domain eksternal ditolak demi keamanan kredensial.",
+      "Photo request to external domain rejected for credential security.",
     );
   }
 
@@ -167,7 +167,7 @@ export function normalizeAndValidatePhotoUrl(rawUrl) {
     !rechecked.pathname.startsWith("/") ||
     rechecked.pathname.startsWith("//")
   ) {
-    throw new Error("Format path hasil normalisasi tidak aman.");
+    throw new Error("Unsafe normalized path format.");
   }
 
   return {
@@ -393,7 +393,7 @@ export function useAuthenticatedPhoto(src) {
       if (thisRequestId !== activeRequestId) return;
       isError.value = true;
       errorMessage.value =
-        err?.response?.data?.message || err?.message || "Gagal memuat foto";
+        err?.response?.data?.message || err?.message || "Failed to load photo";
       resolvedUrl.value = null;
     } finally {
       if (thisRequestId === activeRequestId) {

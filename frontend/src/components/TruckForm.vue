@@ -4,12 +4,12 @@
     <div class="px-4 sm:px-7 pt-5 sm:pt-7 pb-4">
       <div class="flex items-center justify-between relative bg-slate-100/80 rounded-full p-1.5 backdrop-blur-sm border border-white/50 shadow-[inset_0_2px_6px_rgba(0,0,0,0.02)]">
         <!-- Progress Track Glow -->
-        <div class="absolute left-1.5 top-1.5 bottom-1.5 bg-gradient-to-r from-indigo-500 to-indigo-400 rounded-full transition-all duration-700 ease-[cubic-bezier(0.34,1.56,0.64,1)] -z-0" 
+        <div class="absolute left-1.5 top-1.5 bottom-1.5 bg-gradient-to-r from-[#3A6ABF] to-[#4A8BDF] rounded-full transition-all duration-700 ease-[cubic-bezier(0.34,1.56,0.64,1)] -z-0" 
              :style="{ width: `calc(${progressWidth} - 12px)` }"></div>
         
         <div v-for="step in steps" :key="step.id" 
              class="relative z-10 flex items-center justify-center rounded-full transition-all duration-500 ease-[cubic-bezier(0.34,1.56,0.64,1)] cursor-pointer"
-             :class="currentStep === step.id ? 'bg-white text-indigo-600 shadow-[0_4px_16px_rgba(74,139,223,0.3)] h-8 sm:h-10 px-3 sm:px-5' : (currentStep > step.id ? 'bg-transparent text-[#4A8BDF] w-8 h-8 sm:w-10 sm:h-10' : 'bg-transparent text-slate-600 w-8 h-8 sm:w-10 sm:h-10 hover:bg-slate-200/50')"
+             :class="currentStep === step.id ? 'bg-white text-[#3A6ABF] shadow-[0_4px_16px_rgba(74,139,223,0.3)] h-8 sm:h-10 px-3 sm:px-5' : (currentStep > step.id ? 'bg-transparent text-[#4A8BDF] w-8 h-8 sm:w-10 sm:h-10' : 'bg-transparent text-slate-600 w-8 h-8 sm:w-10 sm:h-10 hover:bg-slate-200/50')"
              @click="if(currentStep > step.id) { transitionName = 'wizard-prev'; currentStep = step.id }">
           
           <span class="material-icons transition-all duration-300" :class="currentStep === step.id ? 'text-[18px]' : 'text-[20px]'">
@@ -32,7 +32,7 @@
           <div class="grid grid-cols-1 md:grid-cols-3 gap-5">
             <label v-for="(opt, idx) in processOptions" :key="opt.value"
               class="relative flex flex-col p-6 min-h-[160px] rounded-[1.5rem] cursor-pointer transition-all duration-500 group overflow-hidden"
-              :class="form.processType === opt.value ? 'bg-white border-2 border-[#4A8BDF] shadow-[0_20px_40px_rgba(74,139,223,0.15)] -translate-y-2' : 'bg-slate-50/50 border-2 border-slate-100 hover:border-indigo-200 hover:bg-white hover:shadow-[0_10px_20px_rgba(0,0,0,0.05)] hover:-translate-y-1'"
+              :class="form.processType === opt.value ? 'bg-white border-2 border-[#4A8BDF] shadow-[0_20px_40px_rgba(74,139,223,0.15)] -translate-y-2' : 'bg-slate-50/50 border-2 border-slate-100 hover:border-[#99C1EB] hover:bg-white hover:shadow-[0_10px_20px_rgba(0,0,0,0.05)] hover:-translate-y-1'"
               @click="form.processType = opt.value"
             >
               <input type="radio" v-model="form.processType" :value="opt.value" class="sr-only">
@@ -67,7 +67,7 @@
           <div class="flex items-center justify-between px-3.5 py-2.5 mb-4 rounded-xl bg-slate-50 border border-slate-200">
             <div class="flex items-center space-x-2">
               <span class="text-[10px] font-black uppercase tracking-wider text-slate-500">Destination Process:</span>
-              <span class="px-2.5 py-0.5 rounded-md text-xs font-black bg-indigo-100 text-indigo-700 border border-indigo-200">{{ form.processType }}</span>
+              <span class="px-2.5 py-0.5 rounded-md text-xs font-black bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">{{ form.processType }}</span>
             </div>
             <span class="text-[10px] font-bold text-slate-400 italic flex items-center">
               <span class="material-icons text-xs mr-1">lock</span> Locked from Step 1
@@ -111,10 +111,10 @@
                 <span v-if="masterStore.vendors.length > 0" class="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">expand_more</span>
               </div>
 
-              <!-- Driver Name (Nama Supir) -->
+              <!-- Driver Name -->
               <div class="floating-group">
-                <input :value="form.driverName" @input="form.driverName = $event.target.value.toUpperCase()" type="text" class="floating-input uppercase" placeholder="Nama Supir" required />
-                <label class="floating-label">Nama Supir / Driver Name <span class="text-red-500">*</span></label>
+                <input :value="form.driverName" @input="form.driverName = $event.target.value.toUpperCase()" type="text" class="floating-input uppercase" placeholder="Driver Name" required />
+                <label class="floating-label">Driver Name <span class="text-red-500">*</span></label>
                 <span class="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 text-[20px] pointer-events-none">person</span>
               </div>
 
@@ -149,8 +149,8 @@
                   <div class="relative">
                     <select v-model="form.cargoProcessType" class="w-full h-12 px-4 rounded-xl text-sm font-bold text-slate-900 bg-slate-50 border-2 border-slate-200 outline-none appearance-none focus:border-[#4A8BDF] focus:bg-white transition-all">
                       <option value="" disabled>Select Operation</option>
-                      <option value="INBOUND">Unloading (Bongkar)</option>
-                      <option value="OUTBOUND">Loading (Memuat)</option>
+                      <option value="INBOUND">Unloading (Inbound)</option>
+                      <option value="OUTBOUND">Loading (Outbound)</option>
                     </select>
                     <span class="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none">expand_more</span>
                   </div>
@@ -174,9 +174,9 @@
 
               <!-- Read-only small info banner (Section 29) -->
               <div v-if="selectedGspProduct" class="mt-2.5 p-3 rounded-xl border flex items-center justify-between text-xs transition-all"
-                :class="selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800' : 'bg-indigo-50/70 border-indigo-200 text-indigo-800'">
+                :class="selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'bg-emerald-50/70 border-emerald-200 text-emerald-800' : 'bg-[#E6F0FA]/70 border-[#CCE0F5] text-[#2A4A9F]'">
                 <div class="flex items-center space-x-2">
-                  <span class="material-icons text-base" :class="selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'text-emerald-600' : 'text-indigo-600'">
+                  <span class="material-icons text-base" :class="selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'text-emerald-600' : 'text-[#3A6ABF]'">
                     {{ selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'verified' : 'biotech' }}
                   </span>
                   <div>
@@ -189,7 +189,7 @@
                   </div>
                 </div>
                 <span class="text-[9px] uppercase tracking-wider font-black px-2 py-0.5 rounded-full"
-                  :class="selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'bg-emerald-200/60 text-emerald-800' : 'bg-indigo-200/60 text-indigo-800'">
+                  :class="selectedGspProduct.gspAnalysisProfile === 'PA_EXEMPT' ? 'bg-emerald-200/60 text-emerald-800' : 'bg-[#CCE0F5]/80 text-[#2A4A9F]'">
                   Server Governed
                 </span>
               </div>
@@ -201,7 +201,7 @@
             <div v-else>
               <div class="flex items-center justify-between mb-2">
                 <label class="text-[10px] font-black text-slate-700 uppercase tracking-widest">Cargo Sub Type List *</label>
-                <button type="button" @click.prevent="addCargoSubType" :disabled="!form.cargoType || form.cargoSubTypes.length >= currentSubTypes.length" class="text-[10px] font-bold text-[#4A8BDF] hover:text-indigo-700 bg-[#E6F0FA] hover:bg-indigo-100 px-3 py-1.5 rounded-lg flex items-center transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
+                <button type="button" @click.prevent="addCargoSubType" :disabled="!form.cargoType || form.cargoSubTypes.length >= currentSubTypes.length" class="text-[10px] font-bold text-[#4A8BDF] hover:text-[#2A4A9F] bg-[#E6F0FA] hover:bg-[#CCE0F5]/70 px-3 py-1.5 rounded-lg flex items-center transition-colors disabled:opacity-50 disabled:cursor-not-allowed">
                   <span class="material-icons text-[14px] mr-1">add_circle</span> Add Sub Type
                 </button>
               </div>
@@ -235,7 +235,7 @@
             <div class="floating-group">
               <input :value="form.permitCard" @input="form.permitCard = $event.target.value.toUpperCase()" type="text" class="floating-input uppercase" placeholder="VMS/Pass Number" required />
               <label class="floating-label">Permit Card / VMS <span class="text-red-500 font-black">*</span></label>
-              <p v-if="!form.permitCard" class="text-[9px] font-bold text-amber-600 mt-1 italic">* Wajib diisi</p>
+              <p v-if="!form.permitCard" class="text-[9px] font-bold text-amber-600 mt-1 italic">* Required field</p>
             </div>
 
             <!-- ID Type & Number -->
@@ -250,7 +250,7 @@
               <div class="flex-1 floating-group !pt-0 relative">
                 <input :value="form.guestId" @input="form.guestId = $event.target.value.toUpperCase()" type="text" class="floating-input font-mono uppercase" placeholder="ID Number" required />
                 <label class="floating-label">ID Number <span class="text-red-500 font-black">*</span></label>
-                <p v-if="!form.guestId" class="text-[9px] font-bold text-amber-600 mt-1 italic">* Wajib diisi</p>
+                <p v-if="!form.guestId" class="text-[9px] font-bold text-amber-600 mt-1 italic">* Required field</p>
               </div>
             </div>
 
@@ -273,7 +273,7 @@
           <!-- Validation Warning Banner when required fields are missing -->
           <div v-if="!canSubmit" class="mt-4 p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center space-x-2 text-amber-800 text-[11px] font-bold">
             <span class="material-icons text-amber-600 text-sm">warning</span>
-            <span>Harap isi bidang wajib (<strong>Permit Card / VMS</strong> &amp; <strong>ID Number</strong>) untuk menyelesaikan registrasi.</span>
+            <span>Please fill in the required fields (<strong>Permit Card / VMS</strong> &amp; <strong>ID Number</strong>) to complete registration.</span>
           </div>
         </div>
 

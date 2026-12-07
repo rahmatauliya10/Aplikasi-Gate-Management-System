@@ -1,73 +1,72 @@
 <template>
   <div class="user-management">
     <!-- Page Header -->
-    <div class="relative bg-white/80 backdrop-blur-xl border border-white/60 shadow-[0_8px_30px_rgb(0,0,0,0.04)] rounded-3xl p-6 sm:p-8 mb-8 overflow-hidden">
-      <!-- Decorative background blur -->
-      <div class="absolute -top-24 -right-24 w-48 h-48 bg-blue-400/10 rounded-full blur-3xl pointer-events-none"></div>
-      <div class="absolute -bottom-24 -left-24 w-48 h-48 bg-purple-400/10 rounded-full blur-3xl pointer-events-none"></div>
+    <div class="relative bg-white/95 backdrop-blur-xl border border-slate-200/80 shadow-card rounded-2xl p-6 sm:p-8 mb-8 overflow-hidden">
+      <!-- Subtle top accent bar -->
+      <div class="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#4A8BDF] via-[#3A6ABF] to-[#A0006D]"></div>
       
       <div class="relative flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6 z-10">
         <!-- Title & Subtitle -->
         <div class="flex items-center gap-4">
-          <div class="w-1.5 h-10 rounded-full bg-gradient-to-b from-blue-500 to-purple-600"></div>
+          <div class="w-1.5 h-10 rounded-full bg-gradient-to-b from-[#4A8BDF] to-[#A0006D]"></div>
           <div>
             <h1 class="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">User Management</h1>
-            <p class="text-xs font-black text-blue-500 uppercase tracking-[0.15em] mt-1.5">KELOLA PENGGUNA SISTEM GMS</p>
+            <p class="text-xs font-black text-[#4A8BDF] uppercase tracking-[0.15em] mt-1.5">MANAGE GMS SYSTEM USERS</p>
           </div>
         </div>
 
         <!-- Action Button -->
         <button @click="openCreateModal" 
-          class="flex items-center justify-center gap-2 px-6 py-3.5 rounded-2xl text-sm font-black text-white shadow-lg shadow-blue-500/25 hover:shadow-xl hover:shadow-blue-500/40 hover:-translate-y-0.5 transition-all duration-300 active:scale-95 bg-gradient-to-r from-blue-500 to-purple-600 w-full sm:w-auto">
+          class="flex items-center justify-center gap-2 px-6 py-3 rounded-xl text-sm font-bold text-white shadow-sm hover:shadow-md transition-all duration-200 active:scale-[0.98] bg-[#3A6ABF] hover:bg-[#2A4A9F] w-full sm:w-auto">
           <span class="material-icons text-lg">person_add</span>
-          Tambah User
+          Add User
         </button>
       </div>
     </div>
 
     <!-- Stats Cards -->
     <div class="grid grid-cols-2 md:grid-cols-4 gap-4 mb-6">
-      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-200/70 shadow-sm">
         <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-blue-50 flex items-center justify-center">
-            <span class="material-icons text-blue-500 text-xl">groups</span>
+          <div class="w-10 h-10 rounded-xl bg-[#E6F0FA] border border-[#CCE0F5] flex items-center justify-center">
+            <span class="material-icons text-[#3A6ABF] text-xl">groups</span>
           </div>
           <div>
             <p class="text-xs font-black text-slate-400 uppercase tracking-wider">Total</p>
-            <p class="text-xl font-black text-slate-900">{{ users.length }}</p>
+            <p class="text-xl font-black text-slate-900 tabular-nums">{{ users.length }}</p>
           </div>
         </div>
       </div>
-      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-200/70 shadow-sm">
         <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-emerald-50 flex items-center justify-center">
-            <span class="material-icons text-emerald-500 text-xl">check_circle</span>
+          <div class="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-100 flex items-center justify-center">
+            <span class="material-icons text-emerald-600 text-xl">check_circle</span>
           </div>
           <div>
-            <p class="text-xs font-black text-slate-400 uppercase tracking-wider">Aktif</p>
-            <p class="text-xl font-black text-emerald-600">{{ users.filter(u => u.isActive).length }}</p>
+            <p class="text-xs font-black text-slate-400 uppercase tracking-wider">Active</p>
+            <p class="text-xl font-black text-emerald-600 tabular-nums">{{ users.filter(u => u.isActive).length }}</p>
           </div>
         </div>
       </div>
-      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-200/70 shadow-sm">
         <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-rose-50 flex items-center justify-center">
-            <span class="material-icons text-rose-500 text-xl">block</span>
+          <div class="w-10 h-10 rounded-xl bg-rose-50 border border-rose-100 flex items-center justify-center">
+            <span class="material-icons text-rose-600 text-xl">block</span>
           </div>
           <div>
-            <p class="text-xs font-black text-slate-400 uppercase tracking-wider">Nonaktif</p>
-            <p class="text-xl font-black text-rose-600">{{ users.filter(u => !u.isActive).length }}</p>
+            <p class="text-xs font-black text-slate-400 uppercase tracking-wider">Inactive</p>
+            <p class="text-xl font-black text-rose-600 tabular-nums">{{ users.filter(u => !u.isActive).length }}</p>
           </div>
         </div>
       </div>
-      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-100 shadow-sm">
+      <div class="stat-card bg-white rounded-2xl p-4 border border-slate-200/70 shadow-sm">
         <div class="flex items-center gap-3">
-          <div class="w-10 h-10 rounded-xl bg-purple-50 flex items-center justify-center">
-            <span class="material-icons text-purple-500 text-xl">admin_panel_settings</span>
+          <div class="w-10 h-10 rounded-xl bg-[#F5E6F0] border border-[#A0006D]/20 flex items-center justify-center">
+            <span class="material-icons text-[#800057] text-xl">admin_panel_settings</span>
           </div>
           <div>
             <p class="text-xs font-black text-slate-400 uppercase tracking-wider">Admin</p>
-            <p class="text-xl font-black text-purple-600">{{ users.filter(u => u.role === 'ADMIN').length }}</p>
+            <p class="text-xl font-black text-[#800057] tabular-nums">{{ users.filter(u => u.role === 'ADMIN').length }}</p>
           </div>
         </div>
       </div>
@@ -78,12 +77,12 @@
       <div class="flex flex-col sm:flex-row gap-3">
         <div class="relative flex-1">
           <span class="material-icons absolute left-3 top-1/2 -translate-y-1/2 text-slate-400 text-lg">search</span>
-          <input v-model="searchQuery" type="text" placeholder="Cari nama, email, atau username..."
+          <input v-model="searchQuery" type="text" placeholder="Search name, email, or username..."
             class="w-full pl-10 pr-4 py-2.5 rounded-xl text-sm font-bold text-slate-700 bg-slate-50 border border-slate-100 focus:bg-white focus:border-blue-300 focus:ring-2 focus:ring-blue-100 outline-none transition-all" />
         </div>
         <select v-model="filterRole"
           class="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-700 bg-slate-50 border border-slate-100 focus:border-blue-300 focus:ring-2 focus:ring-blue-100 outline-none transition-all cursor-pointer">
-          <option value="">Semua Role</option>
+          <option value="">All Roles</option>
           <option value="ADMIN">Admin</option>
           <option value="SECURITY">Security</option>
           <option value="WAREHOUSE">Warehouse</option>
@@ -107,8 +106,8 @@
               <th class="text-left px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Username</th>
               <th class="text-left px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Role</th>
               <th class="text-left px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Status</th>
-              <th class="text-left px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Login Terakhir</th>
-              <th class="text-center px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Aksi</th>
+              <th class="text-left px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Last Login</th>
+              <th class="text-center px-5 py-3.5 font-black text-xs text-slate-500 uppercase tracking-wider">Actions</th>
             </tr>
           </thead>
           <tbody class="divide-y divide-slate-50">
@@ -151,9 +150,9 @@
                 <button @click="toggleStatus(user)" :disabled="user.username === 'admin'"
                   class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-black transition-all duration-200"
                   :class="user.isActive ? 'bg-emerald-50 text-emerald-600 hover:bg-emerald-100' : 'bg-rose-50 text-rose-500 hover:bg-rose-100'"
-                  :title="user.username === 'admin' ? 'Admin utama tidak bisa dinonaktifkan' : (user.isActive ? 'Klik untuk nonaktifkan' : 'Klik untuk aktifkan')">
+                  :title="user.username === 'admin' ? 'Primary admin cannot be deactivated' : (user.isActive ? 'Click to deactivate' : 'Click to activate')">
                   <span class="material-icons text-[13px]">{{ user.isActive ? 'check_circle' : 'cancel' }}</span>
-                  {{ user.isActive ? 'Aktif' : 'Nonaktif' }}
+                  {{ user.isActive ? 'Active' : 'Inactive' }}
                 </button>
               </td>
               <!-- Last Login -->
@@ -171,7 +170,7 @@
                     <span class="material-icons text-[16px]">lock_reset</span>
                   </button>
                   <button @click="confirmDelete(user)" class="action-btn text-rose-400 hover:text-rose-600 hover:bg-rose-50"
-                    :disabled="user.username === 'admin'" title="Hapus">
+                    :disabled="user.username === 'admin'" title="Delete">
                     <span class="material-icons text-[16px]">delete_outline</span>
                   </button>
                 </div>
@@ -180,7 +179,7 @@
             <tr v-if="filteredUsers.length === 0">
               <td colspan="6" class="px-5 py-16 text-center">
                 <span class="material-icons text-4xl text-slate-200 mb-2 block">person_off</span>
-                <p class="text-sm font-bold text-slate-400">Tidak ada user ditemukan</p>
+                <p class="text-sm font-bold text-slate-400">No users found</p>
               </td>
             </tr>
           </tbody>
@@ -195,7 +194,7 @@
           <div class="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto border border-slate-100 animate-modal">
             <!-- Header -->
             <div class="flex items-center justify-between p-5 border-b border-slate-100">
-              <h2 class="text-lg font-black text-slate-900">{{ isEditing ? 'Edit User' : 'Tambah User Baru' }}</h2>
+              <h2 class="text-lg font-black text-slate-900">{{ isEditing ? 'Edit User' : 'Add New User' }}</h2>
               <button @click="closeFormModal" class="w-8 h-8 rounded-xl flex items-center justify-center text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-all">
                 <span class="material-icons text-lg">close</span>
               </button>
@@ -204,8 +203,8 @@
             <div class="p-5 space-y-4">
               <!-- Name -->
               <div>
-                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Nama Lengkap</label>
-                <input v-model="form.name" type="text" placeholder="Nama lengkap"
+                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Full Name</label>
+                <input v-model="form.name" type="text" placeholder="Full name"
                   class="input-field" />
               </div>
               <!-- Username -->
@@ -222,33 +221,33 @@
               </div>
               <!-- Phone Number -->
               <div>
-                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Nomor Telepon (Opsional)</label>
-                <input v-model="form.phone" type="text" placeholder="Contoh: 081234567890"
+                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Phone Number (Optional)</label>
+                <input v-model="form.phone" type="text" placeholder="Example: 081234567890"
                   class="input-field" />
               </div>
               <!-- Department -->
               <div>
-                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Departemen (Opsional)</label>
-                <input v-model="form.department" type="text" placeholder="Contoh: Operational Excellence"
+                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Department (Optional)</label>
+                <input v-model="form.department" type="text" placeholder="Example: Operational Excellence"
                   class="input-field" />
               </div>
               <!-- Site -->
               <div>
-                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Site / Plant (Opsional)</label>
-                <input v-model="form.site" type="text" placeholder="Contoh: SJA 3"
+                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Site / Plant (Optional)</label>
+                <input v-model="form.site" type="text" placeholder="Example: SJA 3"
                   class="input-field" />
               </div>
               <!-- Area -->
               <div>
-                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Area Kerja (Opsional)</label>
-                <input v-model="form.area" type="text" placeholder="Contoh: Gate Security"
+                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Work Area (Optional)</label>
+                <input v-model="form.area" type="text" placeholder="Example: Gate Security"
                   class="input-field" />
               </div>
               <!-- Role -->
               <div>
                 <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Role</label>
                 <select v-model="form.role" class="input-field cursor-pointer">
-                  <option value="" disabled>Pilih role</option>
+                  <option value="" disabled>Select role</option>
                   <option value="ADMIN">Admin</option>
                   <option value="SECURITY">Security</option>
                   <option value="WAREHOUSE">Warehouse</option>
@@ -257,7 +256,7 @@
               </div>
               <!-- Process/Warehouse Access (conditional) -->
               <div v-if="form.role === 'WAREHOUSE' || form.role === 'QC' || form.role === 'ADMIN'">
-                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Akses Scope Proses / Gudang</label>
+                <label class="block text-xs font-black text-slate-500 uppercase tracking-wider mb-1.5">Process / Warehouse Scope Access</label>
                 <div class="flex flex-wrap gap-3">
                   <label v-for="wh in warehouseOptions" :key="wh" class="flex items-center gap-2 px-3 py-2 rounded-xl border cursor-pointer transition-all"
                     :class="form.warehouseAccess.includes(wh) ? 'bg-blue-50 border-blue-200 text-blue-700' : 'bg-slate-50 border-slate-100 text-slate-500 hover:border-blue-200'">
@@ -275,11 +274,11 @@
             <!-- Footer -->
             <div class="flex items-center justify-end gap-3 p-5 border-t border-slate-100">
               <button @click="closeFormModal" class="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition-all">
-                Batal
+                Cancel
               </button>
               <button @click="submitForm" :disabled="submitting" class="btn-primary px-5 py-2.5 rounded-xl text-sm font-bold shadow-md hover:shadow-lg transition-all disabled:opacity-60">
                 <span v-if="submitting" class="animate-spin material-icons text-sm mr-1">sync</span>
-                {{ isEditing ? 'Simpan' : 'Buat User' }}
+                {{ isEditing ? 'Save' : 'Create User' }}
               </button>
             </div>
           </div>
@@ -299,9 +298,9 @@
               </button>
             </div>
             <div class="p-5 space-y-4">
-              <p class="text-sm text-slate-600">Reset password untuk <strong class="text-slate-800">{{ resetTarget?.name }}</strong> (<span class="font-mono text-xs">{{ resetTarget?.username }}</span>)?</p>
+              <p class="text-sm text-slate-600">Reset password for <strong class="text-slate-800">{{ resetTarget?.name }}</strong> (<span class="font-mono text-xs">{{ resetTarget?.username }}</span>)?</p>
               <p class="text-xs text-slate-400 font-semibold leading-relaxed">
-                Password baru sementara akan di-generate otomatis oleh sistem dan harus diserahkan secara aman ke pengguna tersebut.
+                A new temporary password will be automatically generated by the system and must be delivered securely to this user.
               </p>
               <div v-if="resetError" class="flex items-center gap-2 p-3 rounded-xl bg-rose-50 border border-rose-100">
                 <span class="material-icons text-rose-500 text-lg">error</span>
@@ -309,7 +308,7 @@
               </div>
             </div>
             <div class="flex items-center justify-end gap-3 p-5 border-t border-slate-100">
-              <button @click="closeResetModal" class="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition-all">Batal</button>
+              <button @click="closeResetModal" class="px-4 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition-all">Cancel</button>
               <button @click="submitResetPassword" :disabled="submitting" class="btn-primary px-5 py-2.5 rounded-xl text-sm font-bold shadow-md hover:shadow-lg transition-all disabled:opacity-60">
                 <span v-if="submitting" class="animate-spin material-icons text-sm mr-1">sync</span>
                 Reset Password
@@ -329,14 +328,14 @@
               <div class="w-14 h-14 rounded-full bg-rose-50 flex items-center justify-center mx-auto mb-4">
                 <span class="material-icons text-rose-500 text-3xl">warning</span>
               </div>
-              <h2 class="text-lg font-black text-slate-900 mb-2">Hapus User?</h2>
-              <p class="text-sm text-slate-500">User <strong class="text-slate-700">{{ deleteTarget?.name }}</strong> akan dihapus permanen. Tindakan ini tidak bisa dibatalkan.</p>
+              <h2 class="text-lg font-black text-slate-900 mb-2">Delete User?</h2>
+              <p class="text-sm text-slate-500">User <strong class="text-slate-700">{{ deleteTarget?.name }}</strong> will be permanently deleted. This action cannot be undone.</p>
             </div>
             <div class="flex items-center justify-center gap-3 p-5 border-t border-slate-100">
-              <button @click="closeDeleteModal" class="px-5 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition-all">Batal</button>
+              <button @click="closeDeleteModal" class="px-5 py-2.5 rounded-xl text-sm font-bold text-slate-600 hover:bg-slate-100 transition-all">Cancel</button>
               <button @click="submitDelete" :disabled="submitting" class="px-5 py-2.5 rounded-xl text-sm font-bold text-white bg-rose-500 hover:bg-rose-600 shadow-md hover:shadow-lg transition-all disabled:opacity-60">
                 <span v-if="submitting" class="animate-spin material-icons text-sm mr-1">sync</span>
-                Ya, Hapus
+                Yes, Delete
               </button>
             </div>
           </div>
@@ -368,26 +367,26 @@
               </button>
             </div>
             <div class="p-5 space-y-4">
-              <p class="text-sm text-slate-600">Password sementara berhasil dibuat untuk user berikut:</p>
+              <p class="text-sm text-slate-600">A temporary password has been generated for this user:</p>
               <div class="bg-slate-50 p-4 rounded-xl space-y-2.5 border border-slate-100 text-xs">
-                <div class="flex justify-between"><span class="text-slate-400 font-bold">Nama:</span><span class="font-bold text-slate-800">{{ successModalUser.name }}</span></div>
+                <div class="flex justify-between"><span class="text-slate-400 font-bold">Name:</span><span class="font-bold text-slate-800">{{ successModalUser.name }}</span></div>
                 <div class="flex justify-between"><span class="text-slate-400 font-bold">Username:</span><span class="font-mono text-slate-800">{{ successModalUser.username }}</span></div>
-                <div class="flex justify-between items-center"><span class="text-slate-400 font-bold">Password Sementara:</span><span class="font-mono bg-blue-50 text-blue-700 px-2.5 py-1.5 rounded-lg font-bold border border-blue-100 select-all">{{ successModalUser.tempPass }}</span></div>
+                <div class="flex justify-between items-center"><span class="text-slate-400 font-bold">Temporary Password:</span><span class="font-mono bg-blue-50 text-blue-700 px-2.5 py-1.5 rounded-lg font-bold border border-blue-100 select-all">{{ successModalUser.tempPass }}</span></div>
               </div>
               <div class="bg-amber-50 border border-amber-100 p-3 rounded-xl flex gap-2.5">
                 <span class="material-icons text-amber-600 text-lg">warning</span>
                 <p class="text-xs text-amber-700 leading-relaxed font-semibold">
-                  Gunakan password di atas untuk login pertama kali. Password sementara ini berlaku selama <strong>24 jam</strong> dan wajib diganti segera setelah masuk.
+                  Use the password above for the first login. This temporary password is valid for <strong>24 hours</strong> and must be changed immediately after signing in.
                 </p>
               </div>
             </div>
             <div class="flex items-center justify-end gap-3 p-5 border-t border-slate-100 bg-slate-50">
               <button @click="copyTempPassword" class="btn-primary px-5 py-2.5 rounded-xl text-sm font-bold shadow-md hover:shadow-lg transition-all flex items-center gap-1.5">
                 <span class="material-icons text-sm">content_copy</span>
-                Salin Password
+                Copy Password
               </button>
               <button @click="closeSuccessPasswordModal" class="px-5 py-2.5 rounded-xl text-sm font-bold text-slate-600 bg-white border border-slate-100 hover:bg-slate-50 transition-all">
-                Tutup
+                Close
               </button>
             </div>
           </div>
@@ -443,7 +442,7 @@ function closeSuccessPasswordModal() {
 function copyTempPassword() {
   if (successModalUser.value.tempPass) {
     navigator.clipboard.writeText(successModalUser.value.tempPass)
-    showToast('Password sementara disalin ke clipboard')
+    showToast('Temporary password copied to clipboard')
   }
 }
 
@@ -470,13 +469,13 @@ function getEmptyForm() {
 }
 
 function roleColor(role) {
-  const map = { ADMIN: '#6366f1', SECURITY: '#f59e0b', WAREHOUSE: '#3b82f6', QC: '#10b981' }
+  const map = { ADMIN: '#800057', SECURITY: '#f59e0b', WAREHOUSE: '#3b82f6', QC: '#10b981' }
   return map[role] || '#94a3b8'
 }
 
 function roleBadgeClass(role) {
   const map = {
-    ADMIN: 'bg-indigo-50 text-indigo-600 border border-indigo-100',
+    ADMIN: 'bg-[#F5E6F0] text-[#800057] border border-[#A0006D]/20',
     SECURITY: 'bg-amber-50 text-amber-600 border border-amber-100',
     WAREHOUSE: 'bg-blue-50 text-blue-600 border border-blue-100',
     QC: 'bg-emerald-50 text-emerald-600 border border-emerald-100'
@@ -497,7 +496,7 @@ function roleLabel(role) {
 function formatDate(dateStr) {
   if (!dateStr) return '—'
   const d = new Date(dateStr)
-  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 }
 
 function showToast(message, type = 'success') {
@@ -517,7 +516,7 @@ async function fetchUsers() {
     const data = res.data?.data || res.data || []
     users.value = Array.isArray(data) ? data : []
   } catch (err) {
-    showToast('Gagal memuat data pengguna', 'error')
+    showToast('Failed to load user data', 'error')
   } finally {
     loading.value = false
   }
@@ -558,12 +557,12 @@ async function submitForm() {
   formError.value = ''
 
   // Basic validation
-  if (!form.value.name.trim()) { formError.value = 'Nama wajib diisi'; return }
-  if (!form.value.username.trim()) { formError.value = 'Username wajib diisi'; return }
-  if (!form.value.email.trim()) { formError.value = 'Email wajib diisi'; return }
-  if (!form.value.role) { formError.value = 'Role wajib dipilih'; return }
+  if (!form.value.name.trim()) { formError.value = 'Full name is required'; return }
+  if (!form.value.username.trim()) { formError.value = 'Username is required'; return }
+  if (!form.value.email.trim()) { formError.value = 'Email is required'; return }
+  if (!form.value.role) { formError.value = 'Role must be selected'; return }
   if ((form.value.role === 'WAREHOUSE' || form.value.role === 'QC') && form.value.warehouseAccess.length === 0) {
-    formError.value = 'Role Warehouse dan QC membutuhkan minimal 1 akses proses/gudang'
+    formError.value = 'Warehouse and QC roles require at least 1 process/warehouse access scope'
     return
   }
 
@@ -585,7 +584,7 @@ async function submitForm() {
 
       await usersService.update(editingUser.value.id, payload)
       closeFormModal()
-      showToast('User berhasil diperbarui')
+      showToast('User updated successfully')
     } else {
       const payload = {
         name: form.value.name.trim(),
@@ -603,9 +602,9 @@ async function submitForm() {
       const tempPass = res.data?.temporaryPassword || resData?.temporaryPassword
 
       closeFormModal()
-      showToast('User berhasil dibuat')
+      showToast('User created successfully')
 
-      successModalTitle.value = 'User Berhasil Dibuat'
+      successModalTitle.value = 'User Created Successfully'
       successModalUser.value = {
         name: resData.name || form.value.name,
         username: resData.username || form.value.username,
@@ -627,7 +626,7 @@ async function toggleStatus(user) {
   submitting.value = true
   try {
     await usersService.updateStatus(user.id, !user.isActive)
-    showToast(`User ${user.name} ${user.isActive ? 'dinonaktifkan' : 'diaktifkan'}`)
+    showToast(`User ${user.name} ${user.isActive ? 'deactivated' : 'activated'}`)
     await fetchUsers()
   } catch (err) {
     showToast(extractError(err), 'error')
@@ -658,9 +657,9 @@ async function submitResetPassword() {
     const tempPass = resData?.temporaryPassword
 
     closeResetModal()
-    showToast(`Password ${resetTarget.value.name} berhasil direset`)
+    showToast(`Password for ${resetTarget.value.name} reset successfully`)
 
-    successModalTitle.value = 'Password Berhasil Direset'
+    successModalTitle.value = 'Password Reset Successful'
     successModalUser.value = {
       name: resetTarget.value.name,
       username: resetTarget.value.username,
@@ -689,7 +688,7 @@ async function submitDelete() {
   submitting.value = true
   try {
     await usersService.remove(deleteTarget.value.id)
-    showToast(`User ${deleteTarget.value.name} berhasil dihapus`)
+    showToast(`User ${deleteTarget.value.name} deleted successfully`)
     closeDeleteModal()
     await fetchUsers()
   } catch (err) {

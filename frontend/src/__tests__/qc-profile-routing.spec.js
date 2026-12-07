@@ -177,7 +177,7 @@ describe('QC Form Routing by Analysis Profile (Section 32 vectors 13-16, 18)', (
     expect(wrapper.findComponent({ name: 'CoalAnalysisForm' }).exists()).toBe(false)
     expect(wrapper.findComponent({ name: 'ChemicalPacForm' }).exists()).toBe(false)
     expect(wrapper.findComponent({ name: 'ChemicalRapidKlenForm' }).exists()).toBe(false)
-    expect(document.body.textContent).toContain('PA EXEMPT (Bebas Analisis PA Laboratorium)')
+    expect(document.body.textContent).toContain('This product has PA EXEMPT status (Exempt from Laboratory PA Analysis)')
   })
 
   it('18. Product Master: Cannot activate missing-profile GSP product', async () => {

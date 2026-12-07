@@ -158,11 +158,16 @@
                   </div>
                   <div>
                     <label class="form-label">New Password <span v-if="isChangingPassword" class="text-rose-500">*</span></label>
-                    <input type="password" v-model="settingsForm.newPassword" minlength="8" class="form-input" :required="isChangingPassword" placeholder="Minimum 8 characters" autocomplete="new-password" />
+                    <input type="password" v-model="settingsForm.newPassword" minlength="8" maxlength="72" class="form-input" :required="isChangingPassword" placeholder="8-72 characters (a-z, A-Z, 0-9)" autocomplete="new-password" />
+                    <ul v-if="settingsForm.newPassword" class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-[11px]">
+                      <li v-for="check in settingsPasswordChecks" :key="check.key" :class="check.met ? 'text-emerald-600 font-bold' : 'text-slate-400 font-medium'">
+                        {{ check.met ? '✓' : '○' }} {{ check.label }}
+                      </li>
+                    </ul>
                   </div>
                   <div>
                     <label class="form-label">Confirm New Password <span v-if="isChangingPassword" class="text-rose-500">*</span></label>
-                    <input type="password" v-model="settingsForm.confirmPassword" minlength="8" class="form-input" :required="isChangingPassword" autocomplete="new-password" />
+                    <input type="password" v-model="settingsForm.confirmPassword" minlength="8" maxlength="72" class="form-input" :required="isChangingPassword" autocomplete="new-password" />
                     <p v-if="passwordMismatch" class="text-xs text-rose-500 mt-1 font-bold">Passwords do not match.</p>
                   </div>
                 </div>
@@ -299,6 +304,8 @@ import UserGuideModal from './UserGuideModal.vue'
 import FaqModal from './FaqModal.vue'
 import api from '../services/api'
 import { getAvatarInitials } from '../utils/avatarInitials'
+import { getErrorMessage } from '../utils/errorMessage'
+import { getPasswordChecks, getPasswordValidationError } from '../utils/passwordPolicy'
 
 
 const router = useRouter()
@@ -345,7 +352,7 @@ const avatarInitials = computed(() => getAvatarInitials(user.value))
 const formatDate = (dateStr) => {
   if (!dateStr) return '—'
   const d = new Date(dateStr)
-  return d.toLocaleDateString('id-ID', {
+  return d.toLocaleDateString('en-GB', {
     day: '2-digit',
     month: 'short',
     year: 'numeric',
@@ -430,6 +437,7 @@ const settingsForm = ref({
   site: '',
   area: ''
 })
+const settingsPasswordChecks = computed(() => getPasswordChecks(settingsForm.value.newPassword))
 const passwordMismatch = computed(() => {
   return settingsForm.value.newPassword && settingsForm.value.confirmPassword && settingsForm.value.newPassword !== settingsForm.value.confirmPassword
 })
@@ -449,7 +457,7 @@ const handleAvatarUpload = (event) => {
 
   // Max 5MB file input limit
   if (file.size > 5 * 1024 * 1024) {
-    notificationStore.addNotification('File Terlalu Besar', 'Maksimal ukuran foto adalah 5MB.', 'error')
+    notificationStore.addNotification('File Too Large', 'Maximum photo size is 5MB.', 'error')
     event.target.value = ''
     return
   }
@@ -496,6 +504,11 @@ const saveSettings = async () => {
   if (passwordMismatch.value) return
   
   if (isChangingPassword.value) {
+    const passwordError = getPasswordValidationError(settingsForm.value.newPassword)
+    if (passwordError) {
+      notificationStore.addNotification('Password Update Failed', passwordError, 'error')
+      return
+    }
     try {
       await api.post('/auth/change-password', {
         currentPassword: settingsForm.value.currentPassword,
@@ -506,7 +519,7 @@ const saveSettings = async () => {
     } catch (err) {
       notificationStore.addNotification(
         'Password Update Failed',
-        err.gmsMessage || err.response?.data?.message || 'Failed to update password. Verify current password.',
+        err.gmsMessage || getErrorMessage(err) || 'Failed to update password. Verify current password.',
         'error'
       )
       return
@@ -555,7 +568,7 @@ const handleScreenshotUpload = (event) => {
   const file = event.target.files[0]
   if (!file) return
   if (file.size > 5 * 1024 * 1024) {
-    notificationStore.addNotification('File Terlalu Besar', 'Maksimal ukuran screenshot adalah 5MB.', 'error')
+    notificationStore.addNotification('File Too Large', 'Maximum screenshot size is 5MB.', 'error')
     event.target.value = ''
     return
   }
@@ -573,12 +586,12 @@ const submitIssue = async () => {
       description: issueForm.value.description,
       screenshotUrl: issueForm.value.screenshotUrl || null
     })
-    notificationStore.addNotification('Report Submitted', 'Laporan kendala berhasil disimpan ke database GMS.', 'success')
+    notificationStore.addNotification('Report Submitted', 'Issue report has been successfully saved to the GMS database.', 'success')
     closeModal()
   } catch (err) {
     notificationStore.addNotification(
       'Submission Failed',
-      err.gmsMessage || err.response?.data?.message || 'Gagal menyimpan laporan kendala ke database.',
+      err.gmsMessage || err.response?.data?.message || 'Failed to save issue report to database.',
       'error'
     )
   }

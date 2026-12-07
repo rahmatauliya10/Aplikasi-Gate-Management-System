@@ -109,8 +109,8 @@ describe('QCVerification & PA Forms — Complete Removal of Utility from Active 
       await wrapper.vm.$nextTick()
       const passedCard = wrapper.find('#card-qc-passed')
       expect(passedCard.exists()).toBe(true)
-      expect(passedCard.text()).toContain('QC Selesai: Muatan Lolos (PASSED)')
-      expect(passedCard.text()).toContain('siap untuk melanjutkan proses bongkar')
+      expect(passedCard.text()).toContain('QC Complete: Cargo Passed (PASSED)')
+      expect(passedCard.text()).toContain('ready to proceed with unloading')
 
       // QC_VEHICLE_REJECTED
       wrapper.vm.selectedTruck = {
@@ -125,8 +125,8 @@ describe('QCVerification & PA Forms — Complete Removal of Utility from Active 
       await wrapper.vm.$nextTick()
       const rejectedCard = wrapper.find('#card-qc-rejected')
       expect(rejectedCard.exists()).toBe(true)
-      expect(rejectedCard.text()).toContain('Muatan Ditolak (QC REJECTED)')
-      expect(rejectedCard.text()).toContain('Proses dihentikan')
+      expect(rejectedCard.text()).toContain('Cargo Rejected (QC REJECTED)')
+      expect(rejectedCard.text()).toContain('Process halted')
 
       // WAITING_UTILITY_DISPOSITION (legacy read-only)
       wrapper.vm.selectedTruck = {
@@ -141,7 +141,7 @@ describe('QCVerification & PA Forms — Complete Removal of Utility from Active 
       await wrapper.vm.$nextTick()
       const legacyCard = wrapper.find('#card-utility-legacy')
       expect(legacyCard.exists()).toBe(true)
-      expect(legacyCard.text()).toContain('Status Historis: Menunggu Disposisi (Legacy)')
+      expect(legacyCard.text()).toContain('Historical Status: Awaiting Disposition (Legacy)')
       expect(wrapper.find('#btn-open-utility-disposition').exists()).toBe(false)
     })
 
@@ -162,7 +162,7 @@ describe('QCVerification & PA Forms — Complete Removal of Utility from Active 
 
       const retestBtn = wrapper.find('#btn-start-coal-retest')
       expect(retestBtn.exists()).toBe(true)
-      expect(retestBtn.text()).toContain('Lakukan Uji Ulang PA Batubara (Round 2)')
+      expect(retestBtn.text()).toContain('Perform Coal PA Retest (Round 2)')
       expect(wrapper.find('#btn-open-utility-disposition').exists()).toBe(false)
     })
   })
@@ -180,6 +180,7 @@ describe('QCVerification & PA Forms — Complete Removal of Utility from Active 
       expect(wrapperRound1.find('#btn-coal-retest').exists()).toBe(true)
       expect(wrapperRound1.find('#btn-coal-utility-disp').exists()).toBe(false)
       expect(wrapperRound1.text()).not.toContain('Disposisi Utility')
+      expect(wrapperRound1.text()).not.toContain('Utility Disposition')
 
       // Round 2 OOS
       const wrapperRound2 = mount(CoalAnalysisForm, {
@@ -190,9 +191,10 @@ describe('QCVerification & PA Forms — Complete Removal of Utility from Active 
       })
       await wrapperRound2.find('#input-coal-moisture').setValue(38.0)
       expect(wrapperRound2.find('#btn-coal-reject').exists()).toBe(true)
-      expect(wrapperRound2.find('#btn-coal-reject').text()).toContain('Muatan Ditolak (REJECT)')
+      expect(wrapperRound2.find('#btn-coal-reject').text()).toContain('Cargo Rejected (REJECT)')
       expect(wrapperRound2.find('#btn-coal-utility-disp').exists()).toBe(false)
       expect(wrapperRound2.text()).not.toContain('Disposisi Utility')
+      expect(wrapperRound2.text()).not.toContain('Utility Disposition')
     })
 
     it('ChemicalPacForm: Operates under ACTIVE_CONFIGURED without governance banner and no Utility actions', () => {

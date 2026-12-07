@@ -267,7 +267,7 @@ const formatDescription = (desc) => {
 
 const formatDate = (dateStr) => {
   const date = new Date(dateStr);
-  return date.toLocaleString('id-ID', {
+  return date.toLocaleString('en-GB', {
     year: 'numeric', month: 'short', day: 'numeric',
     hour: '2-digit', minute: '2-digit', second: '2-digit'
   });

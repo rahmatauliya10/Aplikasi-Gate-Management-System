@@ -32,7 +32,7 @@ export const handlers = [
 
     if (!user) {
       return HttpResponse.json(
-        { success: false, message: 'Username atau password salah' },
+        { success: false, message: 'Invalid username or password' },
         { status: 401 }
       )
     }

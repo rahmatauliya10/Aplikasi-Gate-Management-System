@@ -5,7 +5,7 @@
       <transition name="fade-slide" mode="out-in" appear>
         <div v-if="selectedTruck" :key="selectedTruck.id" class="space-y-5 w-full">
           <div class="ind-container p-6 relative overflow-hidden group">
-            <div class="absolute inset-0 bg-gradient-to-br from-indigo-50/50 to-transparent pointer-events-none opacity-50 group-hover:opacity-100 transition-opacity duration-500"></div>
+            <div class="absolute inset-0 bg-gradient-to-br from-[#E6F0FA]/50 to-transparent pointer-events-none opacity-50 group-hover:opacity-100 transition-opacity duration-500"></div>
             <div class="flex justify-between items-start mb-6 relative z-10">
               <div>
                 <h2 class="text-[10px] font-black text-[#4A8BDF] uppercase tracking-[0.2em]">Active Operation</h2>
@@ -18,7 +18,7 @@
               <div class="col-span-2 bg-slate-100/90 p-3.5 rounded-xl border border-slate-200 shadow-2xs flex flex-col justify-between hover:-translate-y-0.5 hover:border-slate-300 transition-all duration-300">
                 <div class="flex items-center justify-between mb-1.5">
                   <span class="text-[9px] font-black text-slate-500 uppercase tracking-[0.15em]">Plate Number</span>
-                  <span v-if="selectedTruck.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                  <span v-if="selectedTruck.dailySequence" class="px-1.5 py-0.5 rounded text-[10px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                     #{{ String(selectedTruck.dailySequence).padStart(3, '0') }}
                   </span>
                 </div>
@@ -47,7 +47,7 @@
 
               <div class="col-span-2 flex justify-between items-center bg-white/80 p-3.5 rounded-xl border border-slate-100 shadow-[0_2px_10px_rgba(0,0,0,0.02)] backdrop-blur-sm">
                 <span class="text-[9px] font-black text-slate-600 uppercase tracking-[0.15em]">Process</span>
-                <span class="text-sm font-black text-indigo-600">Loading</span>
+                <span class="text-sm font-black text-[#3A6ABF]">Loading</span>
               </div>
 
               <div class="col-span-2 flex justify-between items-center bg-white/80 p-3.5 rounded-xl border border-slate-100 shadow-[0_2px_10px_rgba(0,0,0,0.02)] backdrop-blur-sm">
@@ -57,8 +57,8 @@
             </div>
 
             <div class="mt-6 relative z-10">
-              <button @click="showDetailsModal = true" class="relative w-full overflow-hidden flex items-center justify-center space-x-2 py-3.5 px-4 rounded-xl transition-all duration-300 text-xs font-black uppercase tracking-widest text-indigo-600 bg-[#E6F0FA] border border-[#CCE0F5] hover:border-indigo-300 hover:shadow-[0_4px_20px_rgba(74,139,223,0.2)] group">
-                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-indigo-200/50 to-transparent -translate-x-full group-hover:animate-shimmer pointer-events-none"></div>
+              <button @click="showDetailsModal = true" class="relative w-full overflow-hidden flex items-center justify-center space-x-2 py-3.5 px-4 rounded-xl transition-all duration-300 text-xs font-black uppercase tracking-widest text-[#3A6ABF] bg-[#E6F0FA] border border-[#CCE0F5] hover:border-[#4A8BDF] hover:shadow-[0_4px_20px_rgba(74,139,223,0.2)] group">
+                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-[#CCE0F5]/50 to-transparent -translate-x-full group-hover:animate-shimmer pointer-events-none"></div>
                 <span class="material-icons text-[18px]">travel_explore</span>
                 <span>VIEW FULL ANALYSIS</span>
               </button>
@@ -120,7 +120,7 @@
 
           <div class="px-8 py-6 bg-white/60 backdrop-blur-md border-b border-slate-100 flex flex-wrap justify-between items-center gap-4 z-10 relative">
             <div class="flex items-center space-x-4">
-              <div class="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100 shadow-inner group cursor-help">
+              <div class="w-12 h-12 rounded-2xl bg-[#E6F0FA] flex items-center justify-center border border-[#CCE0F5] shadow-inner group cursor-help">
                 <span class="material-icons text-[#4A8BDF] group-hover:scale-125 transition-transform duration-500">warehouse</span>
               </div>
               <div>
@@ -157,7 +157,7 @@
               <div v-for="(truck, i) in paginatedGbjTrucks" :key="truck.id"
                 @click="selectTruck(truck)"
                 class="group relative bg-white/70 backdrop-blur-md p-5 rounded-[2rem] cursor-pointer transition-all duration-500 border border-white shadow-[0_4px_20px_rgba(0,0,0,0.02)] overflow-hidden"
-                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-indigo-400 hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
+                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-[#4A8BDF] hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
               >
                 <div class="absolute left-0 top-3 bottom-3 w-1 rounded-r-full transition-all duration-300 bg-[#4A8BDF]"
                   :style="{ opacity: selectedTruck?.id === truck.id ? '1' : '0.5' }"></div>
@@ -166,7 +166,7 @@
                   <div>
                     <div class="text-[10px] font-black text-slate-600 uppercase tracking-widest mb-1 flex items-center space-x-1.5">
                       <span>Arrival Time</span>
-                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                         #{{ String(truck.dailySequence).padStart(3, '0') }}
                       </span>
                     </div>
@@ -180,12 +180,12 @@
                 <div class="mt-4 flex justify-between items-end pl-3">
                   <div class="flex items-center space-x-2">
                     <span class="px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest"
-                      :class="truck.status === 'WAREHOUSE_IN_PROGRESS' ? 'bg-[#E6F0FA] text-indigo-600 border border-indigo-200' : 'bg-slate-50 text-slate-700 border border-slate-200'">
+                      :class="truck.status === 'WAREHOUSE_IN_PROGRESS' ? 'bg-[#E6F0FA] text-[#3A6ABF] border border-[#CCE0F5]' : 'bg-slate-50 text-slate-700 border border-slate-200'">
                       {{ getStepLabel(truck) }}
                     </span>
                   </div>
                   <button class="relative overflow-hidden px-4 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all duration-300"
-                    :class="selectedTruck?.id === truck.id ? 'bg-[#4A8BDF] text-white shadow-[0_4px_12px_rgba(74,139,223,0.4)]' : 'bg-slate-100 text-slate-600 group-hover:bg-[#E6F0FA] group-hover:text-indigo-600'">
+                    :class="selectedTruck?.id === truck.id ? 'bg-[#4A8BDF] text-white shadow-[0_4px_12px_rgba(74,139,223,0.4)]' : 'bg-slate-100 text-slate-600 group-hover:bg-[#E6F0FA] group-hover:text-[#3A6ABF]'">
                     {{ selectedTruck?.id === truck.id ? 'Selected' : 'Select' }}
                   </button>
                 </div>
@@ -251,7 +251,7 @@
                     <div class="flex items-center justify-between">
                       <div class="flex items-center space-x-2">
                         <span class="material-icons text-[#A0006D] text-[18px]">inventory_2</span>
-                        <label class="text-[11px] font-black text-slate-700 uppercase tracking-wider">Product Types (Maks 2 Jenis Produk)</label>
+                        <label class="text-[11px] font-black text-slate-700 uppercase tracking-wider">Product Types (Max 2 Products)</label>
                       </div>
                       <button
                         v-if="!showProductType2"
@@ -260,40 +260,40 @@
                         class="text-[10px] font-black text-[#A0006D] hover:text-[#800057] uppercase tracking-wider flex items-center space-x-1 px-2.5 py-1 rounded-lg bg-pink-50 border border-pink-200 hover:bg-pink-100 transition-all"
                       >
                         <span class="material-icons text-[14px]">add</span>
-                        <span>Tambah Jenis Produk 2</span>
+                        <span>Add Product Type 2</span>
                       </button>
                     </div>
 
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <!-- Product Type 1 (Wajib) -->
+                      <!-- Product Type 1 (Required) -->
                       <div class="space-y-1.5">
                         <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Product Type 1 *</label>
                         <div class="relative">
                           <select v-model="deliveryForm.productType1" class="w-full h-11 px-4 appearance-none bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#A0006D]">
-                            <option value="" disabled>Pilih Product Type 1</option>
+                            <option value="" disabled>Select Product Type 1</option>
                             <option v-for="pt in availableProductTypes1" :key="pt" :value="pt">{{ pt }}</option>
                           </select>
                           <span class="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-base">expand_more</span>
                         </div>
                       </div>
 
-                      <!-- Product Type 2 (Opsional) -->
+                      <!-- Product Type 2 (Optional) -->
                       <div v-if="showProductType2" class="space-y-1.5">
                         <div class="flex items-center justify-between">
-                          <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Product Type 2 (Opsional)</label>
+                          <label class="text-[10px] font-bold text-slate-500 uppercase tracking-wider">Product Type 2 (Optional)</label>
                           <button
                             type="button"
                             @click="removeProductType2"
                             class="text-[10px] font-bold text-rose-600 hover:text-rose-800 flex items-center space-x-0.5"
-                            title="Hapus Product Type 2"
+                            title="Remove Product Type 2"
                           >
                             <span class="material-icons text-[13px]">delete</span>
-                            <span>Hapus</span>
+                            <span>Remove</span>
                           </button>
                         </div>
                         <div class="relative">
                           <select v-model="deliveryForm.productType2" class="w-full h-11 px-4 appearance-none bg-white rounded-xl text-sm font-bold text-slate-800 outline-none border border-slate-200 focus:border-[#A0006D]">
-                            <option value="">Pilih Product Type 2 (Opsional)</option>
+                            <option value="">Select Product Type 2 (Optional)</option>
                             <option v-for="pt in availableProductTypes2" :key="pt" :value="pt">{{ pt }}</option>
                           </select>
                           <span class="material-icons absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 pointer-events-none text-base">expand_more</span>
@@ -320,7 +320,7 @@
                   <!-- Checklist 1: Product Condition -->
                   <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-full">
                     <h4 class="text-xs font-black text-slate-700 uppercase tracking-widest mb-4 flex items-center pb-3 border-b border-slate-100">
-                      <span class="material-icons text-[18px] mr-2 text-indigo-500">inventory_2</span> Product Condition
+                      <span class="material-icons text-[18px] mr-2 text-[#3A6ABF]">inventory_2</span> Product Condition
                     </h4>
                     <div class="space-y-3">
                       <label v-for="(item, idx) in productConditionList" :key="'pc'+idx" class="flex items-start space-x-3 p-3 rounded-xl hover:bg-slate-50 cursor-pointer border border-transparent hover:border-slate-100 transition-all">
@@ -332,7 +332,7 @@
                         </div>
                         <div class="flex items-center flex-wrap gap-1.5 pt-0.5">
                           <span class="text-[13px] font-bold text-slate-700 select-none leading-snug">{{ item.label }}</span>
-                          <span v-if="item.optional" class="text-[10px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md uppercase tracking-wider select-none">(Opsional)</span>
+                          <span v-if="item.optional" class="text-[10px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md uppercase tracking-wider select-none">(Optional)</span>
                         </div>
                       </label>
                     </div>
@@ -341,7 +341,7 @@
                   <!-- Checklist 2: Document Availability -->
                   <div class="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-full">
                     <h4 class="text-xs font-black text-slate-700 uppercase tracking-widest mb-4 flex items-center pb-3 border-b border-slate-100">
-                      <span class="material-icons text-[18px] mr-2 text-indigo-500">folder_open</span> Document Availability
+                      <span class="material-icons text-[18px] mr-2 text-[#3A6ABF]">folder_open</span> Document Availability
                     </h4>
                     <div class="space-y-3">
                       <label v-for="(item, idx) in documentList" :key="'doc'+idx" class="flex items-start space-x-3 p-3 rounded-xl hover:bg-slate-50 cursor-pointer border border-transparent hover:border-slate-100 transition-all">
@@ -353,7 +353,7 @@
                         </div>
                         <div class="flex items-center flex-wrap gap-1.5 pt-0.5">
                           <span class="text-[13px] font-bold text-slate-700 select-none leading-snug">{{ item.label }}</span>
-                          <span v-if="item.optional" class="text-[10px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md uppercase tracking-wider select-none">(Opsional)</span>
+                          <span v-if="item.optional" class="text-[10px] font-bold text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded-md uppercase tracking-wider select-none">(Optional)</span>
                         </div>
                       </label>
                     </div>
@@ -519,7 +519,7 @@ const documentList = [
 
 const currentDateStr = computed(() => {
   const d = new Date()
-  return d.toLocaleDateString('id-ID', { day: '2-digit', month: 'long', year: 'numeric' })
+  return d.toLocaleDateString('en-GB', { day: '2-digit', month: 'long', year: 'numeric' })
 })
 
 const canSaveGBJ = computed(() => {
@@ -555,7 +555,7 @@ useUnsavedWarning(hasUnsavedTransaction)
 
 const handleCloseDeliveryModal = () => {
   if (isFormDirty.value) {
-    if (!window.confirm('Perubahan formulir checklist belum disimpan. Apakah Anda yakin ingin menutup modal?')) {
+    if (!window.confirm('Checklist form changes are not saved yet. Are you sure you want to close this modal?')) {
       return
     }
   }

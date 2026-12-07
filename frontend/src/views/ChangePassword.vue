@@ -30,8 +30,8 @@
 
       <div class="login-card" :class="{ 'shake': shakeCard, 'card-loaded': mounted }">
         <div class="card-header">
-          <h2 class="card-title">Ganti Password</h2>
-          <p class="card-subtitle">Wajib mengganti temporary password akun Anda</p>
+          <h2 class="card-title">Change Password</h2>
+          <p class="card-subtitle">You must replace your temporary account password</p>
         </div>
 
         <Transition name="fade-slide">
@@ -41,25 +41,30 @@
           </div>
         </Transition>
 
-        <!-- NIST Policy Hint Box -->
+        <!-- Password Policy Checklist Box -->
         <div class="policy-hint-card">
           <div class="policy-hint-header">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" class="hint-shield-icon">
               <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
             </svg>
-            <span class="policy-hint-title">Standar Keamanan Password (NIST SP 800-63B)</span>
+            <span class="policy-hint-title">New Password Requirements</span>
           </div>
-          <ul class="policy-hint-list">
-            <li>Minimal <strong>15 karakter</strong> (maks. 128 karakter).</li>
-            <li>Dapat menggunakan frasa kalimat, angka, simbol & spasi.</li>
-            <li>Hindari kata sandi umum atau karakter tunggal berulang.</li>
+          <ul class="policy-hint-list policy-checklist">
+            <li
+              v-for="check in passwordChecks"
+              :key="check.key"
+              :class="check.met ? 'check-met' : 'check-pending'"
+            >
+              <span>{{ check.met ? '✓' : '○' }}</span>
+              <span>{{ check.label }}</span>
+            </li>
           </ul>
         </div>
 
         <form class="login-form" @submit.prevent="handleChangePassword" id="change-password-form">
           <!-- Current Password -->
           <div class="form-group">
-            <label for="input-current" class="input-label">Password Saat Ini</label>
+            <label for="input-current" class="input-label">Current Password</label>
             <div class="field" :class="{ 'field-active': focusCurrent }">
               <div class="field-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -73,11 +78,11 @@
                 :type="showCurrent ? 'text' : 'password'"
                 required
                 autocomplete="current-password"
-                placeholder="Masukkan password saat ini"
+                placeholder="Enter current password"
                 @focus="focusCurrent = true"
                 @blur="focusCurrent = false"
               />
-              <button type="button" class="eye-btn" @click="showCurrent = !showCurrent" tabindex="-1" title="Tampilkan/sembunyikan password">
+              <button type="button" class="eye-btn" @click="showCurrent = !showCurrent" tabindex="-1" title="Show/hide password">
                 <svg v-if="!showCurrent" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
                   <circle cx="12" cy="12" r="3"/>
@@ -94,9 +99,9 @@
           <!-- New Password -->
           <div class="form-group">
             <div class="label-row">
-              <label for="input-new" class="input-label">Password Baru</label>
-              <span v-if="formData.newPassword" class="char-counter" :class="formData.newPassword.length >= 15 ? 'counter-ok' : 'counter-warn'">
-                {{ formData.newPassword.length }} / 15 min
+              <label for="input-new" class="input-label">New Password</label>
+              <span v-if="formData.newPassword" class="char-counter" :class="formData.newPassword.length >= 8 && formData.newPassword.length <= 72 ? 'counter-ok' : 'counter-warn'">
+                {{ formData.newPassword.length }} / 72
               </span>
             </div>
             <div class="field" :class="{ 'field-active': focusNew }">
@@ -111,12 +116,14 @@
                 v-model="formData.newPassword"
                 :type="showNew ? 'text' : 'password'"
                 required
+                minlength="8"
+                maxlength="72"
                 autocomplete="new-password"
-                placeholder="Minimal 15 karakter"
+                placeholder="8-72 characters (a-z, A-Z, 0-9)"
                 @focus="focusNew = true"
                 @blur="focusNew = false"
               />
-              <button type="button" class="eye-btn" @click="showNew = !showNew" tabindex="-1" title="Tampilkan/sembunyikan password">
+              <button type="button" class="eye-btn" @click="showNew = !showNew" tabindex="-1" title="Show/hide password">
                 <svg v-if="!showNew" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
                   <circle cx="12" cy="12" r="3"/>
@@ -132,7 +139,7 @@
 
           <!-- Confirm Password -->
           <div class="form-group">
-            <label for="input-confirm" class="input-label">Konfirmasi Password Baru</label>
+            <label for="input-confirm" class="input-label">Confirm New Password</label>
             <div class="field" :class="{ 'field-active': focusConfirm }">
               <div class="field-icon">
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -146,11 +153,11 @@
                 :type="showConfirm ? 'text' : 'password'"
                 required
                 autocomplete="new-password"
-                placeholder="Ketik ulang password baru"
+                placeholder="Re-enter new password"
                 @focus="focusConfirm = true"
                 @blur="focusConfirm = false"
               />
-              <button type="button" class="eye-btn" @click="showConfirm = !showConfirm" tabindex="-1" title="Tampilkan/sembunyikan password">
+              <button type="button" class="eye-btn" @click="showConfirm = !showConfirm" tabindex="-1" title="Show/hide password">
                 <svg v-if="!showConfirm" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
                   <circle cx="12" cy="12" r="3"/>
@@ -168,10 +175,10 @@
             <button type="submit" class="btn-login" :disabled="isLoading" id="change-password-submit">
               <span v-if="isLoading" class="btn-loader">
                 <span class="spinner"></span>
-                <span>Memproses...</span>
+                <span>Processing...</span>
               </span>
               <span v-else class="btn-content">
-                <span>Simpan & Lanjutkan</span>
+                <span>Save &amp; Continue</span>
               </span>
             </button>
 
@@ -179,7 +186,7 @@
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d="M19 12H5M12 19l-7-7 7-7"/>
               </svg>
-              <span>Batal & Kembali ke Login</span>
+              <span>Cancel &amp; Back to Login</span>
             </button>
           </div>
         </form>
@@ -191,11 +198,13 @@
 </template>
 
 <script setup>
-import { ref, reactive, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { useAuthStore } from '../stores/authStore'
 import { useNotificationStore } from '../stores/notificationStore'
 import api from '../services/api'
+import { getErrorMessage } from '../utils/errorMessage'
+import { getPasswordChecks, getPasswordValidationError } from '../utils/passwordPolicy'
 
 const router = useRouter()
 const authStore = useAuthStore()
@@ -215,6 +224,7 @@ const statusClass = ref('')
 const statusIcon = ref('')
 
 const formData = reactive({ currentPassword: '', newPassword: '', confirmPassword: '' })
+const passwordChecks = computed(() => getPasswordChecks(formData.newPassword))
 
 const floatIcons = ['🚛', '📦', '🏗️', '⚓', '🚢', '🔧']
 
@@ -237,8 +247,9 @@ onMounted(() => {
 })
 
 const handleChangePassword = async () => {
-  if (formData.newPassword.length < 15) {
-    statusMsg.value = 'Password baru minimal 15 karakter (standar keamanan NIST SP 800-63B)'
+  const passwordError = getPasswordValidationError(formData.newPassword)
+  if (passwordError) {
+    statusMsg.value = passwordError
     statusClass.value = 'status-error'
     statusIcon.value = '❌'
     shakeCard.value = true
@@ -247,7 +258,7 @@ const handleChangePassword = async () => {
   }
 
   if (formData.newPassword !== formData.confirmPassword) {
-    statusMsg.value = 'Password baru dan konfirmasi password tidak cocok'
+    statusMsg.value = 'New password and confirmation do not match'
     statusClass.value = 'status-error'
     statusIcon.value = '❌'
     shakeCard.value = true
@@ -265,10 +276,10 @@ const handleChangePassword = async () => {
       confirmPassword: formData.confirmPassword
     })
     
-    statusMsg.value = 'Password berhasil diubah!'
+    statusMsg.value = 'Password changed successfully!'
     statusClass.value = 'status-success'
     statusIcon.value = '✅'
-    notificationStore.addNotification('Success', 'Password berhasil diubah', 'success')
+    notificationStore.addNotification('Success', 'Password changed successfully', 'success')
     
     authStore.clearAuth()
 
@@ -276,7 +287,7 @@ const handleChangePassword = async () => {
       router.replace('/login?passwordChanged=1')
     }, 1200)
   } catch (err) {
-    const errMsg = err.response?.data?.details?.[0] || err.response?.data?.message || err.gmsMessage || 'Gagal mengubah password'
+    const errMsg = err.gmsMessage || getErrorMessage(err) || 'Failed to change password'
     statusMsg.value = errMsg
     statusClass.value = 'status-error'
     statusIcon.value = '❌'
@@ -409,6 +420,26 @@ const handleBackToLogin = async () => {
   font-size: 11px;
   color: rgba(219, 234, 254, 0.85);
   line-height: 1.5;
+}
+.policy-checklist {
+  list-style: none;
+  padding-left: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px 12px;
+}
+.policy-checklist li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  transition: color 0.2s ease;
+}
+.check-met {
+  color: #86efac;
+  font-weight: 600;
+}
+.check-pending {
+  color: rgba(219, 234, 254, 0.65);
 }
 
 /* Form Styles */

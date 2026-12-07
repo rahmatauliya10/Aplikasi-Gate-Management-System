@@ -6,7 +6,7 @@
       <transition name="fade-slide" mode="out-in" appear>
         <div v-if="selectedTruck" :key="selectedTruck.id" class="space-y-5 w-full">
           <div class="ind-container p-6 relative overflow-hidden group">
-            <div class="absolute inset-0 bg-gradient-to-br from-indigo-50/50 to-transparent pointer-events-none opacity-50 group-hover:opacity-100 transition-opacity duration-500"></div>
+            <div class="absolute inset-0 bg-gradient-to-br from-[#E6F0FA]/50 to-transparent pointer-events-none opacity-50 group-hover:opacity-100 transition-opacity duration-500"></div>
             <div class="flex justify-between items-start mb-6 relative z-10">
               <div>
                 <h2 class="text-[10px] font-black text-[#4A8BDF] uppercase tracking-[0.2em]">Active Operation</h2>
@@ -26,8 +26,8 @@
             </div>
             
             <div class="mt-6 relative z-10">
-              <button @click="showDetailsModal = true" class="relative w-full overflow-hidden flex items-center justify-center space-x-2 py-3.5 px-4 rounded-xl transition-all duration-300 text-xs font-black uppercase tracking-widest text-indigo-600 bg-[#E6F0FA] border border-[#CCE0F5] hover:border-indigo-300 hover:shadow-[0_4px_20px_rgba(74,139,223,0.2)] group">
-                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-indigo-200/50 to-transparent -translate-x-full group-hover:animate-shimmer pointer-events-none"></div>
+              <button @click="showDetailsModal = true" class="relative w-full overflow-hidden flex items-center justify-center space-x-2 py-3.5 px-4 rounded-xl transition-all duration-300 text-xs font-black uppercase tracking-widest text-[#3A6ABF] bg-[#E6F0FA] border border-[#CCE0F5] hover:border-[#4A8BDF] hover:shadow-[0_4px_20px_rgba(74,139,223,0.2)] group">
+                <div class="absolute inset-0 bg-gradient-to-r from-transparent via-[#CCE0F5]/50 to-transparent -translate-x-full group-hover:animate-shimmer pointer-events-none"></div>
                 <span class="material-icons text-[18px]">travel_explore</span>
                 <span>VIEW FULL ANALYSIS</span>
               </button>
@@ -57,7 +57,7 @@
           
           <div class="px-8 py-6 bg-white/60 backdrop-blur-md border-b border-slate-100 flex flex-wrap justify-between items-center gap-4 z-10 relative">
             <div class="flex items-center space-x-4">
-              <div class="w-12 h-12 rounded-2xl bg-indigo-50 flex items-center justify-center border border-indigo-100 shadow-inner group cursor-help">
+              <div class="w-12 h-12 rounded-2xl bg-[#E6F0FA] flex items-center justify-center border border-[#CCE0F5] shadow-inner group cursor-help">
                 <span class="material-icons text-[#4A8BDF] group-hover:scale-125 transition-transform duration-500">scale</span>
               </div>
               <div>
@@ -106,7 +106,7 @@
               <div v-for="(truck, i) in paginatedQueueTrucks" :key="truck.id"
                 @click="selectTruck(truck)"
                 class="group relative bg-white/70 backdrop-blur-md p-5 rounded-[2rem] cursor-pointer transition-all duration-500 border border-white shadow-[0_4px_20px_rgba(0,0,0,0.02)] overflow-hidden"
-                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-indigo-400 hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
+                :class="selectedTruck?.id === truck.id ? 'border-[#4A8BDF] shadow-[0_15px_40px_rgba(74,139,223,0.15)] -translate-y-1.5 bg-white/90' : 'hover:border-[#4A8BDF] hover:border-opacity-40 hover:shadow-[0_15px_40px_rgba(74,139,223,0.12)] hover:-translate-y-1.5'"
               >
                 <!-- Glowing Accent Line -->
                 <div class="absolute left-0 top-3 bottom-3 w-1 rounded-r-full transition-all duration-300"
@@ -116,7 +116,7 @@
                   <div>
                     <div class="text-[10px] font-black text-slate-600 uppercase tracking-widest mb-1 flex items-center space-x-1.5">
                       <span>{{ getStepLabel(truck) }}</span>
-                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-indigo-50 text-indigo-700 border border-indigo-200">
+                      <span v-if="truck.dailySequence" class="px-1.5 py-0.2 rounded text-[9px] font-black font-mono bg-[#E6F0FA] text-[#2A4A9F] border border-[#CCE0F5]">
                         #{{ String(truck.dailySequence).padStart(3, '0') }}
                       </span>
                     </div>
@@ -137,7 +137,7 @@
                     <span class="text-xs font-bold">{{ truck.vehicleType || 'Truck' }}</span>
                   </div>
                   <button class="relative overflow-hidden px-4 py-1.5 rounded-lg text-[10px] font-black uppercase tracking-widest transition-all duration-300"
-                    :class="selectedTruck?.id === truck.id ? 'bg-[#4A8BDF] text-white shadow-[0_4px_12px_rgba(74,139,223,0.4)]' : 'bg-slate-100 text-slate-600 group-hover:bg-[#E6F0FA] group-hover:text-indigo-600'">
+                    :class="selectedTruck?.id === truck.id ? 'bg-[#4A8BDF] text-white shadow-[0_4px_12px_rgba(74,139,223,0.4)]' : 'bg-slate-100 text-slate-600 group-hover:bg-[#E6F0FA] group-hover:text-[#3A6ABF]'">
                     {{ selectedTruck?.id === truck.id ? 'Selected' : 'Select' }}
                   </button>
                 </div>
@@ -286,7 +286,7 @@ const truckInfoRows = computed(() => {
   if (!selectedTruck.value) return []
   const t = selectedTruck.value
   return [
-    ...(t.dailySequence ? [{ label: 'No. Urut Kedatangan', value: `#${String(t.dailySequence).padStart(3, '0')}`, cls: 'text-indigo-600 font-mono text-base font-black' }] : []),
+    ...(t.dailySequence ? [{ label: 'Arrival Queue No.', value: `#${String(t.dailySequence).padStart(3, '0')}`, cls: 'text-[#3A6ABF] font-mono text-base font-black' }] : []),
     { label: 'Plate Number', value: getPlateNumber(t), cls: 'text-slate-900 font-mono text-lg tracking-widest' },
     { label: 'Driver', value: t.driverName || '-' },
     { label: 'Vendor', value: getVendor(t), cls: 'text-slate-700' },
@@ -376,7 +376,7 @@ const handleWeightSubmit = async (weight) => {
         toast.success(`Gross Weight (${weight} kg) saved for ${getPlateNumber(truck)}. Proceed to Gate Out.`) 
       }
     } else {
-      toast.error(`Jenis proses '${pType || 'UNKNOWN'}' tidak valid. Penimbangan dibatalkan.`)
+      toast.error(`Invalid process type '${pType || 'UNKNOWN'}'. Weighing cancelled.`)
       return
     }
     

@@ -46,49 +46,51 @@
 @layer utilities {
   /* Light mode cards (views) */
   .ind-card {
-    @apply bg-white/90 backdrop-blur-sm rounded-card shadow-card border border-white/70;
-    transition: transform 0.4s cubic-bezier(0.165, 0.84, 0.44, 1),
-                box-shadow 0.4s cubic-bezier(0.165, 0.84, 0.44, 1);
+    @apply bg-white/95 backdrop-blur-sm rounded-card shadow-card border border-slate-200/70;
+    transition: transform 0.35s cubic-bezier(0.165, 0.84, 0.44, 1),
+                box-shadow 0.35s cubic-bezier(0.165, 0.84, 0.44, 1),
+                border-color 0.25s ease;
   }
 
   .ind-card:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 12px 40px rgba(99, 102, 241, 0.12);
+    transform: translateY(-2px);
+    box-shadow: 0 12px 32px rgba(74, 139, 223, 0.12);
+    border-color: rgba(74, 139, 223, 0.25);
   }
 
   .ind-container {
-    @apply bg-white/95 backdrop-blur-sm rounded-card shadow-card border border-slate-100/80;
+    @apply bg-white/95 backdrop-blur-sm rounded-card shadow-card border border-slate-200/80;
     transition: box-shadow 0.3s ease;
   }
 
   /* Dark Glass Panel (sidebar/header context) */
   .glass-dark {
-    background: rgba(15, 23, 42, 0.7);
+    background: rgba(15, 23, 42, 0.78);
     backdrop-filter: blur(20px);
     -webkit-backdrop-filter: blur(20px);
-    border: 1px solid rgba(99, 102, 241, 0.12);
+    border: 1px solid rgba(74, 139, 223, 0.16);
   }
 
   .glass-card {
-    background: rgba(255, 255, 255, 0.85);
+    background: rgba(255, 255, 255, 0.88);
     backdrop-filter: blur(16px);
     -webkit-backdrop-filter: blur(16px);
-    border: 1px solid rgba(255, 255, 255, 0.6);
+    border: 1px solid rgba(255, 255, 255, 0.7);
     box-shadow: 0 4px 24px rgba(15, 23, 42, 0.06);
   }
 
-  /* ── Premium Buttons ── */
+  /* ── Corporate Sapphire Primary Buttons ── */
   .btn-primary {
     @apply text-white px-6 py-2.5 rounded-xl font-bold transition-all relative flex items-center justify-center space-x-2 text-sm tracking-wide overflow-hidden;
-    background: linear-gradient(135deg, #6366F1 0%, #4F46E5 50%, #4338CA 100%);
-    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.4), inset 0 1px 0 rgba(255,255,255,0.1);
+    background: linear-gradient(135deg, #4A8BDF 0%, #3A6ABF 100%);
+    box-shadow: 0 4px 14px rgba(74, 139, 223, 0.32), inset 0 1px 0 rgba(255,255,255,0.14);
   }
 
   .btn-primary::before {
     content: '';
     position: absolute;
     inset: 0;
-    background: linear-gradient(135deg, rgba(255,255,255,0.15) 0%, transparent 60%);
+    background: linear-gradient(135deg, rgba(255,255,255,0.14) 0%, transparent 60%);
     opacity: 0;
     transition: opacity 0.2s ease;
   }
@@ -96,42 +98,43 @@
   .btn-primary:hover::before { opacity: 1; }
 
   .btn-primary:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 25px rgba(99, 102, 241, 0.55), inset 0 1px 0 rgba(255,255,255,0.15);
+    background: linear-gradient(135deg, #3A6ABF 0%, #2A4A9F 100%);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px rgba(58, 106, 191, 0.36), inset 0 1px 0 rgba(255,255,255,0.16);
   }
 
   .btn-primary:active {
-    transform: translateY(0) scale(0.97);
-    box-shadow: 0 2px 8px rgba(99, 102, 241, 0.3);
+    transform: translateY(0) scale(0.98);
+    box-shadow: 0 2px 8px rgba(58, 106, 191, 0.25);
     transition: transform 0.1s ease, box-shadow 0.1s ease;
   }
 
   .btn-secondary {
-    @apply bg-white text-text-dark border-2 border-slate-200 px-6 py-2.5 rounded-xl font-bold transition-all relative flex items-center justify-center space-x-2 text-sm tracking-wide;
+    @apply bg-white text-slate-700 border border-slate-200 px-6 py-2.5 rounded-xl font-bold transition-all relative flex items-center justify-center space-x-2 text-sm tracking-wide;
   }
 
   .btn-secondary:hover {
-    @apply bg-primary-50 text-primary;
-    border-color: #C7D2FE;
-    transform: translateY(-2px);
-    box-shadow: 0 4px 14px rgba(99, 102, 241, 0.1);
+    @apply bg-primary-50 text-primary-700;
+    border-color: #99C1EB;
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(74, 139, 223, 0.12);
   }
 
   .btn-secondary:active {
-    transform: translateY(0) scale(0.97);
+    transform: translateY(0) scale(0.98);
     transition: transform 0.1s ease;
   }
 
-  /* Cyber Glow Button */
+  /* Accent Operational Button */
   .btn-cyber {
     @apply text-white px-6 py-2.5 rounded-xl font-bold transition-all relative flex items-center justify-center space-x-2 text-sm tracking-wide overflow-hidden;
-    background: linear-gradient(135deg, #06B6D4 0%, #0891B2 100%);
-    box-shadow: 0 4px 14px rgba(6, 182, 212, 0.4);
+    background: linear-gradient(135deg, #0284C7 0%, #0369A1 100%);
+    box-shadow: 0 4px 14px rgba(2, 132, 199, 0.3);
   }
 
   .btn-cyber:hover {
-    transform: translateY(-2px);
-    box-shadow: 0 8px 25px rgba(6, 182, 212, 0.55);
+    transform: translateY(-1px);
+    box-shadow: 0 8px 20px rgba(2, 132, 199, 0.4);
   }
 }
 
@@ -283,18 +286,18 @@
    GLOBAL FOCUS RING
    ============================================ */
 *:focus-visible {
-  outline: 2px solid rgba(99, 102, 241, 0.6);
+  outline: 2px solid rgba(74, 139, 223, 0.7);
   outline-offset: 2px;
   border-radius: 6px;
 }
 
 /* ============================================
-   CYBER GRID BACKGROUND PATTERN
+   INDUSTRIAL GRID BACKGROUND PATTERN
    ============================================ */
 .cyber-grid {
   background-image:
-    linear-gradient(rgba(99, 102, 241, 0.02) 0.5px, transparent 0.5px),
-    linear-gradient(90deg, rgba(99, 102, 241, 0.02) 0.5px, transparent 0.5px);
+    linear-gradient(rgba(74, 139, 223, 0.03) 0.5px, transparent 0.5px),
+    linear-gradient(90deg, rgba(74, 139, 223, 0.03) 0.5px, transparent 0.5px);
   background-size: 40px 40px;
 }
 
@@ -302,8 +305,8 @@
    GLOW RING ANIMATION
    ============================================ */
 @keyframes ringPulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(99,102,241,0.4); }
-  50%       { box-shadow: 0 0 0 8px rgba(99,102,241,0); }
+  0%, 100% { box-shadow: 0 0 0 0 rgba(74,139,223,0.4); }
+  50%       { box-shadow: 0 0 0 8px rgba(74,139,223,0); }
 }
 .ring-pulse { animation: ringPulse 2s ease-in-out infinite; }
 
@@ -330,14 +333,14 @@
   top: 0;
   bottom: 0;
   width: 3px;
-  background: linear-gradient(180deg, #6366F1, #06B6D4);
+  background: linear-gradient(180deg, #4A8BDF, #3A6ABF);
   border-radius: 0 4px 4px 0;
   opacity: 0;
   transform: scaleY(0);
   transition: opacity 0.25s ease, transform 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 .table-row-hover:hover {
-  background: linear-gradient(90deg, rgba(99,102,241,0.04) 0%, rgba(6,182,212,0.02) 100%);
+  background: linear-gradient(90deg, rgba(74,139,223,0.05) 0%, rgba(58,106,191,0.02) 100%);
 }
 .table-row-hover:hover::before {
   opacity: 1;
@@ -508,8 +511,8 @@
    BORDER GLOW PULSE
    ============================================ */
 @keyframes borderGlow {
-  0%, 100% { border-color: rgba(99,102,241,0.2); }
-  50%      { border-color: rgba(99,102,241,0.5); }
+  0%, 100% { border-color: rgba(74,139,223,0.2); }
+  50%      { border-color: rgba(74,139,223,0.5); }
 }
 .animate-border-glow {
   animation: borderGlow 2s ease-in-out infinite;
@@ -545,15 +548,15 @@
   @apply w-full h-12 px-4 rounded-xl text-sm text-slate-900 bg-slate-50/50 border-2 border-slate-200 outline-none transition-all duration-300 font-bold placeholder-transparent;
 }
 .floating-input:focus, .floating-input:not(:placeholder-shown) {
-  @apply bg-white border-indigo-400;
-  box-shadow: 0 0 0 4px rgba(99,102,241,0.08);
+  @apply bg-white border-primary-400;
+  box-shadow: 0 0 0 4px rgba(74,139,223,0.1);
 }
 .floating-label {
   @apply absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 text-sm font-medium transition-all duration-300 pointer-events-none;
 }
 .floating-input:focus ~ .floating-label,
 .floating-input:not(:placeholder-shown) ~ .floating-label {
-  @apply -top-1 left-3 px-1 text-[10px] font-black tracking-widest uppercase bg-white text-indigo-600;
+  @apply -top-1 left-3 px-1 text-[10px] font-black tracking-widest uppercase bg-white text-primary-600;
 }
 
 /* Horizontal Scrollbar Hiding */

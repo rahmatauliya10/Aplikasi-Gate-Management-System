@@ -50,7 +50,7 @@ describe('Frontend REOPEN matrix contract', () => {
     api.get.mockResolvedValue({ data: null })
 
     await expect(getReopenMatrix()).rejects.toThrow(
-      'Respons matriks target REOPEN tidak valid.'
+      'Invalid REOPEN target matrix response.'
     )
   })
 

@@ -10,7 +10,7 @@ export const requiresIncomingCheck = (transaction) => {
 
 export const getIncomingCheckLabel = (transaction) => {
   const code = transaction?.processType || transaction?.warehouseCode;
-  if (code === 'GBB') return 'Analisis Mutu Lengkap GBB';
+  if (code === 'GBB') return 'GBB Full Quality Analysis';
   if (code === 'GSP') return 'Incoming Material Check';
   return '';
 };

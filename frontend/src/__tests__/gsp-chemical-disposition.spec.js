@@ -189,7 +189,7 @@ describe('GSPProcess.vue — Chemical Quality Disposition Workflow', () => {
     await new Promise((r) => setTimeout(r, 20))
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.text()).toContain('Penyimpangan Kritis Terdeteksi')
+    expect(wrapper.text()).toContain('Critical Deviation Detected')
     const acceptBtn = wrapper.find('#btn-disposition-accept')
     expect(acceptBtn.attributes('disabled')).toBeDefined()
   })
@@ -251,7 +251,7 @@ describe('GSPProcess.vue — Chemical Quality Disposition Workflow', () => {
     expect(wrapper.find('#btn-disposition-accept').exists()).toBe(false)
   })
 
-  it('6. Clicking Buka Pemeriksaan opens dedicated popup modal "Pemeriksaan Pra-Bongkar GSP"', async () => {
+  it('6. Clicking Open Inspection opens dedicated popup modal "GSP Pre-Unloading Inspection"', async () => {
     const readyTruck = {
       ...mockHeldTruck,
       status: 'QC_VEHICLE_PASSED',
@@ -275,7 +275,7 @@ describe('GSPProcess.vue — Chemical Quality Disposition Workflow', () => {
     await wrapper.find('#btn-open-checklist-modal').trigger('click')
     expect(wrapper.vm.showPreUnloadModal).toBe(true)
     expect(wrapper.find('#modal-preunload-checklist').exists()).toBe(true)
-    expect(wrapper.find('#modal-preunload-checklist').text()).toContain('Pemeriksaan Pra-Bongkar GSP')
+    expect(wrapper.find('#modal-preunload-checklist').text()).toContain('GSP Pre-Unloading Inspection')
   })
 
   it('7. If item is NOT OK, mandatory notes and photo proof fields appear in modal', async () => {

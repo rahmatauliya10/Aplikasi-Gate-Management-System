@@ -17,7 +17,7 @@
               </div>
               <div>
                 <h2 class="text-lg sm:text-xl font-black text-[#4A8BDF] tracking-tight">Frequently Asked Questions</h2>
-                <p class="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-widest mt-0.5">Tanya Jawab Cepat Seputar Operasional & Kendala GMS</p>
+                <p class="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-widest mt-0.5">Quick Answers About GMS Operations &amp; Troubleshooting</p>
               </div>
             </div>
             <button @click="close"
@@ -32,7 +32,7 @@
             <input 
               v-model="searchQuery" 
               type="text" 
-              placeholder="Cari pertanyaan atau kata kunci kendala..."
+              placeholder="Search questions or troubleshooting keywords..."
               class="w-full pl-10 pr-4 py-2 text-xs sm:text-sm border border-slate-200 rounded-xl focus:outline-none focus:border-[#4A8BDF] focus:ring-1 focus:ring-[#4A8BDF] transition-all bg-white font-medium"
             />
             <button 
@@ -101,8 +101,8 @@
               <div class="w-16 h-16 rounded-full bg-slate-100 flex items-center justify-center mx-auto mb-3 text-slate-400">
                 <span class="material-icons text-3xl">sentiment_dissatisfied</span>
               </div>
-              <h4 class="text-xs sm:text-sm font-bold text-slate-700">Pertanyaan tidak ditemukan</h4>
-              <p class="text-[10px] sm:text-xs text-slate-500 font-medium mt-1">Coba gunakan kata kunci lain atau pilih kategori yang berbeda.</p>
+              <h4 class="text-xs sm:text-sm font-bold text-slate-700">No matching questions found</h4>
+              <p class="text-[10px] sm:text-xs text-slate-500 font-medium mt-1">Try using different keywords or selecting another category.</p>
             </div>
           </div>
 
@@ -111,12 +111,12 @@
             style="background: #FAFBFF; border-top: 1px solid #E8EEF7;">
             <p class="text-[10px] sm:text-[11px] text-slate-500 font-medium italic text-center sm:text-left flex items-center">
               <span class="material-icons text-[#4A8BDF] text-[14px] mr-1.5">contact_support</span>
-              Butuh bantuan lebih lanjut? Hubungi Admin via email: 
+              Need further assistance? Contact Admin via email: 
               <a href="mailto:rahmat.auliya@kapalapi.co.id?subject=GMS%20Help%20Request" class="text-[#4A8BDF] hover:underline ml-1 font-bold">rahmat.auliya@kapalapi.co.id</a>
             </p>
             <button @click="close" class="w-full sm:w-auto group relative overflow-hidden flex justify-center items-center space-x-1.5 px-6 py-2.5 rounded-xl transition-all duration-300 hover:shadow-md active:scale-[0.97]"
               style="background: linear-gradient(135deg, #4A8BDF, #3A6ABF); box-shadow: 0 4px 12px rgba(74,139,223,0.25);">
-              <span class="text-xs font-black text-white uppercase tracking-widest">Tutup</span>
+              <span class="text-xs font-black text-white uppercase tracking-widest">Close</span>
             </button>
           </div>
 
@@ -141,53 +141,53 @@ const selectedCategory = ref('all')
 const openIndex = ref(null)
 
 const categories = [
-  { id: 'all', name: 'Semua Kategori' },
-  { id: 'flow', name: 'Alur Transaksi' },
-  { id: 'security', name: 'Akun & Keamanan' },
-  { id: 'weigh', name: 'Timbangan & Antrean' },
-  { id: 'docs', name: 'Dokumen & Lampiran' }
+  { id: 'all', name: 'All Categories' },
+  { id: 'flow', name: 'Transaction Flow' },
+  { id: 'security', name: 'Account & Security' },
+  { id: 'weigh', name: 'Weighbridge & Queue' },
+  { id: 'docs', name: 'Documents & Attachments' }
 ]
 
 const faqs = [
   {
     category: 'flow',
-    question: 'Mengapa pelat nomor saya bertanda "Duplicate Active Transaction"?',
-    answer: 'Kendaraan tersebut sudah didaftarkan (Gate In) dan masih berada di dalam area pabrik (berstatus aktif/belum Gate Out). Transaksi lama harus diselesaikan hingga status **Completed** atau dibatalkan oleh operator dengan hak akses yang sesuai sebelum kendaraan tersebut dapat Check-In kembali.'
+    question: 'Why is my license plate flagged with "Duplicate Active Transaction"?',
+    answer: 'The vehicle is already registered (Gate In) and still inside the plant area (active / not yet Gate Out). The existing transaction must be completed to **Completed** status or cancelled by an authorized operator before the vehicle can Check-In again.'
   },
   {
     category: 'flow',
-    question: 'Bagaimana cara membatalkan transaksi yang salah input saat Check-In?',
-    answer: 'Selama kendaraan belum menimbang masuk (**Weigh-In**), transaksi dapat dibatalkan melalui menu detail transaksi. Klik tombol **Cancel Transaction**, masukkan alasan pembatalan yang logis, lalu lakukan Check-In ulang dengan data yang benar.'
+    question: 'How do I cancel a transaction entered incorrectly during Check-In?',
+    answer: 'As long as the vehicle has not performed **Weigh-In**, the transaction can be cancelled from the transaction details modal. Click **Cancel Transaction**, provide a valid cancellation reason, then re-register Check-In with the correct details.'
   },
   {
     category: 'security',
-    question: 'Saya mendapat pesan "PASSWORD_CHANGE_REQUIRED", apa yang harus dilakukan?',
-    answer: 'Untuk alasan keamanan data operasional, administrator mewajibkan Anda untuk memperbarui kata sandi sementara Anda. Akses Anda ke menu operasional dibatasi sampai Anda mengganti kata sandi melalui formulir **Change Password**.'
+    question: 'I received a "PASSWORD_CHANGE_REQUIRED" message, what should I do?',
+    answer: 'For operational data security, the administrator requires you to replace your temporary password. Access to operational menus is restricted until you update your password via the **Change Password** form.'
   },
   {
     category: 'security',
-    question: 'Bagaimana cara mereset password akun saya yang terkunci atau lupa?',
-    answer: 'Silakan hubungi Administrator Utama (Bpk. Rahmat Auliya) melalui email di <a href="mailto:rahmat.auliya@kapalapi.co.id?subject=GMS%20Password%20Reset%20Request" class="text-[#4A8BDF] font-bold hover:underline">rahmat.auliya@kapalapi.co.id</a>. Akun Anda akan di-reset dengan kata sandi sementara yang berlaku selama 24 jam.'
+    question: 'How do I reset my account password if it is locked or forgotten?',
+    answer: 'Please contact the Lead Administrator (Mr. Rahmat Auliya) via email at <a href="mailto:rahmat.auliya@kapalapi.co.id?subject=GMS%20Password%20Reset%20Request" class="text-[#4A8BDF] font-bold hover:underline">rahmat.auliya@kapalapi.co.id</a>. Your account will be reset with a temporary password valid for 24 hours.'
   },
   {
     category: 'weigh',
-    question: 'Mengapa Berat Bersih (Net Weight) bernilai 0 di timbangan keluar?',
-    answer: 'Hal ini terjadi secara otomatis jika transaksi berstatus ditolak (**Rejected**) baik oleh pihak QC maupun Gudang, sehingga tidak ada rekonsiliasi material bersih yang ditimbang. Kondisi ini juga terjadi jika timbang masuk (Weigh-In) belum pernah diproses.'
+    question: 'Why is Net Weight 0 at Weigh-Out?',
+    answer: 'This occurs automatically if a transaction is marked **Rejected** by either QC or Warehouse, meaning no net material reconciliation is weighed. It can also occur if Weigh-In has not been processed.'
   },
   {
     category: 'weigh',
-    question: 'Bagaimana cara mengatasi error "Tare weight must be less than Gross weight"?',
-    answer: 'Validasi ini memastikan bahwa berat kosong kendaraan (Tara) selalu lebih ringan dari berat isi muatan (Bruto). Jika nilai tara lebih besar/sama dengan bruto, sistem akan menolak submit. Harap verifikasi keakuratan pembacaan skala timbangan lokal Anda.'
+    question: 'How do I resolve the "Tare weight must be less than Gross weight" error?',
+    answer: 'This validation ensures that the empty vehicle weight (Tare) is always lighter than the loaded weight (Gross). If Tare is greater than or equal to Gross, submission is blocked. Please verify your local weighbridge indicator reading.'
   },
   {
     category: 'weigh',
-    question: 'Bagaimana pembagian alur antrean untuk proses GBB, GBJ, dan GSP?',
-    answer: '<ul><li><b>GBB (Gudang Bahan Baku):</b> Gate In -> Timbang Masuk (Bruto) -> QC & Incoming Check -> Bongkar Muatan -> Timbang Keluar (Tara) -> Gate Out.</li><li><b>GBJ (Gudang Barang Jadi):</b> Gate In -> Timbang Masuk (Tara) -> QC Check -> Muat Barang -> Timbang Keluar (Bruto) -> Gate Out.</li><li><b>GSP (Gudang Suku Cadang):</b> Alur logistik internal non-produksi dengan validasi timbang minimal.</li></ul>'
+    question: 'How are the queue flows divided across GBB, GBJ, and GSP?',
+    answer: '<ul><li><b>GBB (Raw Materials Warehouse):</b> Gate In -> Weigh-In (Gross) -> QC &amp; Incoming Check -> Unloading -> Weigh-Out (Tare) -> Gate Out.</li><li><b>GBJ (Finished Goods Warehouse):</b> Gate In -> Weigh-In (Tare) -> QC Check -> Loading -> Weigh-Out (Gross) -> Gate Out.</li><li><b>GSP (Spare Parts &amp; Auxiliaries):</b> Internal logistics / utility receiving flow with pre-unloading checks and lab PA analysis.</li></ul>'
   },
   {
     category: 'docs',
-    question: 'Mengapa unggahan foto/dokumen surat jalan saya ditolak oleh sistem?',
-    answer: 'GMS memiliki batas keamanan upload berkas:<ul><li>Maksimum ukuran file: <b>10 MB</b>.</li><li>Format berkas yang didukung: <b>JPG, JPEG, PNG, dan PDF</b>.</li></ul>Jika file melebihi batas, kompres terlebih dahulu sebelum mengunggah.'
+    question: 'Why was my photo or delivery note upload rejected by the system?',
+    answer: 'GMS enforces file upload security limits:<ul><li>Maximum file size: <b>10 MB</b>.</li><li>Supported file formats: <b>JPG, JPEG, PNG, and PDF</b>.</li></ul>If the file exceeds the limit, compress it before uploading.'
   }
 ]
 

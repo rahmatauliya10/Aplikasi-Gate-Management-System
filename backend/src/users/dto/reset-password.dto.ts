@@ -4,12 +4,12 @@ import { IsStrongNistPassword } from '../../common/validators/password-policy.va
 
 export class ResetPasswordDto {
   @ApiProperty({
-    example: 'Correct-Horse-Battery-Staple-2026!',
-    description: 'New password for the user (min 15 chars, NIST SP 800-63B-4)',
+    example: 'SjaGate2026',
+    description: 'New password (8-72 chars, lowercase, uppercase, and digit)',
   })
   @IsString()
-  @IsNotEmpty({ message: 'Password is required' })
-  @MaxLength(128, { message: 'Password cannot exceed 128 characters' })
+  @IsNotEmpty({ message: 'Password wajib diisi' })
+  @MaxLength(72, { message: 'Password maksimal 72 karakter' })
   @IsStrongNistPassword()
   password: string;
 }

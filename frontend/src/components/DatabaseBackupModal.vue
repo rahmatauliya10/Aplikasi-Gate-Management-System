@@ -15,7 +15,7 @@
             </div>
             <div>
               <h3 class="text-base font-bold text-slate-900 dark:text-white">Database Backup & Recovery Dashboard</h3>
-              <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">Sistem Perlindungan Data Berlapis GMS (Local Drive D & NAS Offsite Copy)</p>
+              <p class="text-xs text-slate-500 dark:text-slate-400 font-medium">GMS Layered Data Protection System (Local Drive D &amp; NAS Offsite Copy)</p>
             </div>
           </div>
           <button
@@ -38,7 +38,7 @@
             ]"
           >
             <span class="material-icons text-base">dashboard</span>
-            Status & Riwayat Backup
+            Backup Status &amp; History
           </button>
           <button
             @click="activeTab = 'restore'"
@@ -50,7 +50,7 @@
             ]"
           >
             <span class="material-icons text-base">cloud_upload</span>
-            Pemulihan Data (Restore)
+            Data Recovery (Restore)
           </button>
         </div>
 
@@ -92,7 +92,7 @@
                 ></div>
                 <div>
                   <div class="text-xs font-black uppercase tracking-wider flex items-center gap-2">
-                    STATUS KEANDALAN SISTEM:
+                    SYSTEM RELIABILITY STATUS:
                     <span class="px-2 py-0.5 rounded-md text-[10px] font-bold"
                       :class="[
                         systemStatus.status === 'PROTECTED'
@@ -107,10 +107,10 @@
                   </div>
                   <p class="text-[11px] opacity-80 mt-0.5">
                     {{ systemStatus.status === 'PROTECTED'
-                      ? 'Sistem Terlindungi — Seluruh verifikasi checksum lokal (Drive D) & NAS valid (SLA < 6 jam)'
+                      ? 'System Protected — All local (Drive D) & NAS checksum verifications are valid (SLA < 6 hours)'
                       : backupHistory.length === 0
-                      ? 'Inisiasi Sistem — Belum ada riwayat backup tercatat. Klik "Backup Sekarang" untuk membuat snapshot data pertama.'
-                      : 'Perhatian: Terjadi degradasi penyalinan offsite atau SLA terlewati.'
+                      ? 'System Initialized — No backup history recorded yet. Click "Backup Now" to create the first data snapshot.'
+                      : 'Attention: Offsite copy degradation or SLA breach detected.'
                     }}
                   </p>
                 </div>
@@ -124,7 +124,7 @@
                 >
                   <span v-if="isActionLoading" class="material-icons text-sm animate-spin">refresh</span>
                   <span v-else class="material-icons text-sm">download</span>
-                  Backup Sekarang
+                  Backup Now
                 </button>
                 <button
                   @click="handleDownloadSnapshot"
@@ -133,7 +133,7 @@
                 >
                   <span v-if="isActionLoading" class="material-icons text-sm animate-spin">refresh</span>
                   <span v-else class="material-icons text-sm">file_download</span>
-                  Ekspor JSON
+                  Export JSON
                 </button>
               </div>
             </div>
@@ -142,22 +142,22 @@
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
               <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
                 <div class="text-[11px] font-bold text-slate-400 uppercase">Target RPO SLA</div>
-                <div class="text-base font-black text-slate-900 dark:text-white mt-1">6 Jam</div>
-                <div class="text-[10px] text-slate-500 mt-0.5">Otomatis 4x Sehari</div>
+                <div class="text-base font-black text-slate-900 dark:text-white mt-1">6 Hours</div>
+                <div class="text-[10px] text-slate-500 mt-0.5">Automatic 4x Daily</div>
               </div>
 
               <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
-                <div class="text-[11px] font-bold text-slate-400 uppercase">Umur Backup Terakhir</div>
+                <div class="text-[11px] font-bold text-slate-400 uppercase">Last Backup Age</div>
                 <div class="text-base font-black text-slate-900 dark:text-white mt-1">
-                  {{ systemStatus.lastBackupAgeHours ? systemStatus.lastBackupAgeHours.toFixed(1) + ' Jam' : 'Baru Saja' }}
+                  {{ systemStatus.lastBackupAgeHours ? systemStatus.lastBackupAgeHours.toFixed(1) + ' Hours' : 'Just Now' }}
                 </div>
                 <div class="text-[10px] text-slate-500 mt-0.5">
-                  {{ systemStatus.lastBackupTimestamp ? new Date(systemStatus.lastBackupTimestamp).toLocaleTimeString('id-ID') : '-' }}
+                  {{ systemStatus.lastBackupTimestamp ? new Date(systemStatus.lastBackupTimestamp).toLocaleTimeString('en-GB') : '-' }}
                 </div>
               </div>
 
               <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
-                <div class="text-[11px] font-bold text-slate-400 uppercase">Status Local (Drive D)</div>
+                <div class="text-[11px] font-bold text-slate-400 uppercase">Local Status (Drive D)</div>
                 <div
                   :class="[
                     'text-sm font-black mt-1 flex items-center gap-1',
@@ -172,12 +172,12 @@
                   {{ systemStatus.localBackupStatus || 'NONE' }}
                 </div>
                 <div class="text-[10px] text-slate-500 mt-0.5">
-                  {{ systemStatus.localBackupStatus === 'VERIFIED' ? 'Checksum & Dump Valid' : 'Pemeriksaan Lokal Gagal' }}
+                  {{ systemStatus.localBackupStatus === 'VERIFIED' ? 'Checksum & Dump Valid' : 'Local Verification Failed' }}
                 </div>
               </div>
 
               <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-100 dark:border-slate-800">
-                <div class="text-[11px] font-bold text-slate-400 uppercase">Status NAS Offsite</div>
+                <div class="text-[11px] font-bold text-slate-400 uppercase">Offsite NAS Status</div>
                 <div
                   :class="[
                     'text-sm font-black mt-1 flex items-center gap-1',
@@ -194,7 +194,7 @@
                   {{ systemStatus.offsiteBackupStatus || 'NONE' }}
                 </div>
                 <div class="text-[10px] text-slate-500 mt-0.5">
-                  {{ systemStatus.offsiteBackupStatus === 'VERIFIED' ? 'NAS Storage Sync' : 'Belum Terverifikasi' }}
+                  {{ systemStatus.offsiteBackupStatus === 'VERIFIED' ? 'NAS Storage Sync' : 'Not Yet Verified' }}
                 </div>
               </div>
             </div>
@@ -204,7 +204,7 @@
               <div class="flex items-center justify-between">
                 <h4 class="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider flex items-center gap-2">
                   <span class="material-icons text-sm text-emerald-500">history</span>
-                  Riwayat Backup Resmi Server
+                  Official Server Backup History
                 </h4>
                 <button @click="loadData" class="text-xs font-semibold text-emerald-600 hover:underline flex items-center gap-1">
                   <span class="material-icons text-sm">refresh</span> Refresh List
@@ -215,27 +215,27 @@
                 <table class="w-full text-left border-collapse text-xs">
                   <thead class="bg-slate-50 dark:bg-slate-800/60 text-slate-500 dark:text-slate-400 font-bold border-b border-slate-100 dark:border-slate-800">
                     <tr>
-                      <th class="py-3 px-4">Tanggal & Waktu</th>
-                      <th class="py-3 px-4">Tipe Backup</th>
-                      <th class="py-3 px-4">Tabel / Record Count</th>
-                      <th class="py-3 px-4">Status Local</th>
-                      <th class="py-3 px-4">Status NAS</th>
-                      <th class="py-3 px-4 text-right">Aksi</th>
+                      <th class="py-3 px-4">Date &amp; Time</th>
+                      <th class="py-3 px-4">Backup Type</th>
+                      <th class="py-3 px-4">Table / Record Count</th>
+                      <th class="py-3 px-4">Local Status</th>
+                      <th class="py-3 px-4">NAS Status</th>
+                      <th class="py-3 px-4 text-right">Action</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                     <tr v-if="backupHistory.length === 0">
-                      <td colspan="6" class="py-6 text-center text-slate-400">Belum ada riwayat backup tercatat.</td>
+                      <td colspan="6" class="py-6 text-center text-slate-400">No backup history recorded yet.</td>
                     </tr>
                     <tr v-for="item in backupHistory" :key="item.backupId" class="hover:bg-slate-50/50 dark:hover:bg-slate-800/20 transition-colors">
-                      <td class="py-3 px-4 font-medium">{{ new Date(item.createdAt).toLocaleString('id-ID') }}</td>
+                      <td class="py-3 px-4 font-medium">{{ new Date(item.createdAt).toLocaleString('en-GB') }}</td>
                       <td class="py-3 px-4">
                         <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
                           {{ item.backupType }}
                         </span>
                       </td>
                       <td class="py-3 px-4 text-[11px]">
-                        {{ item.recordCounts ? Object.values(item.recordCounts).reduce((a,b)=>a+b,0) : 'Full Dump' }} entri
+                        {{ item.recordCounts ? Object.values(item.recordCounts).reduce((a,b)=>a+b,0) : 'Full Dump' }} entries
                       </td>
                       <td class="py-3 px-4">
                         <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300">
@@ -262,7 +262,7 @@
             <div class="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 text-xs flex items-start gap-3">
               <span class="material-icons text-amber-500 text-xl shrink-0 mt-0.5">security</span>
               <div>
-                <strong class="font-bold">PROSEDUR RESTORE AMAN BERLAPIS:</strong> Pemulihan database dilakukan melalui pembuatan <em>Auto Pre-Restore Snapshot</em> terlebih dahulu sebelum data diperbarui.
+                <strong class="font-bold">LAYERED SAFE RESTORE PROCEDURE:</strong> Database recovery creates an <em>Auto Pre-Restore Snapshot</em> first before updating data.
               </div>
             </div>
 
@@ -288,9 +288,9 @@
                   <span class="material-icons text-2xl">upload_file</span>
                 </div>
                 <div class="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  Tarik file backup `.json` ke sini, atau <span class="text-emerald-600 dark:text-emerald-400 underline">pilih file</span>
+                  Drag and drop `.json` backup file here, or <span class="text-emerald-600 dark:text-emerald-400 underline">browse file</span>
                 </div>
-                <p class="text-[10px] text-slate-400">Berkas Snapshot Backup GMS Resmi (Maks. 50MB)</p>
+                <p class="text-[10px] text-slate-400">Official GMS Backup Snapshot File (Max 50MB)</p>
               </div>
 
               <div v-else class="flex items-center justify-between text-left">
@@ -301,35 +301,35 @@
                     <div class="text-[11px] text-slate-400">{{ (selectedFile.size / 1024).toFixed(1) }} KB</div>
                   </div>
                 </div>
-                <button @click.stop="removeSelectedFile" class="text-xs font-semibold text-rose-500 hover:text-rose-700 p-2">Ganti File</button>
+                <button @click.stop="removeSelectedFile" class="text-xs font-semibold text-rose-500 hover:text-rose-700 p-2">Replace File</button>
               </div>
             </div>
 
             <!-- Step 2: Parsed Metadata Preview -->
             <div v-if="parsedMetadata" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
               <div class="font-bold text-slate-900 dark:text-white flex items-center justify-between border-b border-slate-200 dark:border-slate-700 pb-2">
-                <span>Informasi Metadata Backup</span>
-                <span class="text-[10px] px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-mono font-bold">Checksum SHA-256 Valid</span>
+                <span>Backup Metadata Information</span>
+                <span class="text-[10px] px-2 py-0.5 rounded-md bg-emerald-100 dark:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 font-mono font-bold">SHA-256 Checksum Valid</span>
               </div>
               <div class="grid grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-slate-300">
-                <div>Pembuat: <span class="font-semibold text-slate-900 dark:text-white">{{ parsedMetadata.createdBy?.name || parsedMetadata.createdBy?.email }}</span></div>
-                <div>Tanggal: <span class="font-semibold text-slate-900 dark:text-white">{{ new Date(parsedMetadata.createdAt).toLocaleString('id-ID') }}</span></div>
-                <div>Jumlah Record: <span class="font-semibold text-slate-900 dark:text-white">{{ parsedMetadata.totalRecords }} entri</span></div>
+                <div>Created By: <span class="font-semibold text-slate-900 dark:text-white">{{ parsedMetadata.createdBy?.name || parsedMetadata.createdBy?.email }}</span></div>
+                <div>Date: <span class="font-semibold text-slate-900 dark:text-white">{{ new Date(parsedMetadata.createdAt).toLocaleString('en-GB') }}</span></div>
+                <div>Record Count: <span class="font-semibold text-slate-900 dark:text-white">{{ parsedMetadata.totalRecords }} entries</span></div>
                 <div class="truncate">Checksum: <span class="font-mono text-[10px] text-slate-500">{{ parsedMetadata.checksum?.substring(0, 16) }}...</span></div>
               </div>
             </div>
 
             <!-- Step 3: Pre-Restore Safety Checklists -->
             <div v-if="selectedFile && parsedMetadata" class="space-y-3 p-4 rounded-xl bg-slate-50/50 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-700">
-              <div class="text-xs font-bold text-slate-900 dark:text-white">Checklist Konfirmasi Keselamatan:</div>
+              <div class="text-xs font-bold text-slate-900 dark:text-white">Safety Confirmation Checklist:</div>
               <div class="space-y-2 text-xs text-slate-700 dark:text-slate-300">
                 <label class="flex items-center gap-2.5 cursor-pointer">
                   <input type="checkbox" v-model="checklist1" class="rounded text-emerald-600 focus:ring-emerald-500" />
-                  <span>Saya memahami data berjalan saat ini akan diperbarui dari file backup.</span>
+                  <span>I understand that active running data will be overwritten from this backup file.</span>
                 </label>
                 <label class="flex items-center gap-2.5 cursor-pointer">
                   <input type="checkbox" v-model="checklist2" class="rounded text-emerald-600 focus:ring-emerald-500" />
-                  <span>Saya telah memverifikasi checksum file ini valid dan berasal dari sumber terpercaya.</span>
+                  <span>I have verified that the file checksum is valid and originates from a trusted source.</span>
                 </label>
               </div>
             </div>
@@ -338,19 +338,19 @@
             <div v-if="checklist1 && checklist2" class="space-y-3 pt-2">
               <div class="space-y-1">
                 <label class="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Password Admin <span class="text-rose-500">*</span>
+                  Admin Password <span class="text-rose-500">*</span>
                 </label>
                 <input
                   v-model="adminPasswordConfirm"
                   type="password"
-                  placeholder="Masukkan password admin Anda"
+                  placeholder="Enter your admin password"
                   class="w-full px-3.5 py-2 rounded-xl text-xs bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 focus:outline-none focus:border-emerald-500 text-slate-900 dark:text-white"
                 />
               </div>
 
               <div class="space-y-1">
                 <label class="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                  Ketik kata <span class="font-mono text-rose-600 font-black">RESTORE</span> untuk konfirmasi final
+                  Type <span class="font-mono text-rose-600 font-black">RESTORE</span> for final confirmation
                 </label>
                 <input
                   v-model="safetyTextConfirm"
@@ -368,7 +368,7 @@
                 >
                   <span v-if="isRestoring" class="material-icons text-base animate-spin">refresh</span>
                   <span v-else class="material-icons text-base">restore</span>
-                  {{ isRestoring ? 'Memulihkan Database...' : 'Jalankan Pemulihan Database' }}
+                  {{ isRestoring ? 'Restoring Database...' : 'Run Database Restore' }}
                 </button>
               </div>
             </div>
@@ -381,7 +381,7 @@
             @click="closeModal"
             class="px-4 py-2 rounded-xl text-xs font-bold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
-            Tutup
+            Close
           </button>
         </div>
       </div>
@@ -470,13 +470,13 @@ const handleTriggerBackup = async () => {
     const res = await settingsService.triggerBackup('MANUAL_EXPLICIT')
     statusMessage.value = {
       type: 'success',
-      text: `Backup ${res.data?.backupId || ''} berhasil dibuat dan disimpan di Drive D & NAS!`
+      text: `Backup ${res.data?.backupId || ''} created and saved to Drive D & NAS!`
     }
     await loadData()
   } catch (error) {
     statusMessage.value = {
       type: 'error',
-      text: error.gmsMessage || error.response?.data?.message || 'Gagal memicu backup database.'
+      text: error.gmsMessage || error.response?.data?.message || 'Failed to trigger database backup.'
     }
   } finally {
     isActionLoading.value = false
@@ -512,12 +512,12 @@ const handleDownloadSnapshot = async () => {
 
     statusMessage.value = {
       type: 'success',
-      text: 'Snapshot backup JSON berhasil diunduh!'
+      text: 'JSON backup snapshot downloaded successfully!'
     }
   } catch (error) {
     statusMessage.value = {
       type: 'error',
-      text: error.gmsMessage || error.response?.data?.message || 'Gagal mengunduh berkas backup.'
+      text: error.gmsMessage || error.response?.data?.message || 'Failed to download backup file.'
     }
   } finally {
     isActionLoading.value = false
@@ -549,7 +549,7 @@ const processFile = (file) => {
   if (!file.name.endsWith('.json') && !file.name.endsWith('.dump')) {
     statusMessage.value = {
       type: 'error',
-      text: 'Format berkas tidak valid. Pilih file `.json` atau `.dump` resmi GMS.'
+      text: 'Invalid file format. Please select an official GMS `.json` or `.dump` file.'
     }
     return
   }
@@ -565,12 +565,12 @@ const processFile = (file) => {
         parsedMetadata.value = json.metadata
         parsedFullBackup.value = json
       } else {
-        throw new Error('Format bukan backup GMS resmi.')
+        throw new Error('Not an official GMS backup format.')
       }
     } catch (err) {
       statusMessage.value = {
         type: 'error',
-        text: 'Berkas JSON rusak atau bukan merupakan file backup GMS resmi.'
+        text: 'Corrupted JSON file or not an official GMS backup file.'
       }
       removeSelectedFile()
     }
@@ -592,7 +592,7 @@ const handleRestoreDatabase = async () => {
 
     statusMessage.value = {
       type: 'success',
-      text: `Pemulihan sukses! ${res.data?.totalRecordsRestored || ''} record dipulihkan.`
+      text: `Restore successful! ${res.data?.totalRecordsRestored || ''} records restored.`
     }
 
     setTimeout(() => {
@@ -602,7 +602,7 @@ const handleRestoreDatabase = async () => {
   } catch (error) {
     statusMessage.value = {
       type: 'error',
-      text: error.gmsMessage || error.response?.data?.message || 'Gagal memulihkan database.'
+      text: error.gmsMessage || error.response?.data?.message || 'Failed to restore database.'
     }
   } finally {
     isRestoring.value = false

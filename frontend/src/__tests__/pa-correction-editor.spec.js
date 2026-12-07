@@ -10,10 +10,10 @@ describe('PA factual correction editor', () => {
   it('requires server preview and explicit legacy acknowledgement, then emits a sparse item', async () => {
     const wrapper = mount(PaCorrectionEditor, { props: { record, transaction: { revision: 4 } } })
     await wrapper.get('#pa-correction-ph').setValue('4.5')
-    await wrapper.findAll('button').find(b => b.text() === 'Preview evaluasi').trigger('click')
+    await wrapper.findAll('button').find(b => b.text() === 'Preview evaluation').trigger('click')
     expect(wrapper.emitted('preview')[0][0]).toMatchObject({ expectedRevision: 4, expectedPaRevision: 2, targetRecordId: 'pa-1', parameters: { ph: 4.5 } })
     await wrapper.setProps({ preview: { fingerprint: 'fp', result: 'PASS', status: 'RELEASE' } })
-    const use = wrapper.findAll('button').find(b => b.text() === 'Gunakan koreksi PA')
+    const use = wrapper.findAll('button').find(b => b.text() === 'Apply PA correction')
     expect(use.attributes('disabled')).toBeDefined()
     await wrapper.get('#pa-correction-ack').setValue(true)
     await use.trigger('click')
@@ -26,7 +26,7 @@ describe('PA factual correction editor', () => {
     const wrapper = mount(PaCorrectionEditor, { props: { record: { ...record, parameters: { ph: 6 } }, transaction: { revision: 4 } } })
     expect(wrapper.get('#pa-correction-density').element.value).toBe('')
     await wrapper.get('#pa-correction-ph').setValue('')
-    expect(wrapper.text()).toContain('tidak boleh dikosongkan')
+    expect(wrapper.text()).toContain('Measurement cannot be cleared')
     wrapper.unmount()
   })
   it('preserves sparse nested changes and blocks metadata/boolean writes', () => {
