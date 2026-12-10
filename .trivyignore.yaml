@@ -118,3 +118,153 @@ vulnerabilities:
     statement: "Pacote tarball fetching vulnerability in build tooling. Non-exploitable in GMS container runtime as migrator runs exclusively trusted static schema files and is never exposed to untrusted external tarball fetches. Runtime container is built with pruned production dependencies and does not contain this package."
     expired_at: 2027-02-28
 
+  - id: CVE-2026-137197
+    purls:
+      - pkg:npm/cross-spawn@7.0.6
+    statement: "Windows-only command injection in global npm CLI cross-spawn@7.0.6 inside node:22-alpine migrator base image. Application dependencies pin cross-spawn@^7.1.2, migrator executes on Alpine Linux only, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-137198
+    purls:
+      - pkg:npm/cross-spawn@7.0.6
+    statement: "Windows-only argument injection in global npm CLI cross-spawn@7.0.6 inside node:22-alpine migrator base image. Application dependencies pin cross-spawn@^7.1.2, migrator executes on Alpine Linux only, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-137199
+    purls:
+      - pkg:npm/cross-spawn@7.0.6
+    statement: "Windows-only batch command injection in global npm CLI cross-spawn@7.0.6 inside node:22-alpine migrator base image. Application dependencies pin cross-spawn@^7.1.2, migrator executes on Alpine Linux only, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140118
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140119
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140229
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140230
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140231
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140234
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140235
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140236
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140238
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140239
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140240
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140241
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140242
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140244
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140245
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140246
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140247
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140248
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140249
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140250
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140251
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
+  - id: CVE-2026-140252
+    purls:
+      - pkg:npm/tar@7.5.22
+    statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+
