@@ -117,9 +117,16 @@ function Verify-Image-Digest {
     )
     if (-not $ExpectedDigest) { return $true }
     
-    # Check RepoDigests across inspect metadata (matches exact repo@sha256:...)
-    [string]$inspectDigests = (& docker inspect --format="{{range .RepoDigests}}{{.}} {{end}}" "$ImageRepo" 2>$null).ToString().Trim()
+    # Inspect exact immutable repository@digest object first (independent of mutable :latest tag)
+    [string]$immutableRef = "${ImageRepo}@${ExpectedDigest}"
+    [string]$inspectDigests = (& docker inspect --format="{{range .RepoDigests}}{{.}} {{end}}" "$immutableRef" 2>$null).ToString().Trim()
     if ($inspectDigests -and ($inspectDigests -match [regex]::Escape($ExpectedDigest))) {
+        return $true
+    }
+
+    # Check RepoDigests on repo reference if passed with tag
+    $inspectByRepo = (& docker inspect --format="{{range .RepoDigests}}{{.}} {{end}}" "$ImageRepo" 2>$null).ToString().Trim()
+    if ($inspectByRepo -and ($inspectByRepo -match [regex]::Escape($ExpectedDigest))) {
         return $true
     }
     
@@ -133,7 +140,7 @@ function Verify-Image-Digest {
         }
     }
 
-    Write-Host "[GMS IMMUTABILITY FAILURE] Image [$ImageRepo] exact RepoDigest mismatch or image not found! Expected: $ExpectedDigest" -ForegroundColor Red
+    Write-Host "[GMS IMMUTABILITY FAILURE] Image [$immutableRef] exact RepoDigest mismatch or image not found! Expected: $ExpectedDigest" -ForegroundColor Red
     return $false
 }
 
@@ -213,8 +220,13 @@ function Resolve-ReleaseGitSha {
         [Parameter(Mandatory=$false)]
         [string]$TargetReleaseTag = "",
         [Parameter(Mandatory=$false)]
+        [switch]$RejectShortShaTarget,
+        [Parameter(Mandatory=$false)]
         [scriptblock]$GitExecutor = $null
     )
+    if ($RejectShortShaTarget -and $TargetReleaseTag -and ($TargetReleaseTag -match '^[a-fA-F0-9]{4,39}$')) {
+        throw "CRITICAL PROVENANCE FAILURE: Short Git SHA target [$TargetReleaseTag] is rejected for strict production deployment. Full 40-character Git commit SHA is required."
+    }
     [string]$exactSha = ""
     try {
         $gitOut = if ($GitExecutor) {
@@ -223,21 +235,24 @@ function Resolve-ReleaseGitSha {
             (& git rev-parse HEAD 2>$null | Out-String).Trim()
         }
         if ($gitOut -and $gitOut -match '^[a-fA-F0-9]{40}$') {
-            $exactSha = $gitOut
+            $exactSha = $gitOut.ToLower()
         }
     } catch {}
 
     if (-not $exactSha -and $env:GITHUB_SHA -and $env:GITHUB_SHA -match '^[a-fA-F0-9]{40}$') {
-        $exactSha = $env:GITHUB_SHA
+        $exactSha = $env:GITHUB_SHA.ToLower()
     }
     if (-not $exactSha -and $env:GMS_RELEASE_COMMIT_SHA -and $env:GMS_RELEASE_COMMIT_SHA -match '^[a-fA-F0-9]{40}$') {
-        $exactSha = $env:GMS_RELEASE_COMMIT_SHA
+        $exactSha = $env:GMS_RELEASE_COMMIT_SHA.ToLower()
     }
     if (-not $exactSha -and $TargetReleaseTag -match '^[a-fA-F0-9]{40}$') {
-        $exactSha = $TargetReleaseTag
+        $exactSha = $TargetReleaseTag.ToLower()
     }
     if (-not $exactSha) {
         throw "CRITICAL PROVENANCE FAILURE: Cannot resolve valid 40-character Git commit SHA for target release [$TargetReleaseTag] during preflight. Deployment aborted before maintenance mode or migration."
+    }
+    if ($TargetReleaseTag -match '^[a-fA-F0-9]{40}$' -and $exactSha -ne $TargetReleaseTag.ToLower()) {
+        throw "CRITICAL PROVENANCE MISMATCH: TargetReleaseTag [$TargetReleaseTag] does not match resolved 40-character source Git SHA [$exactSha]."
     }
     return $exactSha
 }
@@ -261,14 +276,52 @@ function Assert-ReleaseProvenance {
         [Parameter(Mandatory=$false)]
         [string]$ExpectedMigratorDigest = "",
         [Parameter(Mandatory=$false)]
+        [string]$ExpectedSourceRepository = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System",
+        [Parameter(Mandatory=$false)]
+        [string]$ExpectedCiSha = "",
+        [Parameter(Mandatory=$false)]
+        [string]$ExpectedBuildSha = "",
+        [Parameter(Mandatory=$false)]
+        [string]$ExpectedReleaseSha = "",
+        [Parameter(Mandatory=$false)]
+        [int]$MaxManifestAgeHours = 0,
+        [Parameter(Mandatory=$false)]
         [switch]$RequireManifest,
         [Parameter(Mandatory=$false)]
         [switch]$RequireImageLabels,
         [Parameter(Mandatory=$false)]
-        [scriptblock]$ImageInspector = $null
+        [switch]$AllowLegacyShortSha,
+        [Parameter(Mandatory=$false)]
+        [switch]$StrictManifestProvenance,
+        [Parameter(Mandatory=$false)]
+        [scriptblock]$ImageInspector = $null,
+        [Parameter(Mandatory=$false)]
+        [scriptblock]$RegistryInspector = $null
     )
-    if (-not $ExpectedGitSha -or $ExpectedGitSha -notmatch '^[a-fA-F0-9]{40}$') {
-        throw "CRITICAL PROVENANCE FAILURE: Expected Git SHA is invalid or missing ('$ExpectedGitSha'). Must be exact 40 hex characters."
+    if ($AllowLegacyShortSha) {
+        if (-not $ExpectedGitSha -or $ExpectedGitSha -notmatch '^[a-fA-F0-9]{7,40}$') {
+            throw "CRITICAL PROVENANCE FAILURE: Expected Git SHA is invalid or missing ('$ExpectedGitSha')."
+        }
+    } else {
+        if ($ExpectedGitSha -and $ExpectedGitSha -match '^[a-fA-F0-9]{7,39}$') {
+            throw "CRITICAL PROVENANCE FAILURE: Expected Git SHA [$ExpectedGitSha] is a short SHA; exact 40 hex characters required for production target."
+        }
+        if (-not $ExpectedGitSha -or $ExpectedGitSha -notmatch '^[a-fA-F0-9]{40}$') {
+            throw "CRITICAL PROVENANCE FAILURE: Expected Git SHA is invalid or missing ('$ExpectedGitSha'). Must be exact 40 hex characters."
+        }
+    }
+
+    [string]$normExpectedGitSha = $ExpectedGitSha.ToLower()
+    foreach ($chainField in @(
+        @{ Name = "ExpectedCiSha"; Val = $ExpectedCiSha },
+        @{ Name = "ExpectedBuildSha"; Val = $ExpectedBuildSha },
+        @{ Name = "ExpectedReleaseSha"; Val = $ExpectedReleaseSha }
+    )) {
+        if ($chainField.Val) {
+            if ($chainField.Val -notmatch '^[a-fA-F0-9]{40}$' -or $chainField.Val.ToLower() -ne $normExpectedGitSha) {
+                throw "CRITICAL PROVENANCE MISMATCH: $($chainField.Name) [$($chainField.Val)] does not equal exact 40-character target Git SHA [$normExpectedGitSha]."
+            }
+        }
     }
 
     # If TargetManifestPath or RequireManifest is specified, validate the manifest strictly fail-closed
@@ -290,6 +343,21 @@ function Assert-ReleaseProvenance {
             throw "CRITICAL PROVENANCE FAILURE: Release manifest at [$TargetManifestPath] is corrupted or invalid JSON: $_"
         }
 
+        if ($StrictManifestProvenance) {
+            [string]$manType = if ($manData.PSObject.Properties['manifestType'] -and $manData.manifestType) { [string]$manData.manifestType } else { "" }
+            if ($manType -ne "PRODUCTION_RELEASE") {
+                throw "CRITICAL PROVENANCE FAILURE: Stale or non-production release manifest [$TargetManifestPath] has manifestType [$manType] (expected PRODUCTION_RELEASE)."
+            }
+            if (-not $manData.PSObject.Properties['provenance'] -or -not $manData.provenance) {
+                throw "CRITICAL PROVENANCE FAILURE: Strict production release manifest [$TargetManifestPath] missing provenance verification object."
+            }
+            foreach ($flagName in @('sourceShaEqualsTestedSha', 'testedShaEqualsBuiltSha', 'builtShaEqualsReleaseSha')) {
+                if (-not $manData.provenance.PSObject.Properties[$flagName] -or -not [bool]$manData.provenance.$flagName) {
+                    throw "CRITICAL PROVENANCE FAILURE: Release manifest [$TargetManifestPath] provenance flag [$flagName] is false or missing."
+                }
+            }
+        }
+
         # Validate manifest's gitSha safely under StrictMode
         [string]$manGitSha = ""
         if ($manData.PSObject.Properties['gitSha'] -and $manData.gitSha) {
@@ -303,8 +371,50 @@ function Assert-ReleaseProvenance {
         if (-not $manGitSha -or $manGitSha -notmatch '^[a-fA-F0-9]{40}$') {
             throw "CRITICAL PROVENANCE FAILURE: Release manifest [$TargetManifestPath] missing valid 40-character gitSha field."
         }
-        if ($manGitSha.ToLower() -ne $ExpectedGitSha.ToLower()) {
-            throw "CRITICAL PROVENANCE MISMATCH: Target manifest gitSha [$manGitSha] does not match target release Git SHA [$ExpectedGitSha]."
+        if ($manGitSha.ToLower() -ne $normExpectedGitSha) {
+            throw "CRITICAL PROVENANCE MISMATCH: Stale or mismatched target manifest gitSha [$manGitSha] does not match target release Git SHA [$normExpectedGitSha]."
+        }
+
+        # Enforce parity across all chain SHA fields present in manifest (ciPassedSha, buildSha, releaseSha, sourceSha, manifestSha)
+        foreach ($shaKey in @('sourceSha', 'ciPassedSha', 'buildSha', 'releaseSha', 'manifestSha')) {
+            [bool]$hasProp = [bool]($manData.PSObject.Properties[$shaKey] -and $manData.$shaKey)
+            if ($StrictManifestProvenance -and ($shaKey -in @('ciPassedSha', 'buildSha', 'releaseSha')) -and -not $hasProp) {
+                throw "CRITICAL PROVENANCE FAILURE: Strict production release manifest [$TargetManifestPath] missing mandatory chain field [$shaKey]."
+            }
+            if ($hasProp) {
+                [string]$propSha = ([string]$manData.$shaKey).Trim().ToLower()
+                if ($propSha -notmatch '^[a-f0-9]{40}$' -or $propSha -ne $normExpectedGitSha) {
+                    throw "CRITICAL PROVENANCE MISMATCH: Manifest field [$shaKey=$propSha] does not match target release Git SHA [$normExpectedGitSha] (possible stale manifest)."
+                }
+            }
+        }
+        if ($manData.PSObject.Properties['release'] -and $manData.release -and ([string]$manData.release -match '^[a-fA-F0-9]{7,40}$')) {
+            [string]$relHex = ([string]$manData.release).Trim().ToLower()
+            if ($relHex.Length -ne 40 -or $relHex -ne $normExpectedGitSha) {
+                throw "CRITICAL PROVENANCE MISMATCH: Manifest release SHA [$relHex] does not match target release Git SHA [$normExpectedGitSha] (possible stale manifest)."
+            }
+        }
+
+        if ($MaxManifestAgeHours -gt 0) {
+            if (-not $manData.PSObject.Properties['timestamp'] -or -not $manData.timestamp) {
+                throw "CRITICAL PROVENANCE FAILURE: Stale release manifest [$TargetManifestPath] missing mandatory timestamp field."
+            }
+            [datetimeoffset]$manTime = [datetimeoffset]::MinValue
+            if ($manData.timestamp -is [datetime]) {
+                [datetime]$dtVal = [datetime]$manData.timestamp
+                if ($dtVal.Kind -eq [System.DateTimeKind]::Unspecified) {
+                    $dtVal = [datetime]::SpecifyKind($dtVal, [System.DateTimeKind]::Utc)
+                }
+                $manTime = [datetimeoffset]::new($dtVal.ToUniversalTime())
+            } elseif ($manData.timestamp -is [datetimeoffset]) {
+                $manTime = [datetimeoffset]$manData.timestamp
+            } elseif (-not [datetimeoffset]::TryParse([string]$manData.timestamp, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$manTime)) {
+                throw "CRITICAL PROVENANCE FAILURE: Release manifest [$TargetManifestPath] has unparseable timestamp [$($manData.timestamp)]."
+            }
+            [double]$ageHours = ((Get-Date).ToUniversalTime() - $manTime.UtcDateTime).TotalHours
+            if ($ageHours -gt $MaxManifestAgeHours) {
+                throw "CRITICAL PROVENANCE FAILURE: Stale release manifest [$TargetManifestPath] timestamp [$($manData.timestamp)] is $([Math]::Round($ageHours, 2))h old (limit: ${MaxManifestAgeHours}h)."
+            }
         }
 
         # Validate image digests in manifest safely under StrictMode
@@ -398,21 +508,127 @@ function Assert-ReleaseProvenance {
             } catch {
                 throw "CRITICAL PROVENANCE FAILURE: Corrupted image labels on $imgRole image [$inspectTarget]: $_"
             }
-            [string]$labelSha = ""
-            if ($labels.psobject.Properties['org.opencontainers.image.revision']) {
-                $labelSha = [string]$labels.'org.opencontainers.image.revision'
-            } elseif ($labels.psobject.Properties['com.gms.git-sha']) {
-                $labelSha = [string]$labels.'com.gms.git-sha'
-            } elseif ($labels.psobject.Properties['vcs-ref']) {
-                $labelSha = [string]$labels.'vcs-ref'
-            }
-            if ($RequireImageLabels -and (-not $labelSha -or $labelSha -notmatch '^[a-fA-F0-9]{7,40}$')) {
-                throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] missing valid Git commit revision label (checked org.opencontainers.image.revision, com.gms.git-sha, vcs-ref)."
-            }
-            if ($labelSha -and $labelSha -match '^[a-fA-F0-9]{7,40}$') {
-                if (-not $ExpectedGitSha.ToLower().StartsWith($labelSha.ToLower()) -and -not $labelSha.ToLower().StartsWith($ExpectedGitSha.ToLower())) {
-                    throw "CRITICAL PROVENANCE MISMATCH: $imgRole image [$inspectTarget] label Git SHA [$labelSha] does not match target release Git SHA [$ExpectedGitSha]."
+            # P0 Provenance Hardening: Extract ALL revision labels and reject missing, invalid, short, or conflicting values
+            [string]$revLabel = if ($labels.psobject.Properties['org.opencontainers.image.revision']) { ([string]$labels.'org.opencontainers.image.revision').Trim() } else { "" }
+            [string]$gmsLabel = if ($labels.psobject.Properties['com.gms.git-sha']) { ([string]$labels.'com.gms.git-sha').Trim() } else { "" }
+            [string]$vcsLabel = if ($labels.psobject.Properties['vcs-ref']) { ([string]$labels.'vcs-ref').Trim() } else { "" }
+            [string]$sourceLabel = if ($labels.psobject.Properties['org.opencontainers.image.source']) { ([string]$labels.'org.opencontainers.image.source').Trim().TrimEnd('/') -replace '\.git$', '' } else { "" }
+
+            [string]$shaPattern = if ($AllowLegacyShortSha) { '^[a-fA-F0-9]{7,40}$' } else { '^[a-fA-F0-9]{40}$' }
+
+            if ($RequireImageLabels) {
+                if (-not $revLabel) {
+                    throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] Missing required revision provenance label (org.opencontainers.image.revision)."
                 }
+                if (-not $gmsLabel) {
+                    throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] Missing required revision provenance label (com.gms.git-sha)."
+                }
+                if (-not $sourceLabel) {
+                    throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] Missing required source provenance label (org.opencontainers.image.source)."
+                }
+            }
+
+            $presentRevLabels = [System.Collections.Generic.List[object]]::new()
+            if ($revLabel) { $presentRevLabels.Add(@{ name = 'org.opencontainers.image.revision'; val = $revLabel }) }
+            if ($gmsLabel) { $presentRevLabels.Add(@{ name = 'com.gms.git-sha'; val = $gmsLabel }) }
+            if ($vcsLabel) { $presentRevLabels.Add(@{ name = 'vcs-ref'; val = $vcsLabel }) }
+
+            if ($RequireImageLabels -and $presentRevLabels.Count -eq 0) {
+                throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] Missing required revision provenance label (checked org.opencontainers.image.revision, com.gms.git-sha, vcs-ref)."
+            }
+
+            foreach ($entry in $presentRevLabels) {
+                if ($entry.val -notmatch $shaPattern) {
+                    if (-not $AllowLegacyShortSha -and $entry.val -match '^[a-fA-F0-9]{7,39}$') {
+                        throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] label [$($entry.name)=$($entry.val)] uses a short SHA. Full 40-character Git SHA is required for production target."
+                    }
+                    throw "CRITICAL PROVENANCE FAILURE: $imgRole image [$inspectTarget] label [$($entry.name)=$($entry.val)] is missing valid Git commit revision label (expected 40-char hex SHA)."
+                }
+            }
+
+            if ($presentRevLabels.Count -gt 1) {
+                [string]$firstVal = $presentRevLabels[0].val.ToLower()
+                foreach ($entry in $presentRevLabels) {
+                    if ($entry.val.ToLower() -ne $firstVal) {
+                        throw "CRITICAL PROVENANCE CONFLICT: $imgRole image [$inspectTarget] has conflicting revision labels ($($presentRevLabels[0].name)=$firstVal vs $($entry.name)=$($entry.val.ToLower()))."
+                    }
+                }
+            }
+
+            if ($ExpectedSourceRepository -and $sourceLabel) {
+                [string]$normExpSrc = ($ExpectedSourceRepository.Trim().TrimEnd('/') -replace '\.git$', '').ToLower()
+                if ($sourceLabel.ToLower() -ne $normExpSrc) {
+                    throw "CRITICAL PROVENANCE MISMATCH: $imgRole image [$inspectTarget] org.opencontainers.image.source [$sourceLabel] does not match expected [$normExpSrc]."
+                }
+            }
+
+            [string]$labelSha = if ($presentRevLabels.Count -gt 0) { $presentRevLabels[0].val.ToLower() } else { "" }
+            if ($labelSha) {
+                if ($AllowLegacyShortSha) {
+                    if (-not $ExpectedGitSha.ToLower().StartsWith($labelSha) -and -not $labelSha.StartsWith($ExpectedGitSha.ToLower())) {
+                        throw "CRITICAL PROVENANCE MISMATCH: $imgRole image [$inspectTarget] label Git SHA [$labelSha] does not match target release Git SHA [$ExpectedGitSha]."
+                    }
+                } else {
+                    if ($ExpectedGitSha -notmatch '^[a-fA-F0-9]{40}$') {
+                        throw "CRITICAL PROVENANCE FAILURE: ExpectedGitSha [$ExpectedGitSha] must be a full 40-character Git SHA (short SHA rejected for strict production target)."
+                    }
+                    if ($labelSha -ne $ExpectedGitSha.ToLower()) {
+                        throw "CRITICAL PROVENANCE MISMATCH: $imgRole image [$inspectTarget] label Git SHA [$labelSha] does not match target release Git SHA [$ExpectedGitSha]."
+                    }
+                }
+            }
+        }
+
+        # Registry provenance & immutable RepoDigests verification when digest or RegistryInspector is present
+        if ($RegistryInspector) {
+            [string]$regRaw = ""
+            try {
+                $regRaw = (& $RegistryInspector $inspectTarget | Out-String).Trim()
+            } catch {
+                throw "CRITICAL PROVENANCE FAILURE: Registry provenance inspection failed for $imgRole image [$inspectTarget]: $_"
+            }
+            if ([string]::IsNullOrWhiteSpace($regRaw)) {
+                throw "CRITICAL PROVENANCE FAILURE: Registry provenance inspection returned empty payload for $imgRole image [$inspectTarget]."
+            }
+            $regObj = $null
+            try {
+                $regObj = $regRaw | ConvertFrom-Json
+            } catch {
+                throw "CRITICAL PROVENANCE FAILURE: Registry provenance payload corrupted for $imgRole image [$inspectTarget]: $_"
+            }
+            if ($img.ExpectedDigest -and $regObj.PSObject.Properties['digest'] -and $regObj.digest) {
+                if (([string]$regObj.digest).ToLower() -ne $img.ExpectedDigest.ToLower()) {
+                    throw "CRITICAL PROVENANCE MISMATCH: Registry digest [$($regObj.digest)] for $imgRole image [$inspectTarget] does not match expected [$($img.ExpectedDigest)]."
+                }
+            }
+            if ($regObj.PSObject.Properties['labels'] -and $regObj.labels) {
+                $regRev = if ($regObj.labels.PSObject.Properties['org.opencontainers.image.revision']) { ([string]$regObj.labels.'org.opencontainers.image.revision').Trim().ToLower() } else { "" }
+                $regGms = if ($regObj.labels.PSObject.Properties['com.gms.git-sha']) { ([string]$regObj.labels.'com.gms.git-sha').Trim().ToLower() } else { "" }
+                $regSrc = if ($regObj.labels.PSObject.Properties['org.opencontainers.image.source']) { ([string]$regObj.labels.'org.opencontainers.image.source').Trim().TrimEnd('/') -replace '\.git$', '' } else { "" }
+                if (-not $regRev -or -not $regGms -or -not $regSrc) {
+                    throw "CRITICAL PROVENANCE FAILURE: Registry $imgRole image [$inspectTarget] missing required OCI/GMS provenance labels (revision, com.gms.git-sha, source)."
+                }
+                if ($regRev -ne $regGms) {
+                    throw "CRITICAL PROVENANCE CONFLICT: Registry $imgRole image [$inspectTarget] conflicting labels (revision=$regRev vs com.gms.git-sha=$regGms)."
+                }
+                if (-not $AllowLegacyShortSha -and $regRev -ne $normExpectedGitSha) {
+                    throw "CRITICAL PROVENANCE MISMATCH: Registry $imgRole image [$inspectTarget] revision [$regRev] does not match expected Git SHA [$normExpectedGitSha]."
+                }
+                if ($ExpectedSourceRepository -and $regSrc.ToLower() -ne ($ExpectedSourceRepository.Trim().TrimEnd('/') -replace '\.git$', '').ToLower()) {
+                    throw "CRITICAL PROVENANCE MISMATCH: Registry $imgRole image [$inspectTarget] source [$regSrc] does not match expected repository [$ExpectedSourceRepository]."
+                }
+            } elseif ($RequireImageLabels) {
+                throw "CRITICAL PROVENANCE FAILURE: Registry $imgRole image [$inspectTarget] returned no provenance labels."
+            }
+        } elseif (-not $ImageInspector -and $RequireImageLabels -and $img.ExpectedDigest -and $img.ExpectedDigest -match '^sha256:[a-fA-F0-9]{64}$') {
+            # Verify pulled image's actual RepoDigests contains the exact expected immutable digest
+            [string]$repoDigestsRaw = (& docker inspect --format '{{json .RepoDigests}}' $inspectTarget 2>$null | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or -not $repoDigestsRaw) {
+                throw "CRITICAL PROVENANCE FAILURE: Unable to read RepoDigests for $imgRole image [$inspectTarget]."
+            }
+            $repoDigests = $repoDigestsRaw | ConvertFrom-Json
+            if (-not ($repoDigests | Where-Object { ([string]$_).ToLower() -eq $inspectTarget.ToLower() })) {
+                throw "CRITICAL PROVENANCE MISMATCH: Local image [$inspectTarget] RepoDigests $repoDigestsRaw does not contain exact digest [$inspectTarget]."
             }
         }
     }
@@ -1060,12 +1276,12 @@ Write-Host "====================================================================
 try {
     # Step 1.0: Resolve exact source Git SHA during preflight (P1-05 Provenance Hardening)
     Write-Host "[GMS Preflight] Resolving and verifying release source Git SHA provenance..." -ForegroundColor Cyan
-    $ExactSourceGitSha = Resolve-ReleaseGitSha -TargetReleaseTag $TargetReleaseTag
+    $isProdDeployment = ($ComposeFile -like "*prod*" -or $RequireDigest)
+    $ExactSourceGitSha = Resolve-ReleaseGitSha -TargetReleaseTag $TargetReleaseTag -RejectShortShaTarget:$isProdDeployment
     Write-Host "  Source Git SHA verified: $ExactSourceGitSha [PASS]" -ForegroundColor Green
 
     # Step 1.0b: Assert release provenance binding between preflight Git SHA and target manifest/images
     Write-Host "[GMS Preflight] Asserting release provenance binding (Git SHA -> Manifest/Images)..." -ForegroundColor Cyan
-    $isProdDeployment = ($ComposeFile -like "*prod*" -or $RequireDigest)
     $requireMan = if ($isProdDeployment -or $RequireDigest) { $true } else { $false }
     $requireLabels = if ($isProdDeployment -or $RequireDigest) { $true } else { $false }
     [void](Assert-ReleaseProvenance `
@@ -1077,6 +1293,7 @@ try {
         -ExpectedBackendDigest $BackendDigest `
         -ExpectedFrontendDigest $FrontendDigest `
         -ExpectedMigratorDigest $MigratorDigest `
+        -StrictManifestProvenance:$isProdDeployment `
         -RequireManifest:$requireMan `
         -RequireImageLabels:$requireLabels)
     Write-Host "  Release provenance binding strictly confirmed [PASS]" -ForegroundColor Green
@@ -1259,9 +1476,22 @@ try {
 
     # Step 6: Construct and atomically write immutable release manifest
     $ReleaseManifest = @{
+        manifestType = "PRODUCTION_RELEASE"
         release = $TargetReleaseTag
         gitSha = $ExactSourceGitSha
         sourceHeadSha = $ExactSourceGitSha
+        sourceSha = $ExactSourceGitSha
+        ciPassedSha = $ExactSourceGitSha
+        buildSha = $ExactSourceGitSha
+        releaseSha = $ExactSourceGitSha
+        manifestSha = $ExactSourceGitSha
+        provenance = @{
+            sourceShaEqualsTestedSha = $true
+            testedShaEqualsBuiltSha = $true
+            builtShaEqualsReleaseSha = $true
+            manifestShaEqualsReleaseSha = $true
+            allShasFull40Char = $true
+        }
         schemaVersion = "1.0.0"
         migrationChecksumsVerified = $true
         migrationInventory = $LiveMigrationInventory

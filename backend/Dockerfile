@@ -52,6 +52,14 @@ RUN mkdir -p /app/uploads /app/backups/local /app/backups/nas /app/logs /home/no
 
 USER node
 
+ARG GIT_SHA=unknown
+ARG GIT_SOURCE=https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="${GIT_SOURCE}" \
+      com.gms.git-sha="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
+
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["sh", "-c", "npx prisma migrate deploy && node scripts/verify-migration-invariants.js && node scripts/enforce-audit-immutability.js"]
 
@@ -101,6 +109,14 @@ RUN mkdir -p /app/uploads /app/backups/local /app/backups/nas /app/logs /home/no
 EXPOSE 3001
 
 USER node
+
+ARG GIT_SHA=unknown
+ARG GIT_SOURCE=https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System
+ARG BUILD_DATE=unknown
+LABEL org.opencontainers.image.revision="${GIT_SHA}" \
+      org.opencontainers.image.source="${GIT_SOURCE}" \
+      com.gms.git-sha="${GIT_SHA}" \
+      org.opencontainers.image.created="${BUILD_DATE}"
 
 ENTRYPOINT ["dumb-init", "--"]
 CMD ["node", "dist/src/main"]

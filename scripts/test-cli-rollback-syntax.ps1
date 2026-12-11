@@ -495,6 +495,9 @@ try {
     }
     catch { $s8Err = $_.ToString() }
 
+    [string]$expectedSource = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System"
+    [string]$validLabelPayload = "{`"org.opencontainers.image.revision`": `"$validSha`", `"com.gms.git-sha`": `"$validSha`", `"org.opencontainers.image.source`": `"$expectedSource`"}"
+
     # S9: Frontend image has mismatched commit SHA
     [string]$s9Err = ""
     try {
@@ -507,9 +510,9 @@ try {
             -ImageInspector {
             param($tag)
             if ($tag -like "*frontend*") {
-                return "{`"org.opencontainers.image.revision`": `"0000000000000000000000000000000000000000`"}"
+                return "{`"org.opencontainers.image.revision`": `"0000000000000000000000000000000000000000`", `"com.gms.git-sha`": `"0000000000000000000000000000000000000000`", `"org.opencontainers.image.source`": `"$expectedSource`"}"
             }
-            return "{`"org.opencontainers.image.revision`": `"$validSha`"}"
+            return $validLabelPayload
         } | Out-Null
     }
     catch { $s9Err = $_.ToString() }
@@ -528,7 +531,7 @@ try {
             if ($tag -like "*migrator*") {
                 return "{}"
             }
-            return "{`"org.opencontainers.image.revision`": `"$validSha`"}"
+            return $validLabelPayload
         } | Out-Null
     }
     catch { $s10Err = $_.ToString() }
@@ -547,7 +550,7 @@ try {
             if ($tag -like "*backend*") {
                 throw "daemon connection failed"
             }
-            return "{`"org.opencontainers.image.revision`": `"$validSha`"}"
+            return $validLabelPayload
         } | Out-Null
     }
     catch { $s11Err = $_.ToString() }
@@ -565,7 +568,7 @@ try {
         -RequireManifest `
         -RequireImageLabels `
         -ImageInspector {
-        param($tag) return "{`"org.opencontainers.image.revision`": `"$validSha`"}"
+        param($tag) return $validLabelPayload
     }
 
     # S13: Exact immutable digest target inspection (inspects repository@digest, fails if digest labels mismatch)
@@ -585,9 +588,9 @@ try {
                 $script:s13InspectTargetObserved = $target
             }
             if ($target -eq "gms-backend@$validDigest") {
-                return "{`"org.opencontainers.image.revision`": `"9999999999999999999999999999999999999999`"}"
+                return "{`"org.opencontainers.image.revision`": `"9999999999999999999999999999999999999999`", `"com.gms.git-sha`": `"9999999999999999999999999999999999999999`", `"org.opencontainers.image.source`": `"$expectedSource`"}"
             }
-            return "{`"org.opencontainers.image.revision`": `"$validSha`"}"
+            return $validLabelPayload
         } | Out-Null
     }
     catch { $s13Err = $_.ToString() }
@@ -1279,6 +1282,183 @@ try {
 catch {
     $script:FailedTests++
     Write-Host "  [FAIL] REL-25 threw unexpected error: $_" -ForegroundColor Red
+}
+
+# 18. REL-26: P0 Image Provenance Regression Matrix (8 mandatory failure scenarios)
+$script:TotalTests++
+Write-Host "`n[$script:TotalTests] Testing: [REL-26] P0 Image provenance fail-closed matrix (missing, invalid, mismatch, short SHA, conflict, digest, stale manifest, registry)..." -ForegroundColor Yellow
+[string]$rel26TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gms_rel26_test_" + [guid]::NewGuid().ToString("N").Substring(0, 8))
+New-Item -Path $rel26TempDir -ItemType Directory -Force | Out-Null
+try {
+    [string]$shaA = "ce7be86273d1adb00994feee278d092edb9e1376"
+    [string]$shaB = "8050dc63c1ac0396f872a5ed9632d64198ecb0cc"
+    [string]$digestA = "sha256:e2473b77c1fae5aa14c79148836322851038746aec56d6a9f272ea945f1dba2b"
+    [string]$digestB = "sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c"
+    [string]$repoSrc = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System"
+    [string]$validLbl = "{`"org.opencontainers.image.revision`": `"$shaA`", `"com.gms.git-sha`": `"$shaA`", `"org.opencontainers.image.source`": `"$repoSrc`"}"
+
+    [string]$staleManifestOld = Join-Path $rel26TempDir "stale-old-ts.json"
+    [string]$staleManifestChain = Join-Path $rel26TempDir "stale-chain.json"
+    [string]$freshProdManifest = Join-Path $rel26TempDir "fresh-prod.json"
+
+    Set-Content -Path $staleManifestOld -Value (@{
+        manifestType = "PRODUCTION_RELEASE"; release = $shaA; gitSha = $shaA; sourceSha = $shaA; ciPassedSha = $shaA; buildSha = $shaA; releaseSha = $shaA
+        timestamp = (Get-Date).AddDays(-10).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        provenance = @{ sourceShaEqualsTestedSha = $true; testedShaEqualsBuiltSha = $true; builtShaEqualsReleaseSha = $true }
+        backend = @{ digest = $digestA }; frontend = @{ digest = $digestA }; migrator = @{ digest = $digestA }
+    } | ConvertTo-Json -Depth 5) -Encoding utf8
+
+    Set-Content -Path $staleManifestChain -Value (@{
+        manifestType = "PRODUCTION_RELEASE"; release = $shaA; gitSha = $shaA; ciPassedSha = $shaB; buildSha = $shaA; releaseSha = $shaA
+        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        provenance = @{ sourceShaEqualsTestedSha = $true; testedShaEqualsBuiltSha = $true; builtShaEqualsReleaseSha = $true }
+        backend = @{ digest = $digestA }; frontend = @{ digest = $digestA }; migrator = @{ digest = $digestA }
+    } | ConvertTo-Json -Depth 5) -Encoding utf8
+
+    Set-Content -Path $freshProdManifest -Value (@{
+        manifestType = "PRODUCTION_RELEASE"; release = $shaA; gitSha = $shaA; sourceSha = $shaA; ciPassedSha = $shaA; buildSha = $shaA; releaseSha = $shaA; manifestSha = $shaA
+        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        provenance = @{ sourceShaEqualsTestedSha = $true; testedShaEqualsBuiltSha = $true; builtShaEqualsReleaseSha = $true }
+        backend = @{ digest = $digestA }; frontend = @{ digest = $digestA }; migrator = @{ digest = $digestA }
+    } | ConvertTo-Json -Depth 5) -Encoding utf8
+
+    [string]$v1 = ""; [string]$v2 = ""; [string]$v3 = ""; [string]$v4a = ""; [string]$v4b = ""
+    [string]$v5 = ""; [string]$v6 = ""; [string]$v7a = ""; [string]$v7b = ""; [string]$v8a = ""; [string]$v8b = ""
+
+    # V1: Missing com.gms.git-sha label
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -RequireImageLabels -ImageInspector {
+            param($t) return "{`"org.opencontainers.image.revision`": `"$shaA`", `"org.opencontainers.image.source`": `"$repoSrc`"}"
+        } | Out-Null
+    } catch { $v1 = $_.ToString() }
+
+    # V2: Invalid revision label
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -RequireImageLabels -ImageInspector {
+            param($t) return "{`"org.opencontainers.image.revision`": `"unknown`", `"com.gms.git-sha`": `"unknown`", `"org.opencontainers.image.source`": `"$repoSrc`"}"
+        } | Out-Null
+    } catch { $v2 = $_.ToString() }
+
+    # V3: Mismatched revision SHA
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -RequireImageLabels -ImageInspector {
+            param($t) return "{`"org.opencontainers.image.revision`": `"$shaB`", `"com.gms.git-sha`": `"$shaB`", `"org.opencontainers.image.source`": `"$repoSrc`"}"
+        } | Out-Null
+    } catch { $v3 = $_.ToString() }
+
+    # V4a/b: Short SHA rejection for new production target (tag/ExpectedGitSha AND image label)
+    try {
+        Resolve-ReleaseGitSha -TargetReleaseTag "ce7be86" -RejectShortShaTarget | Out-Null
+    } catch { $v4a = $_.ToString() }
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -RequireImageLabels -ImageInspector {
+            param($t) return "{`"org.opencontainers.image.revision`": `"ce7be86`", `"com.gms.git-sha`": `"ce7be86`", `"org.opencontainers.image.source`": `"$repoSrc`"}"
+        } | Out-Null
+    } catch { $v4b = $_.ToString() }
+
+    # V5: Conflicting revision labels (revision vs com.gms.git-sha)
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -RequireImageLabels -ImageInspector {
+            param($t) return "{`"org.opencontainers.image.revision`": `"$shaA`", `"com.gms.git-sha`": `"$shaB`", `"org.opencontainers.image.source`": `"$repoSrc`"}"
+        } | Out-Null
+    } catch { $v5 = $_.ToString() }
+
+    # V6: Digest mismatch (manifest digest vs ExpectedMigratorDigest)
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -TargetManifestPath $freshProdManifest -ExpectedBackendDigest $digestA -ExpectedFrontendDigest $digestA -ExpectedMigratorDigest $digestB -RequireManifest -StrictManifestProvenance | Out-Null
+    } catch { $v6 = $_.ToString() }
+
+    # V7a/b: Stale release manifest (expired timestamp AND stale ciPassedSha mismatch)
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -TargetManifestPath $staleManifestOld -MaxManifestAgeHours 24 -RequireManifest -StrictManifestProvenance | Out-Null
+    } catch { $v7a = $_.ToString() }
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -TargetManifestPath $staleManifestChain -RequireManifest -StrictManifestProvenance | Out-Null
+    } catch { $v7b = $_.ToString() }
+
+    # V8a/b: Registry image provenance mismatch (digest mismatch + registry label mismatch)
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -TargetManifestPath $freshProdManifest -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -ExpectedBackendDigest $digestA -ExpectedFrontendDigest $digestA -ExpectedMigratorDigest $digestA -RequireManifest -StrictManifestProvenance -RequireImageLabels -ImageInspector {
+            param($t) return $validLbl
+        } -RegistryInspector {
+            param($t) return "{`"digest`": `"$digestB`", `"labels`": $validLbl}"
+        } | Out-Null
+    } catch { $v8a = $_.ToString() }
+    try {
+        Assert-ReleaseProvenance -ExpectedGitSha $shaA -TargetManifestPath $freshProdManifest -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$shaA" -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$shaA" -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$shaA" -ExpectedBackendDigest $digestA -ExpectedFrontendDigest $digestA -ExpectedMigratorDigest $digestA -RequireManifest -StrictManifestProvenance -RequireImageLabels -ImageInspector {
+            param($t) return $validLbl
+        } -RegistryInspector {
+            param($t)
+            return "{`"digest`": `"$digestA`", `"labels`": {`"org.opencontainers.image.revision`": `"$shaB`", `"com.gms.git-sha`": `"$shaB`", `"org.opencontainers.image.source`": `"$repoSrc`"}}"
+        } | Out-Null
+    } catch { $v8b = $_.ToString() }
+
+    [bool]$rel26Pass = ($v1 -match "Missing required revision provenance label.*com\.gms\.git-sha") -and `
+        ($v2 -match "missing valid Git commit revision label") -and `
+        ($v3 -match "CRITICAL PROVENANCE MISMATCH") -and `
+        ($v4a -match "Short Git SHA target .* rejected") -and `
+        ($v4b -match "uses a short SHA") -and `
+        ($v5 -match "CRITICAL PROVENANCE CONFLICT") -and `
+        ($v6 -match "CRITICAL PROVENANCE MISMATCH") -and `
+        ($v7a -match "Stale release manifest") -and `
+        ($v7b -match "ciPassedSha=8050dc6") -and `
+        ($v8a -match "CRITICAL PROVENANCE MISMATCH: Registry digest") -and `
+        ($v8b -match "CRITICAL PROVENANCE MISMATCH: Registry backend")
+
+    if ($rel26Pass) {
+        $script:PassedTests++
+        Write-Host "  [PASS] All 8 P0 provenance failure scenarios rejected cleanly fail-closed." -ForegroundColor Green
+    } else {
+        $script:FailedTests++
+        Write-Host "  [FAIL] One or more REL-26 provenance checks did not trigger!" -ForegroundColor Red
+        Write-Host "    V1=$v1`n    V2=$v2`n    V3=$v3`n    V4a=$v4a`n    V4b=$v4b`n    V5=$v5`n    V6=$v6`n    V7a=$v7a`n    V7b=$v7b`n    V8a=$v8a`n    V8b=$v8b" -ForegroundColor DarkGray
+    }
+} finally {
+    if (Test-Path $rel26TempDir) { Remove-Item -Path $rel26TempDir -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+# 19. REL-27: Legacy Production Release 8050dc6 Rollback Compatibility Gate
+$script:TotalTests++
+Write-Host "`n[$script:TotalTests] Testing: [REL-27] Legacy production release 8050dc6 rollback compatibility (short SHA + empty legacy image labels)..." -ForegroundColor Yellow
+try {
+    [string]$legacyShortSha = "8050dc6"
+    [string]$legacyBeDig = "sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c"
+    [string]$legacyFeDig = "sha256:da4f6964a9b59782008425bd343d4ce2201c071003187b0c19304d0cf2afd525"
+    [string]$legacyMigDig = "sha256:8f94daa9e591edd2a49063320830cc777ca633871a6baf7ea63b63238a1415cb"
+
+    [bool]$legacyCompatOk = Assert-ReleaseProvenance `
+        -ExpectedGitSha $legacyShortSha `
+        -AllowLegacyShortSha `
+        -BackendImageTag "ghcr.io/rahmatauliya10/gms-backend:$legacyShortSha" `
+        -FrontendImageTag "ghcr.io/rahmatauliya10/gms-frontend:$legacyShortSha" `
+        -MigratorImageTag "ghcr.io/rahmatauliya10/gms-backend-migrator:$legacyShortSha" `
+        -ExpectedBackendDigest $legacyBeDig `
+        -ExpectedFrontendDigest $legacyFeDig `
+        -ExpectedMigratorDigest $legacyMigDig `
+        -ImageInspector { param($t) return '{}' }
+
+    # Rollback orchestrator without valid digests must STILL fail-closed on prod target (even for legacy 8050dc6)
+    [string]$rbMissingErr = ""
+    try {
+        Execute-Rollback -PrevTag "8050dc6" -PrevBackendDig $legacyBeDig -PrevFrontendDig $legacyFeDig -PrevMigratorDig "" -IsStrictProd $true -CompFile "docker-compose.localbackup.prod.yml" | Out-Null
+    } catch {
+        $rbMissingErr = $_.ToString()
+    }
+    [bool]$rbStillEnforcesDigest = ($rbMissingErr -match "GMS IMMUTABILITY VIOLATION")
+
+    # Digest verification must inspect immutable repo@digest directly
+    [bool]$verifyUsesImmutableRef = ((Get-Content (Join-Path $PSScriptRoot "deploy-with-rollback.ps1") -Raw) -match '\$\{ImageRepo\}@\$\{ExpectedDigest\}')
+
+    if ($legacyCompatOk -and $rbStillEnforcesDigest -and $verifyUsesImmutableRef) {
+        $script:PassedTests++
+        Write-Host "  [PASS] Legacy 8050dc6 rollback compatibility verified while digest immutability remains strictly enforced." -ForegroundColor Green
+    } else {
+        $script:FailedTests++
+        Write-Host "  [FAIL] REL-27 legacy rollback compatibility failed! legacyCompatOk=$legacyCompatOk, rbStillEnforcesDigest=$rbStillEnforcesDigest ($rbMissingErr), verifyUsesImmutableRef=$verifyUsesImmutableRef" -ForegroundColor Red
+    }
+} catch {
+    $script:FailedTests++
+    Write-Host "  [FAIL] REL-27 threw unexpected exception: $_" -ForegroundColor Red
 }
 
 Write-Host "`n==============================================================================" -ForegroundColor Cyan

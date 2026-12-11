@@ -159,4 +159,99 @@ describe('Deploy Script & Production Invariants Gate (P0-05, P1-05, P2-04)', () 
       }
     });
   });
+
+  describe('5. P0 Container Image & Release Provenance Gates', () => {
+    it('should define OCI and GMS provenance labels across backend runtime, migrator, and frontend Dockerfiles', () => {
+      const backendDockerfile = fs.readFileSync(
+        path.join(projectRoot, 'backend', 'Dockerfile'),
+        'utf8',
+      );
+      const frontendDockerfile = fs.readFileSync(
+        path.join(projectRoot, 'frontend', 'Dockerfile'),
+        'utf8',
+      );
+
+      for (const content of [backendDockerfile, frontendDockerfile]) {
+        expect(content).toContain('org.opencontainers.image.revision=');
+        expect(content).toContain('org.opencontainers.image.source=');
+        expect(content).toContain('com.gms.git-sha=');
+      }
+
+      // Backend Dockerfile must label both migrator and runtime stages
+      expect(
+        (
+          backendDockerfile.match(/org\.opencontainers\.image\.revision=/g) ||
+          []
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        (backendDockerfile.match(/com\.gms\.git-sha=/g) || []).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+
+    it('should enforce pre-publish & post-publish provenance before stable pointer promotion in release workflow', () => {
+      const releaseWorkflow = fs.readFileSync(
+        path.join(projectRoot, '.github', 'workflows', 'release.yml'),
+        'utf8',
+      );
+
+      expect(releaseWorkflow).toContain('org.opencontainers.image.revision=');
+      expect(releaseWorkflow).toContain('org.opencontainers.image.source=');
+      expect(releaseWorkflow).toContain('com.gms.git-sha=');
+      expect(releaseWorkflow).toContain('verify-image-provenance.js');
+      expect(releaseWorkflow).toContain('--mode=pre-publish');
+      expect(releaseWorkflow).toContain('--mode=post-publish');
+
+      // Ensure stable pointer promotion happens AFTER attestation & provenance emission
+      const attestIdx = releaseWorkflow.indexOf(
+        'actions/attest-build-provenance',
+      );
+      const manifestIdx = releaseWorkflow.indexOf(
+        'Emit Fresh Production Release Manifest',
+      );
+      const promoteIdx = releaseWorkflow.indexOf(
+        'Promote Stable Pointers Post-Verification & Post-Attestation',
+      );
+      expect(attestIdx).toBeGreaterThan(-1);
+      expect(manifestIdx).toBeGreaterThan(attestIdx);
+      expect(promoteIdx).toBeGreaterThan(manifestIdx);
+
+      // Ensure production-release-proof artifact does not sweep stale deploy/releases/ directory from git checkout
+      const uploadSection = releaseWorkflow.split(
+        'name: production-release-proof',
+      )[1];
+      expect(uploadSection).not.toContain('deploy/releases/');
+
+      // P0-01: Must use native shell: pwsh with PowerShell splatting, NEVER pwsh -Command "..." inside Bash
+      expect(releaseWorkflow).toContain('shell: pwsh');
+      expect(releaseWorkflow).toContain('$provenanceParams = @{');
+      expect(releaseWorkflow).toContain(
+        'Assert-ReleaseProvenance @provenanceParams',
+      );
+      expect(releaseWorkflow).not.toMatch(/pwsh[^\n]*-Command\s+"/);
+
+      // P1-01: Release concurrency control, monotonic promotion guard, registry-direct verify & partial rollback
+      expect(releaseWorkflow).toContain('concurrency:');
+      expect(releaseWorkflow).toContain('cancel-in-progress: false');
+      expect(releaseWorkflow).toContain('--mode=snapshot-promotion-state');
+      expect(releaseWorkflow).toContain('--mode=verify-registry-tags');
+      expect(releaseWorkflow).toContain('rollback_partial_promotion');
+      expect(releaseWorkflow).toContain('IMMUTABLE_DIGEST_ONLY');
+    });
+
+    it('should include verify-image-provenance.js in release checksum inventory and enforce fail-closed RepoDigests', () => {
+      const checksumScript = fs.readFileSync(
+        path.join(projectRoot, 'scripts', 'generate-release-checksums.ps1'),
+        'utf8',
+      );
+      const verifyScript = fs.readFileSync(
+        path.join(projectRoot, 'scripts', 'verify-image-provenance.js'),
+        'utf8',
+      );
+
+      expect(checksumScript).toContain('scripts\\verify-image-provenance.js');
+      expect(verifyScript).not.toContain('repoDigests.length > 0 &&');
+      expect(verifyScript).toContain('missing or empty RepoDigests');
+    });
+  });
 });

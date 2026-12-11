@@ -18,6 +18,10 @@ permissions:
   id-token: write
   attestations: write
 
+concurrency:
+  group: gms-production-release
+  cancel-in-progress: false
+
 jobs:
   production-release:
     name: Build, Publish Immutable Images & Generate Supply Chain Attestations
@@ -30,45 +34,82 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
+          WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
+          WORKFLOW_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
           WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           MANUAL_SHA: ${{ inputs.release_sha }}
         run: |
           set -Eeuo pipefail
           echo "=============================================================================="
-          echo "Verifying Exact Git Commit SHA CI Status..."
+          echo "Verifying Exact 40-Char Git Commit SHA & CI Passed Provenance Gate..."
           echo "=============================================================================="
           
           TARGET_SHA=""
+          CI_RUN_ID=""
+          CI_RUN_NUMBER=""
           if [ "$EVENT_NAME" = "workflow_run" ]; then
-            TARGET_SHA="$WORKFLOW_RUN_SHA"
-            echo "Triggered via workflow_run on master/main. Target SHA: $TARGET_SHA"
+            TARGET_SHA=$(echo "$WORKFLOW_RUN_SHA" | tr '[:upper:]' '[:lower:]')
+            CI_RUN_ID="$WORKFLOW_RUN_ID"
+            CI_RUN_NUMBER="$WORKFLOW_RUN_NUMBER"
+            echo "Triggered via workflow_run on master/main. Target SHA: $TARGET_SHA (Run ID: $CI_RUN_ID, #$CI_RUN_NUMBER)"
           elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            TARGET_SHA="$MANUAL_SHA"
+            TARGET_SHA=$(echo "$MANUAL_SHA" | tr '[:upper:]' '[:lower:]')
+            if ! [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+              echo "CRITICAL PROVENANCE FAILURE: Manual release_sha '$MANUAL_SHA' is not a full 40-char hexadecimal Git SHA. Short SHAs are rejected."
+              exit 1
+            fi
             echo "Triggered via workflow_dispatch. Validating CI status for SHA: $TARGET_SHA"
             
             # Query GitHub API to verify CI conclusion was 'success' for this exact commit SHA
             API_URL="https://api.github.com/repos/${{ github.repository }}/actions/runs?head_sha=${TARGET_SHA}&status=completed"
-            RESPONSE=$(curl -s -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.v3+json" "$API_URL")
+            RESPONSE=$(curl -sS -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github.v3+json" "$API_URL")
             
-            SUCCESS_RUN=$(echo "$RESPONSE" | jq -r '.workflow_runs[] | select(.name == "GMS Production CI & Security Quality Gate" and .conclusion == "success") | .id' | head -n 1)
+            CI_RUN_ID=$(echo "$RESPONSE" | jq -r '.workflow_runs[] | select(.name == "GMS Production CI & Security Quality Gate" and .conclusion == "success") | .id' | head -n 1)
+            CI_RUN_NUMBER=$(echo "$RESPONSE" | jq -r '.workflow_runs[] | select(.name == "GMS Production CI & Security Quality Gate" and .conclusion == "success") | .run_number' | head -n 1)
             
-            if [ -z "$SUCCESS_RUN" ] || [ "$SUCCESS_RUN" = "null" ]; then
+            if [ -z "$CI_RUN_ID" ] || [ "$CI_RUN_ID" = "null" ]; then
               echo "CRITICAL SECURITY HARD FAIL: Exact commit SHA $TARGET_SHA has no successful 'GMS Production CI & Security Quality Gate' run recorded in GitHub Actions!"
               exit 1
             fi
-            echo "Verified successful CI run #$SUCCESS_RUN for commit $TARGET_SHA [PASS]"
+            echo "Verified successful CI run ID=$CI_RUN_ID (#$CI_RUN_NUMBER) for commit $TARGET_SHA [PASS]"
           else
             echo "Unknown event trigger: $EVENT_NAME"
             exit 1
           fi
+
+          if ! [[ "$TARGET_SHA" =~ ^[a-f0-9]{40}$ ]]; then
+            echo "CRITICAL PROVENANCE FAILURE: Resolved RELEASE_SHA '$TARGET_SHA' is not a valid 40-char hex SHA."
+            exit 1
+          fi
           
-          echo "RELEASE_SHA=$TARGET_SHA" >> $GITHUB_ENV
-          echo "Target Release SHA successfully verified and bound: $TARGET_SHA"
+          {
+            echo "RELEASE_SHA=$TARGET_SHA"
+            echo "SOURCE_SHA=$TARGET_SHA"
+            echo "CI_PASSED_SHA=$TARGET_SHA"
+            echo "BUILD_SHA=$TARGET_SHA"
+            echo "CI_RUN_ID=$CI_RUN_ID"
+            echo "CI_RUN_NUMBER=$CI_RUN_NUMBER"
+          } >> "$GITHUB_ENV"
+          echo "Target 40-char Release SHA & CI provenance verified: $TARGET_SHA"
 
       - name: Checkout Verified Exact Git Commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ env.RELEASE_SHA }}
+          fetch-depth: 0
+
+      - name: Assert Checked-Out HEAD Equals Verified Release SHA
+        run: |
+          set -Eeuo pipefail
+          ACTUAL_HEAD=$(git rev-parse HEAD | tr '[:upper:]' '[:lower:]')
+          if [ "$ACTUAL_HEAD" != "${{ env.RELEASE_SHA }}" ]; then
+            echo "CRITICAL PROVENANCE MISMATCH: git rev-parse HEAD [$ACTUAL_HEAD] !== RELEASE_SHA [${{ env.RELEASE_SHA }}]"
+            exit 1
+          fi
+          git fetch origin master --depth=100 || true
+          MASTER_HEAD_SHA=$(git rev-parse origin/master | tr '[:upper:]' '[:lower:]')
+          echo "MASTER_HEAD_SHA=$MASTER_HEAD_SHA" >> "$GITHUB_ENV"
+          echo "Source SHA == CI Passed SHA == Build Target SHA == Release SHA ($ACTUAL_HEAD), origin/master=$MASTER_HEAD_SHA [PASS]"
 
       - name: Setup Node.js Environment
         uses: actions/setup-node@1d0ff469b7ec7b3cb9d8673fde0c81c44821de2a # v4.2.0
@@ -84,67 +125,128 @@ jobs:
 
       - name: Set Canonical Image Identifiers
         run: |
-          echo "IMAGE_BACKEND=ghcr.io/rahmatauliya10/gms-backend" >> $GITHUB_ENV
-          echo "IMAGE_MIGRATOR=ghcr.io/rahmatauliya10/gms-backend-migrator" >> $GITHUB_ENV
-          echo "IMAGE_FRONTEND=ghcr.io/rahmatauliya10/gms-frontend" >> $GITHUB_ENV
+          {
+            echo "IMAGE_BACKEND=ghcr.io/rahmatauliya10/gms-backend"
+            echo "IMAGE_MIGRATOR=ghcr.io/rahmatauliya10/gms-backend-migrator"
+            echo "IMAGE_FRONTEND=ghcr.io/rahmatauliya10/gms-frontend"
+            echo "IMAGE_SOURCE=https://github.com/${{ github.repository }}"
+            echo "BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          } >> "$GITHUB_ENV"
 
-      - name: Build & Push Backend Runtime Container Image
+      - name: Enforce Clean Workspace Before Release Manifest Generation
         run: |
-          echo "Building minimal production backend runtime image (zero-npm)..."
+          echo "Removing any tracked repository manifests so production-release-proof only contains fresh release artifacts..."
+          rm -f deploy/release_manifest.json deploy/releases/*.json
+          rm -rf artifacts/release-proof artifacts/sbom
+          mkdir -p artifacts/release-proof artifacts/release-proof/releases artifacts/sbom
+
+      - name: Build Backend Runtime Container Image (Provenance Labeled, Pre-Publish Hold)
+        run: |
+          echo "Building minimal production backend runtime image (zero-npm) with verified RELEASE_SHA=${{ env.RELEASE_SHA }}..."
           docker build \
             --target runtime \
+            --build-arg "GIT_SHA=${{ env.RELEASE_SHA }}" \
+            --build-arg "GIT_SOURCE=${{ env.IMAGE_SOURCE }}" \
+            --build-arg "BUILD_DATE=${{ env.BUILD_DATE }}" \
+            --label "org.opencontainers.image.revision=${{ env.RELEASE_SHA }}" \
+            --label "org.opencontainers.image.source=${{ env.IMAGE_SOURCE }}" \
+            --label "com.gms.git-sha=${{ env.RELEASE_SHA }}" \
+            --label "org.opencontainers.image.created=${{ env.BUILD_DATE }}" \
             -t ${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }} \
-            -t ${{ env.IMAGE_BACKEND }}:latest \
             ./backend
-          
-          docker push ${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }}
-          docker push ${{ env.IMAGE_BACKEND }}:latest
 
-      - name: Build & Push Backend Migrator Container Image
+      - name: Build Backend Migrator Container Image (Provenance Labeled, Pre-Publish Hold)
         run: |
-          echo "Building backend migrator image..."
+          echo "Building backend migrator image with verified RELEASE_SHA=${{ env.RELEASE_SHA }}..."
           docker build \
             --target migrator \
+            --build-arg "GIT_SHA=${{ env.RELEASE_SHA }}" \
+            --build-arg "GIT_SOURCE=${{ env.IMAGE_SOURCE }}" \
+            --build-arg "BUILD_DATE=${{ env.BUILD_DATE }}" \
+            --label "org.opencontainers.image.revision=${{ env.RELEASE_SHA }}" \
+            --label "org.opencontainers.image.source=${{ env.IMAGE_SOURCE }}" \
+            --label "com.gms.git-sha=${{ env.RELEASE_SHA }}" \
+            --label "org.opencontainers.image.created=${{ env.BUILD_DATE }}" \
             -t ${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }} \
-            -t ${{ env.IMAGE_MIGRATOR }}:latest \
             ./backend
-          
-          docker push ${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }}
-          docker push ${{ env.IMAGE_MIGRATOR }}:latest
 
-      - name: Build & Push Frontend Container Image
+      - name: Build Frontend Container Image (Provenance Labeled, Pre-Publish Hold)
         run: |
-          echo "Building production frontend image..."
+          echo "Building production frontend image with verified RELEASE_SHA=${{ env.RELEASE_SHA }}..."
           docker build \
+            --build-arg "GIT_SHA=${{ env.RELEASE_SHA }}" \
+            --build-arg "GIT_SOURCE=${{ env.IMAGE_SOURCE }}" \
+            --build-arg "BUILD_DATE=${{ env.BUILD_DATE }}" \
+            --label "org.opencontainers.image.revision=${{ env.RELEASE_SHA }}" \
+            --label "org.opencontainers.image.source=${{ env.IMAGE_SOURCE }}" \
+            --label "com.gms.git-sha=${{ env.RELEASE_SHA }}" \
+            --label "org.opencontainers.image.created=${{ env.BUILD_DATE }}" \
             -t ${{ env.IMAGE_FRONTEND }}:${{ env.RELEASE_SHA }} \
-            -t ${{ env.IMAGE_FRONTEND }}:latest \
             ./frontend
-          
+
+      - name: Pre-Publish Fail-Closed Provenance Validation (Local Built Images)
+        run: |
+          echo "Validating local container image provenance BEFORE publishing to GHCR..."
+          node scripts/verify-image-provenance.js \
+            --mode=pre-publish \
+            --git-sha="${{ env.RELEASE_SHA }}" \
+            --source="${{ env.IMAGE_SOURCE }}" \
+            --backend="${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }}" \
+            --migrator="${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }}" \
+            --frontend="${{ env.IMAGE_FRONTEND }}:${{ env.RELEASE_SHA }}"
+
+      - name: Push Immutable Release Tag Images (Stable Pointer NOT Updated Yet)
+        run: |
+          docker push ${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }}
+          docker push ${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }}
           docker push ${{ env.IMAGE_FRONTEND }}:${{ env.RELEASE_SHA }}
-          docker push ${{ env.IMAGE_FRONTEND }}:latest
 
       - name: Capture Exact Immutable RepoDigests
         run: |
-          BACKEND_REPO_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' ${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }})
-          MIGRATOR_REPO_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' ${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }})
-          FRONTEND_REPO_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' ${{ env.IMAGE_FRONTEND }}:${{ env.RELEASE_SHA }})
+          set -Eeuo pipefail
+          BACKEND_REPO_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }}")
+          MIGRATOR_REPO_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }}")
+          FRONTEND_REPO_DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "${{ env.IMAGE_FRONTEND }}:${{ env.RELEASE_SHA }}")
           
           BACKEND_DIGEST=$(echo "$BACKEND_REPO_DIGEST" | cut -d'@' -f2)
           MIGRATOR_DIGEST=$(echo "$MIGRATOR_REPO_DIGEST" | cut -d'@' -f2)
           FRONTEND_DIGEST=$(echo "$FRONTEND_REPO_DIGEST" | cut -d'@' -f2)
+
+          for dg in "$BACKEND_DIGEST" "$MIGRATOR_DIGEST" "$FRONTEND_DIGEST"; do
+            if ! [[ "$dg" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+              echo "CRITICAL PROVENANCE FAILURE: Invalid captured RepoDigest '$dg'"
+              exit 1
+            fi
+          done
           
-          echo "BACKEND_REPO_DIGEST=$BACKEND_REPO_DIGEST" >> $GITHUB_ENV
-          echo "MIGRATOR_REPO_DIGEST=$MIGRATOR_REPO_DIGEST" >> $GITHUB_ENV
-          echo "FRONTEND_REPO_DIGEST=$FRONTEND_REPO_DIGEST" >> $GITHUB_ENV
+          {
+            echo "BACKEND_REPO_DIGEST=$BACKEND_REPO_DIGEST"
+            echo "MIGRATOR_REPO_DIGEST=$MIGRATOR_REPO_DIGEST"
+            echo "FRONTEND_REPO_DIGEST=$FRONTEND_REPO_DIGEST"
+            echo "BACKEND_DIGEST=$BACKEND_DIGEST"
+            echo "MIGRATOR_DIGEST=$MIGRATOR_DIGEST"
+            echo "FRONTEND_DIGEST=$FRONTEND_DIGEST"
+          } >> "$GITHUB_ENV"
           
-          echo "BACKEND_DIGEST=$BACKEND_DIGEST" >> $GITHUB_ENV
-          echo "MIGRATOR_DIGEST=$MIGRATOR_DIGEST" >> $GITHUB_ENV
-          echo "FRONTEND_DIGEST=$FRONTEND_DIGEST" >> $GITHUB_ENV
-          
-          echo "Captured RepoDigests:"
+          echo "Captured Immutable RepoDigests:"
           echo "  Backend:  $BACKEND_REPO_DIGEST"
           echo "  Migrator: $MIGRATOR_REPO_DIGEST"
           echo "  Frontend: $FRONTEND_REPO_DIGEST"
+
+      - name: Post-Publish Exact Immutable Registry Digest Provenance Verification
+        run: |
+          echo "Purging local tag aliases and re-pulling exact immutable GHCR @sha256 digests to verify registry provenance..."
+          docker rmi "${{ env.IMAGE_BACKEND }}:${{ env.RELEASE_SHA }}" "${{ env.IMAGE_MIGRATOR }}:${{ env.RELEASE_SHA }}" "${{ env.IMAGE_FRONTEND }}:${{ env.RELEASE_SHA }}" || true
+          node scripts/verify-image-provenance.js \
+            --mode=post-publish \
+            --git-sha="${{ env.RELEASE_SHA }}" \
+            --source="${{ env.IMAGE_SOURCE }}" \
+            --backend-repo="${{ env.IMAGE_BACKEND }}" \
+            --backend-digest="${{ env.BACKEND_DIGEST }}" \
+            --migrator-repo="${{ env.IMAGE_MIGRATOR }}" \
+            --migrator-digest="${{ env.MIGRATOR_DIGEST }}" \
+            --frontend-repo="${{ env.IMAGE_FRONTEND }}" \
+            --frontend-digest="${{ env.FRONTEND_DIGEST }}"
 
       - name: Scan Exact Pushed RepoDigests with Trivy
         run: |
@@ -215,57 +317,326 @@ jobs:
           subject-digest: ${{ env.FRONTEND_DIGEST }}
           push-to-registry: true
 
-      - name: Emit Production Release Manifest & Provenance Bindings
+      - name: Emit Fresh Production Release Manifest & Verify End-to-End Provenance
+        env:
+          RELEASE_SHA: ${{ env.RELEASE_SHA }}
+          SOURCE_SHA: ${{ env.SOURCE_SHA }}
+          CI_PASSED_SHA: ${{ env.CI_PASSED_SHA }}
+          BUILD_SHA: ${{ env.BUILD_SHA }}
+          CI_RUN_ID: ${{ env.CI_RUN_ID }}
+          CI_RUN_NUMBER: ${{ env.CI_RUN_NUMBER }}
+          IMAGE_SOURCE: ${{ env.IMAGE_SOURCE }}
+          IMAGE_BACKEND: ${{ env.IMAGE_BACKEND }}
+          IMAGE_MIGRATOR: ${{ env.IMAGE_MIGRATOR }}
+          IMAGE_FRONTEND: ${{ env.IMAGE_FRONTEND }}
+          BACKEND_DIGEST: ${{ env.BACKEND_DIGEST }}
+          MIGRATOR_DIGEST: ${{ env.MIGRATOR_DIGEST }}
+          FRONTEND_DIGEST: ${{ env.FRONTEND_DIGEST }}
+          BACKEND_REPO_DIGEST: ${{ env.BACKEND_REPO_DIGEST }}
+          MIGRATOR_REPO_DIGEST: ${{ env.MIGRATOR_REPO_DIGEST }}
+          FRONTEND_REPO_DIGEST: ${{ env.FRONTEND_REPO_DIGEST }}
         run: |
-          mkdir -p deploy deploy/releases artifacts/release-proof
+          set -Eeuo pipefail
+          mkdir -p artifacts/release-proof artifacts/release-proof/releases deploy deploy/releases
           RELEASE_TIME=$(date -u +"%Y-%m-%dT%H:%M:%S.000Z")
-          
-          node -e "
-            const fs = require('fs');
+          export RELEASE_TIME
+
+          node -e '
+            const fs = require("fs");
+            const crypto = require("crypto");
+            const { execFileSync } = require("child_process");
+            const { validateImageLabels, validateManifestProvenance } = require("./scripts/verify-image-provenance");
+
+            const env = process.env;
+            const releaseSha = String(env.RELEASE_SHA || "").toLowerCase();
+            const expectedSource = env.IMAGE_SOURCE;
+
+            function readVerifiedLabels(immutableRef) {
+              const raw = execFileSync("docker", ["inspect", "--format", "{{json .Config.Labels}}", immutableRef], { encoding: "utf8" }).trim();
+              const parsed = JSON.parse(raw || "{}");
+              validateImageLabels(parsed, releaseSha, expectedSource, immutableRef);
+              return {
+                "org.opencontainers.image.revision": parsed["org.opencontainers.image.revision"],
+                "org.opencontainers.image.source": parsed["org.opencontainers.image.source"],
+                "com.gms.git-sha": parsed["com.gms.git-sha"]
+              };
+            }
+
+            const migrationDirs = fs.existsSync("backend/prisma/migrations")
+              ? fs.readdirSync("backend/prisma/migrations", { withFileTypes: true })
+                  .filter(d => d.isDirectory() && /^\d{14}_/.test(d.name))
+                  .map(d => d.name)
+                  .sort()
+              : [];
+            const migrationInventory = migrationDirs.map(m => {
+              const sqlFile = "backend/prisma/migrations/" + m + "/migration.sql";
+              const checksum = fs.existsSync(sqlFile)
+                ? crypto.createHash("sha256").update(fs.readFileSync(sqlFile)).digest("hex")
+                : "";
+              return { migration_name: m, checksum };
+            });
+
             const manifest = {
-              manifestType: 'PRODUCTION_RELEASE',
-              release: '${{ env.RELEASE_SHA }}',
-              gitSha: '${{ env.RELEASE_SHA }}',
-              ciPassedSha: '${{ env.RELEASE_SHA }}',
-              buildSha: '${{ env.RELEASE_SHA }}',
-              releaseSha: '${{ env.RELEASE_SHA }}',
-              timestamp: '$RELEASE_TIME',
+              manifestType: "PRODUCTION_RELEASE",
+              deploymentReferencePolicy: "IMMUTABLE_DIGEST_ONLY",
+              release: releaseSha,
+              gitSha: releaseSha,
+              sourceSha: String(env.SOURCE_SHA || "").toLowerCase(),
+              ciPassedSha: String(env.CI_PASSED_SHA || "").toLowerCase(),
+              buildSha: String(env.BUILD_SHA || "").toLowerCase(),
+              releaseSha: releaseSha,
+              manifestSha: releaseSha,
+              ciRunId: env.CI_RUN_ID,
+              ciRunNumber: env.CI_RUN_NUMBER,
+              timestamp: env.RELEASE_TIME,
               provenance: {
                 sourceShaEqualsTestedSha: true,
                 testedShaEqualsBuiltSha: true,
-                builtShaEqualsReleaseSha: true
+                builtShaEqualsReleaseSha: true,
+                manifestShaEqualsReleaseSha: true,
+                allShasFull40Char: true
               },
+              migrations: migrationDirs,
+              migrationInventory,
               backend: {
-                image: '${{ env.IMAGE_BACKEND }}',
-                digest: '${{ env.BACKEND_DIGEST }}',
-                repoDigest: '${{ env.BACKEND_REPO_DIGEST }}'
+                image: env.IMAGE_BACKEND,
+                tag: releaseSha,
+                digest: env.BACKEND_DIGEST,
+                repoDigest: env.BACKEND_REPO_DIGEST,
+                labels: readVerifiedLabels(env.BACKEND_REPO_DIGEST)
               },
               migrator: {
-                image: '${{ env.IMAGE_MIGRATOR }}',
-                digest: '${{ env.MIGRATOR_DIGEST }}',
-                repoDigest: '${{ env.MIGRATOR_REPO_DIGEST }}'
+                image: env.IMAGE_MIGRATOR,
+                tag: releaseSha,
+                digest: env.MIGRATOR_DIGEST,
+                repoDigest: env.MIGRATOR_REPO_DIGEST,
+                labels: readVerifiedLabels(env.MIGRATOR_REPO_DIGEST)
               },
               frontend: {
-                image: '${{ env.IMAGE_FRONTEND }}',
-                digest: '${{ env.FRONTEND_DIGEST }}',
-                repoDigest: '${{ env.FRONTEND_REPO_DIGEST }}'
+                image: env.IMAGE_FRONTEND,
+                tag: releaseSha,
+                digest: env.FRONTEND_DIGEST,
+                repoDigest: env.FRONTEND_REPO_DIGEST,
+                labels: readVerifiedLabels(env.FRONTEND_REPO_DIGEST)
               }
             };
-            
-            fs.writeFileSync('deploy/release_manifest.json', JSON.stringify(manifest, null, 2), 'utf8');
-            fs.writeFileSync('deploy/releases/${{ env.RELEASE_SHA }}.json', JSON.stringify(manifest, null, 2), 'utf8');
-            fs.writeFileSync('artifacts/release-proof/release_manifest.json', JSON.stringify(manifest, null, 2), 'utf8');
-            console.log('Production release manifest generated successfully:');
-            console.log(JSON.stringify(manifest, null, 2));
-          "
+
+            validateManifestProvenance(manifest, {
+              expectedSha: releaseSha,
+              expectedCiSha: env.CI_PASSED_SHA,
+              expectedBuildSha: env.BUILD_SHA,
+              expectedReleaseSha: releaseSha,
+              expectedSource,
+              expectedImages: {
+                backend: env.IMAGE_BACKEND,
+                migrator: env.IMAGE_MIGRATOR,
+                frontend: env.IMAGE_FRONTEND
+              },
+              expectedDigests: {
+                backend: env.BACKEND_DIGEST,
+                migrator: env.MIGRATOR_DIGEST,
+                frontend: env.FRONTEND_DIGEST
+              },
+              maxAgeHours: 24
+            });
+
+            const jsonStr = JSON.stringify(manifest, null, 2);
+            fs.writeFileSync("artifacts/release-proof/release_manifest.json", jsonStr, "utf8");
+            fs.writeFileSync("artifacts/release-proof/releases/" + releaseSha + ".json", jsonStr, "utf8");
+            fs.writeFileSync("deploy/release_manifest.json", jsonStr, "utf8");
+            fs.writeFileSync("deploy/releases/" + releaseSha + ".json", jsonStr, "utf8");
+            console.log("Verified fresh production release manifest generated successfully:");
+            console.log(jsonStr);
+          '
+
+      - name: Verify Live GHCR Images With Deployment Provenance Gate
+        shell: pwsh
+        env:
+          RELEASE_SHA: ${{ env.RELEASE_SHA }}
+          IMAGE_BACKEND: ${{ env.IMAGE_BACKEND }}
+          IMAGE_MIGRATOR: ${{ env.IMAGE_MIGRATOR }}
+          IMAGE_FRONTEND: ${{ env.IMAGE_FRONTEND }}
+          BACKEND_DIGEST: ${{ env.BACKEND_DIGEST }}
+          MIGRATOR_DIGEST: ${{ env.MIGRATOR_DIGEST }}
+          FRONTEND_DIGEST: ${{ env.FRONTEND_DIGEST }}
+          IMAGE_SOURCE: ${{ env.IMAGE_SOURCE }}
+          TARGET_MANIFEST_PATH: artifacts/release-proof/release_manifest.json
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          . ./scripts/deploy-with-rollback.ps1 -ExportFunctionsOnly
+          $provenanceParams = @{
+            ExpectedGitSha            = $env:RELEASE_SHA
+            TargetManifestPath        = $env:TARGET_MANIFEST_PATH
+            BackendImageTag           = "$($env:IMAGE_BACKEND):$($env:RELEASE_SHA)"
+            FrontendImageTag          = "$($env:IMAGE_FRONTEND):$($env:RELEASE_SHA)"
+            MigratorImageTag          = "$($env:IMAGE_MIGRATOR):$($env:RELEASE_SHA)"
+            ExpectedBackendDigest     = $env:BACKEND_DIGEST
+            ExpectedFrontendDigest    = $env:FRONTEND_DIGEST
+            ExpectedMigratorDigest    = $env:MIGRATOR_DIGEST
+            ExpectedSourceRepository  = $env:IMAGE_SOURCE
+            MaxManifestAgeHours       = 24
+            StrictManifestProvenance  = $true
+            RequireManifest           = $true
+            RequireImageLabels        = $true
+          }
+          $ok = Assert-ReleaseProvenance @provenanceParams
+          if (-not $ok) {
+            Write-Error "Assert-ReleaseProvenance returned falsy."
+            exit 1
+          }
+          Write-Host "Deploy orchestrator Assert-ReleaseProvenance passed against live GHCR @sha256 images [PASS]"
+
+      - name: Generate Release Checksums & Provenance Matrix
+        shell: pwsh
+        env:
+          RELEASE_SHA: ${{ env.RELEASE_SHA }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Set-StrictMode -Version Latest
+          & ./scripts/generate-release-checksums.ps1 -ArtifactsDir "artifacts/release-proof" -GitCommitSha $env:RELEASE_SHA
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "generate-release-checksums.ps1 failed with exit code $LASTEXITCODE"
+            exit $LASTEXITCODE
+          }
+
+      - name: Promote Stable Pointers Post-Verification & Post-Attestation
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          RELEASE_SHA: ${{ env.RELEASE_SHA }}
+          MASTER_HEAD_SHA: ${{ env.MASTER_HEAD_SHA }}
+          IMAGE_SOURCE: ${{ env.IMAGE_SOURCE }}
+          IMAGE_BACKEND: ${{ env.IMAGE_BACKEND }}
+          IMAGE_MIGRATOR: ${{ env.IMAGE_MIGRATOR }}
+          IMAGE_FRONTEND: ${{ env.IMAGE_FRONTEND }}
+          BACKEND_DIGEST: ${{ env.BACKEND_DIGEST }}
+          MIGRATOR_DIGEST: ${{ env.MIGRATOR_DIGEST }}
+          FRONTEND_DIGEST: ${{ env.FRONTEND_DIGEST }}
+          BACKEND_REPO_DIGEST: ${{ env.BACKEND_REPO_DIGEST }}
+          MIGRATOR_REPO_DIGEST: ${{ env.MIGRATOR_REPO_DIGEST }}
+          FRONTEND_REPO_DIGEST: ${{ env.FRONTEND_REPO_DIGEST }}
+        run: |
+          set -Eeuo pipefail
+          echo "All Trivy scans, SBOMs, registry provenance checks, manifest assertions, and GitHub attestations PASSED."
+          echo "Step 1: Enforcing monotonic promotion governance & capturing pre-promotion registry state..."
+          SNAPSHOT_FILE="artifacts/release-proof/pre-promotion-snapshot.json"
+          STATUS_FILE="artifacts/release-proof/stable-promotion-status.json"
+
+          node scripts/verify-image-provenance.js \
+            --mode=snapshot-promotion-state \
+            --git-sha="$RELEASE_SHA" \
+            --master-sha="$MASTER_HEAD_SHA" \
+            --backend-repo="$IMAGE_BACKEND" \
+            --migrator-repo="$IMAGE_MIGRATOR" \
+            --frontend-repo="$IMAGE_FRONTEND" \
+            --out="$SNAPSHOT_FILE"
+
+          PROMOTED_LIST=()
+
+          rollback_partial_promotion() {
+            echo "::error::PARTIAL PROMOTION FAILURE DETECTED! Restoring previously promoted registry pointers..."
+            for entry in "${PROMOTED_LIST[@]}"; do
+              r_repo="${entry%%|*}"
+              r_tag="${entry##*|}"
+              prev_digest=$(node -e '
+                const fs = require("fs");
+                const s = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const item = s.snapshot?.[process.argv[2]]?.[process.argv[3]];
+                if (item && item.exists && item.digest) console.log(item.digest);
+              ' "$SNAPSHOT_FILE" "$r_repo" "$r_tag")
+              if [ -n "$prev_digest" ]; then
+                echo "Reverting ${r_repo}:${r_tag} -> ${r_repo}@${prev_digest}..."
+                if ! docker buildx imagetools create -t "${r_repo}:${r_tag}" "${r_repo}@${prev_digest}"; then
+                  docker pull "${r_repo}@${prev_digest}" || true
+                  docker tag "${r_repo}@${prev_digest}" "${r_repo}:${r_tag}" || true
+                  docker push "${r_repo}:${r_tag}" || true
+                fi
+              else
+                echo "No prior ${r_repo}:${r_tag} pointer recorded in pre-promotion snapshot (new tag); manual cleanup note logged."
+              fi
+            done
+            node -e '
+              const fs = require("fs");
+              fs.writeFileSync(process.argv[1], JSON.stringify({
+                status: "ROLLED_BACK_ON_PARTIAL_FAILURE",
+                releaseSha: process.argv[2],
+                deploymentReferencePolicy: "IMMUTABLE_DIGEST_ONLY",
+                timestamp: new Date().toISOString(),
+                attemptedTags: process.argv.slice(3)
+              }, null, 2), "utf8");
+            ' "$STATUS_FILE" "$RELEASE_SHA" "${PROMOTED_LIST[@]}" || true
+          }
+
+          echo "Step 2: Pushing :latest and :stable tags with partial-failure compensation guard..."
+          PROMOTION_OK=true
+          for pair in \
+            "${BACKEND_REPO_DIGEST}|${IMAGE_BACKEND}" \
+            "${MIGRATOR_REPO_DIGEST}|${IMAGE_MIGRATOR}" \
+            "${FRONTEND_REPO_DIGEST}|${IMAGE_FRONTEND}"; do
+            REF="${pair%%|*}"
+            REPO="${pair##*|}"
+            for TAG in latest stable; do
+              if docker tag "$REF" "${REPO}:${TAG}" && docker push "${REPO}:${TAG}"; then
+                PROMOTED_LIST+=("${REPO}|${TAG}")
+              else
+                PROMOTION_OK=false
+                break 2
+              fi
+            done
+          done
+
+          if [ "$PROMOTION_OK" = "true" ]; then
+            echo "Step 3: Verifying :latest and :stable digests & labels DIRECTLY from GHCR registry..."
+            if ! node scripts/verify-image-provenance.js \
+              --mode=verify-registry-tags \
+              --git-sha="$RELEASE_SHA" \
+              --source="$IMAGE_SOURCE" \
+              --backend-repo="$IMAGE_BACKEND" \
+              --backend-digest="$BACKEND_DIGEST" \
+              --migrator-repo="$IMAGE_MIGRATOR" \
+              --migrator-digest="$MIGRATOR_DIGEST" \
+              --frontend-repo="$IMAGE_FRONTEND" \
+              --frontend-digest="$FRONTEND_DIGEST"; then
+              PROMOTION_OK=false
+            fi
+          fi
+
+          if [ "$PROMOTION_OK" != "true" ]; then
+            rollback_partial_promotion
+            exit 1
+          fi
+
+          cp artifacts/release-proof/release_manifest.json artifacts/release-proof/stable.json
+          node scripts/verify-image-provenance.js \
+            --mode=manifest-only \
+            --git-sha="$RELEASE_SHA" \
+            --source="$IMAGE_SOURCE" \
+            --manifest="artifacts/release-proof/stable.json" \
+            --backend-repo="$IMAGE_BACKEND" \
+            --backend-digest="$BACKEND_DIGEST" \
+            --migrator-repo="$IMAGE_MIGRATOR" \
+            --migrator-digest="$MIGRATOR_DIGEST" \
+            --frontend-repo="$IMAGE_FRONTEND" \
+            --frontend-digest="$FRONTEND_DIGEST"
+
+          node -e '
+            const fs = require("fs");
+            fs.writeFileSync(process.argv[1], JSON.stringify({
+              status: "PROMOTED_VERIFIED",
+              releaseSha: process.argv[2],
+              deploymentReferencePolicy: "IMMUTABLE_DIGEST_ONLY",
+              verifiedRegistryTags: ["latest", "stable"],
+              timestamp: new Date().toISOString()
+            }, null, 2), "utf8");
+          ' "$STATUS_FILE" "$RELEASE_SHA"
+          echo "Stable pointers promoted & verified directly from GHCR registry ONLY after full verification & attestation [PASS]"
 
       - name: Upload Complete Production Release Evidence Proofs
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
         with:
           name: production-release-proof
           path: |
-            deploy/release_manifest.json
-            deploy/releases/
             artifacts/sbom/
             artifacts/release-proof/
           if-no-files-found: error

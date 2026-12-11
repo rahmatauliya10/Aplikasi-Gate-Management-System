@@ -82,6 +82,8 @@ $TargetPaths = @(
     "scripts\gms-health-monitor.ps1",
     "scripts\gms-production-restore.ps1",
     "scripts\deploy-with-rollback.ps1",
+    "scripts\verify-image-provenance.js",
+    "scripts\test-image-provenance.js",
     "scripts\run-nas-restore-drill.ps1",
     "scripts\run-cold-boot-test.ps1",
     "scripts\run-restore-failure-drill.ps1",
@@ -92,7 +94,8 @@ $ChecksumLines = [System.Collections.Generic.List[string]]::new()
 $ManifestEntries = [ordered]@{}
 
 foreach ($RelPath in $TargetPaths) {
-    [string]$FullPath = Join-Path -Path $ProjectRootDir -ChildPath $RelPath
+    [string]$NativeRelPath = $RelPath.Replace('\', [System.IO.Path]::DirectorySeparatorChar)
+    [string]$FullPath = Join-Path -Path $ProjectRootDir -ChildPath $NativeRelPath
     if (Test-Path -Path $FullPath -PathType Leaf) {
         $Hash = (Get-FileHash -Path $FullPath -Algorithm SHA256).Hash.ToLower()
         $ChecksumLines.Add("$Hash  $RelPath")
@@ -105,7 +108,7 @@ foreach ($RelPath in $TargetPaths) {
 }
 
 # Scan SQL migrations
-$MigrationDir = Join-Path -Path $ProjectRootDir -ChildPath "backend\prisma\migrations"
+$MigrationDir = [System.IO.Path]::Combine($ProjectRootDir, "backend", "prisma", "migrations")
 if (Test-Path -Path $MigrationDir) {
     $SqlFiles = Get-ChildItem -Path $MigrationDir -Filter "migration.sql" -Recurse
     foreach ($Sql in $SqlFiles) {
