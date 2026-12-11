@@ -515,6 +515,74 @@ async function verifyPromotedTagsAgainstRegistry({
   return results;
 }
 
+/**
+ * Post-Compensation Rollback Registry Verification:
+ * Directly queries the remote OCI registry to confirm every previously existing
+ * mutated pointer (:latest / :stable) was cleanly reverted back to its exact
+ * pre-promotion immutable digest. Fails closed if any pointer did not revert.
+ */
+async function verifyRollbackRegistryTags({
+  targets,
+  snapshot,
+  inspector = inspectRegistryTagDirect
+}) {
+  const report = [];
+  const failures = [];
+
+  for (const entry of targets) {
+    const { imageRepo, tag } = entry;
+    const prev = snapshot && snapshot[imageRepo] && snapshot[imageRepo][tag];
+    if (!prev || !prev.exists || !prev.digest) {
+      report.push({
+        imageRepo,
+        tag,
+        status: 'NEW_TAG_NO_PRIOR_DIGEST',
+        expectedRollbackDigest: null,
+        actualRegistryDigest: null,
+        reverted: null
+      });
+      continue;
+    }
+
+    const expectedRollbackDigest = assertSha256Digest(prev.digest, `${imageRepo}:${tag} prior digest`);
+    const live = await inspector({ imageRepo, tag });
+    if (!live || !live.exists || !live.digest) {
+      failures.push(`${imageRepo}:${tag} missing in registry after rollback (expected ${expectedRollbackDigest})`);
+      report.push({
+        imageRepo,
+        tag,
+        status: 'ROLLBACK_MISSING_TAG',
+        expectedRollbackDigest,
+        actualRegistryDigest: null,
+        reverted: false
+      });
+      continue;
+    }
+
+    const actualDigest = assertSha256Digest(live.digest, `${imageRepo}:${tag} post-rollback digest`);
+    const reverted = actualDigest === expectedRollbackDigest;
+    if (!reverted) {
+      failures.push(`${imageRepo}:${tag} registry digest [${actualDigest}] !== prior rollback digest [${expectedRollbackDigest}]`);
+    }
+    report.push({
+      imageRepo,
+      tag,
+      status: reverted ? 'REVERTED_VERIFIED' : 'ROLLBACK_DIGEST_MISMATCH',
+      expectedRollbackDigest,
+      actualRegistryDigest: actualDigest,
+      reverted
+    });
+  }
+
+  if (failures.length > 0) {
+    throw new Error(
+      `CRITICAL ROLLBACK VERIFICATION FAILURE: One or more registry pointers failed post-compensation verification: ${failures.join('; ')}`
+    );
+  }
+
+  return report;
+}
+
 function parseArgs(argv) {
   const args = {};
   for (let i = 2; i < argv.length; i += 1) {
@@ -665,6 +733,40 @@ async function main() {
     return;
   }
 
+  if (mode === 'verify-rollback-tags') {
+    const snapRaw = fs.readFileSync(args.snapshot, 'utf8');
+    const snapObj = JSON.parse(snapRaw);
+    const snapshot = snapObj.snapshot || snapObj;
+    const rawTargets = (args.targets || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .map((pair) => {
+        const [imageRepo, tag] = pair.split('|');
+        return { imageRepo, tag };
+      });
+    const report = await verifyRollbackRegistryTags({ targets: rawTargets, snapshot });
+    if (args.out) {
+      fs.writeFileSync(
+        args.out,
+        JSON.stringify(
+          {
+            status: 'ROLLED_BACK_VERIFIED',
+            releaseSha: expectedSha || '',
+            deploymentReferencePolicy: 'IMMUTABLE_DIGEST_ONLY',
+            timestamp: new Date().toISOString(),
+            rollbackVerifications: report
+          },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    }
+    console.log('[REGISTRY ROLLBACK VERIFICATION PASS]', JSON.stringify(report, null, 2));
+    return;
+  }
+
   throw new Error(`Unknown mode: ${mode}`);
 }
 
@@ -689,5 +791,6 @@ module.exports = {
   verifyLocalImages,
   verifyPublishedDigestImages,
   inspectRegistryTagDirect,
-  verifyPromotedTagsAgainstRegistry
+  verifyPromotedTagsAgainstRegistry,
+  verifyRollbackRegistryTags
 };

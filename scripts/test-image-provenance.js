@@ -25,7 +25,8 @@ const {
   verifyLocalImages,
   verifyPublishedDigestImages,
   assertPromotionNotStale,
-  verifyPromotedTagsAgainstRegistry
+  verifyPromotedTagsAgainstRegistry,
+  verifyRollbackRegistryTags
 } = require('./verify-image-provenance');
 
 const SHA_A = 'ce7be86273d1adb00994feee278d092edb9e1376';
@@ -476,6 +477,58 @@ async function runAsyncRegistryTests() {
   });
   assert.strictEqual(promotedOk['ghcr.io/rahmatauliya10/gms-backend'].latest.digest, DIGEST_A);
   assert.strictEqual(promotedOk['ghcr.io/rahmatauliya10/gms-frontend'].stable.digest, DIGEST_A);
+
+  // 9g..9i (Fase 1): Post-compensation rollback registry verification tests
+  const rbSnapshot = {
+    'ghcr.io/rahmatauliya10/gms-backend': {
+      latest: { exists: true, digest: DIGEST_B },
+      stable: { exists: true, digest: DIGEST_B }
+    },
+    'ghcr.io/rahmatauliya10/gms-frontend': {
+      latest: { exists: false, digest: null }
+    }
+  };
+  const rbTargets = [
+    { imageRepo: 'ghcr.io/rahmatauliya10/gms-backend', tag: 'latest' },
+    { imageRepo: 'ghcr.io/rahmatauliya10/gms-backend', tag: 'stable' },
+    { imageRepo: 'ghcr.io/rahmatauliya10/gms-frontend', tag: 'latest' }
+  ];
+
+  await expectRejectsAsync(
+    () =>
+      verifyRollbackRegistryTags({
+        targets: rbTargets,
+        snapshot: rbSnapshot,
+        inspector: async ({ tag }) => ({
+          exists: true,
+          digest: tag === 'stable' ? DIGEST_A : DIGEST_B,
+          labels: validLabels
+        })
+      }),
+    /CRITICAL ROLLBACK VERIFICATION FAILURE.*DIGEST_MISMATCH|registry digest/i,
+    '9g. Fase1 Reject compensation rollback when :stable still points to failed new digest'
+  );
+
+  await expectRejectsAsync(
+    () =>
+      verifyRollbackRegistryTags({
+        targets: rbTargets,
+        snapshot: rbSnapshot,
+        inspector: async () => ({ exists: false, digest: null, labels: {} })
+      }),
+    /CRITICAL ROLLBACK VERIFICATION FAILURE.*missing in registry/i,
+    '9h. Fase1 Reject compensation rollback when tag is missing in registry'
+  );
+
+  const rbReport = await verifyRollbackRegistryTags({
+    targets: rbTargets,
+    snapshot: rbSnapshot,
+    inspector: async () => ({ exists: true, digest: DIGEST_B, labels: validLabels })
+  });
+  assert.strictEqual(rbReport[0].status, 'REVERTED_VERIFIED');
+  assert.strictEqual(rbReport[1].reverted, true);
+  assert.strictEqual(rbReport[2].status, 'NEW_TAG_NO_PRIOR_DIGEST');
+  console.log('  [PASS] 9i. Fase1 Compensation rollback registry verification passed cleanly.');
 
   // Positive local + post-publish + manifest assertions
   const localRes = verifyLocalImages({

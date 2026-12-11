@@ -494,7 +494,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Set-StrictMode -Version Latest
-          & ./scripts/generate-release-checksums.ps1 -ArtifactsDir "artifacts/release-proof" -GitCommitSha $env:RELEASE_SHA
+          $global:LASTEXITCODE = 0
+          & ./scripts/generate-release-checksums.ps1 -ArtifactsDir "artifacts/release-proof" -GitCommitSha $env:RELEASE_SHA -StrictMissingTargets
           if ($LASTEXITCODE -ne 0) {
             Write-Error "generate-release-checksums.ps1 failed with exit code $LASTEXITCODE"
             exit $LASTEXITCODE
@@ -536,6 +537,7 @@ jobs:
 
           rollback_partial_promotion() {
             echo "::error::PARTIAL PROMOTION FAILURE DETECTED! Restoring previously promoted registry pointers..."
+            ROLLBACK_PUSH_FAILED=0
             for entry in "${PROMOTED_LIST[@]}"; do
               r_repo="${entry%%|*}"
               r_tag="${entry##*|}"
@@ -548,24 +550,35 @@ jobs:
               if [ -n "$prev_digest" ]; then
                 echo "Reverting ${r_repo}:${r_tag} -> ${r_repo}@${prev_digest}..."
                 if ! docker buildx imagetools create -t "${r_repo}:${r_tag}" "${r_repo}@${prev_digest}"; then
-                  docker pull "${r_repo}@${prev_digest}" || true
-                  docker tag "${r_repo}@${prev_digest}" "${r_repo}:${r_tag}" || true
-                  docker push "${r_repo}:${r_tag}" || true
+                  if ! (docker pull "${r_repo}@${prev_digest}" && docker tag "${r_repo}@${prev_digest}" "${r_repo}:${r_tag}" && docker push "${r_repo}:${r_tag}"); then
+                    echo "::error::Failed reverting ${r_repo}:${r_tag} back to ${prev_digest}"
+                    ROLLBACK_PUSH_FAILED=1
+                  fi
                 fi
               else
                 echo "No prior ${r_repo}:${r_tag} pointer recorded in pre-promotion snapshot (new tag); manual cleanup note logged."
               fi
             done
-            node -e '
-              const fs = require("fs");
-              fs.writeFileSync(process.argv[1], JSON.stringify({
-                status: "ROLLED_BACK_ON_PARTIAL_FAILURE",
-                releaseSha: process.argv[2],
-                deploymentReferencePolicy: "IMMUTABLE_DIGEST_ONLY",
-                timestamp: new Date().toISOString(),
-                attemptedTags: process.argv.slice(3)
-              }, null, 2), "utf8");
-            ' "$STATUS_FILE" "$RELEASE_SHA" "${PROMOTED_LIST[@]}" || true
+
+            TARGETS_CSV=$(IFS=,; echo "${PROMOTED_LIST[*]}")
+            if ! node scripts/verify-image-provenance.js \
+              --mode=verify-rollback-tags \
+              --git-sha="$RELEASE_SHA" \
+              --snapshot="$SNAPSHOT_FILE" \
+              --targets="$TARGETS_CSV" \
+              --out="$STATUS_FILE" || [ "$ROLLBACK_PUSH_FAILED" -ne 0 ]; then
+              node -e '
+                const fs = require("fs");
+                fs.writeFileSync(process.argv[1], JSON.stringify({
+                  status: "ROLLBACK_INCOMPLETE_CRITICAL",
+                  releaseSha: process.argv[2],
+                  deploymentReferencePolicy: "IMMUTABLE_DIGEST_ONLY",
+                  timestamp: new Date().toISOString(),
+                  attemptedTags: process.argv.slice(3)
+                }, null, 2), "utf8");
+              ' "$STATUS_FILE" "$RELEASE_SHA" "${PROMOTED_LIST[@]}" || true
+              echo "::error::CRITICAL: Partial promotion compensation rollback verification FAILED!"
+            fi
           }
 
           echo "Step 2: Pushing :latest and :stable tags with partial-failure compensation guard..."
