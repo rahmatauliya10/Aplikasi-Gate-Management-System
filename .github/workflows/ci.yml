@@ -602,6 +602,12 @@ jobs:
           set -Eeuo pipefail
           node scripts/test-image-provenance.js
 
+      - name: Execute Dual-Runtime Spec Parity & Dual-Runtime Adapter Gate (Linux pwsh)
+        run: |
+          set -Eeuo pipefail
+          node scripts/test-runtime-parity.js
+          pwsh -ExecutionPolicy Bypass -File scripts/test-dual-runtime-adapter.ps1
+
       - name: Execute PostgreSQL Multi-Version Compatibility Suite (MERGE-04)
         run: |
           set -Eeuo pipefail

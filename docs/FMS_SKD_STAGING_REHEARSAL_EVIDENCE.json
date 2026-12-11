@@ -1,0 +1,63 @@
+{
+  "rehearsalId": "43805d",
+  "executedAtUtc": "2026-12-11T04:07:19.9141677Z",
+  "runtimeMode": "DockerCli",
+  "hostEnvironment": {
+    "osCaption": "Microsoft Windows 11 Pro",
+    "osBuild": "26100",
+    "smartAppControlPolicyState": 0,
+    "sacActiveOnThisStagingHost": false,
+    "dockerVersion": "29.9.3-rd|29.9.2",
+    "rdctlVersion": "rdctl client version: v1.25.0, targeting server version: v1",
+    "dockerExeSignatureStatus": "Valid",
+    "dockerExeSigner": "OID.1.3.6.1.4.1.311.60.2.1.3=US, OID.1.3.6.1.4.1.311.60.2.1.2=Massachusetts, OID.2.5.4.15=Private Organization, CN=SUSE LLC, SERIALNUMBER=001073307, O=SUSE LLC, L=Provo, S=Utah, C=US",
+    "dockerComposeSigStatus": "NotSigned"
+  },
+  "isolationScope": {
+    "projectName": "gms_fmsskd_stg_43805d",
+    "httpPort": 18080,
+    "volumes": [
+      "gms_fmsskd_stg_43805d_pgdata",
+      "gms_fmsskd_stg_43805d_audit_logs",
+      "gms_fmsskd_stg_43805d_uploads",
+      "gms_fmsskd_stg_43805d_backups_local"
+    ],
+    "splitMigMount": "C:\\Users\\PLANT03\\AppData\\Local\\Temp\\gms_fmsskd_stg_43805d\\backups\\local",
+    "prodUntouched": true
+  },
+  "stages": {
+    "preflightAndPlan": {
+      "passed": true,
+      "durationMs": 26114,
+      "containerMutated": false,
+      "httpDowntimeMs": 0
+    },
+    "forwardDeployment": {
+      "passed": true,
+      "totalDurationMs": 43307,
+      "measuredHttpDownMs": 28206,
+      "httpProbeFailures": 16,
+      "totalHttpProbes": 90,
+      "postgresRecreated": false,
+      "dbSentinelPersisted": true,
+      "uploadFilePersisted": true,
+      "backendHostPortClosed": true,
+      "snapshotSanitized": true
+    },
+    "postMigrationRollbackTo8050dc6": {
+      "passed": true,
+      "totalDurationMs": 31893,
+      "measuredHttpDownMs": 17469,
+      "httpProbeFailures": 8,
+      "forwardSchemaUndone": true,
+      "baselineDataIntact": true
+    },
+    "watchdogAndRecovery": {
+      "watchdogBlockedDuringFreeze": true,
+      "watchdogColdBootRecovered": true,
+      "coldBootRecoveryMs": 25755,
+      "postRecoveryHttpStatus": 200
+    }
+  },
+  "overallPassed": true
+}
