@@ -1,0 +1,213 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System/deploy/runtime/gms-production.runtime.schema.json",
+  "title": "GMS Production Declarative Runtime Specification",
+  "description": "Schema for Compose-free DockerCli and Compose dual-runtime GMS production orchestration.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "projectName",
+    "gateway",
+    "networks",
+    "volumes",
+    "services"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "string",
+      "const": "1.0.0"
+    },
+    "environmentId": {
+      "type": "string",
+      "minLength": 3
+    },
+    "projectName": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$"
+    },
+    "composeFileReference": {
+      "type": "string"
+    },
+    "envFile": {
+      "type": "string",
+      "minLength": 1
+    },
+    "gateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mode", "httpPort", "requireNginx", "internalBackendPort"],
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["nginx-proxy-http-8080", "nginx-proxy-tls-and-8080", "frontend-http-8080"]
+        },
+        "httpPort": {
+          "type": "integer",
+          "minimum": 80,
+          "maximum": 65535
+        },
+        "httpsPort": {
+          "type": ["integer", "null"]
+        },
+        "requireNginx": {
+          "type": "boolean"
+        },
+        "internalBackendPort": {
+          "type": "integer",
+          "const": 3001
+        },
+        "exposeBackendPortToHost": {
+          "type": "boolean",
+          "const": false
+        },
+        "exposePostgresPortToHost": {
+          "type": "boolean",
+          "const": false
+        }
+      }
+    },
+    "networks": {
+      "type": "object",
+      "required": ["db-net", "proxy-net"],
+      "additionalProperties": false,
+      "properties": {
+        "db-net": {
+          "type": "object",
+          "required": ["name", "driver", "internal"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "driver": { "type": "string", "const": "bridge" },
+            "internal": { "type": "boolean", "const": true }
+          }
+        },
+        "proxy-net": {
+          "type": "object",
+          "required": ["name", "driver", "internal"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1 },
+            "driver": { "type": "string", "const": "bridge" },
+            "internal": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "volumes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["type", "source", "protected"],
+        "properties": {
+          "type": { "type": "string", "enum": ["volume", "bind"] },
+          "source": { "type": "string", "minLength": 1 },
+          "external": { "type": "boolean" },
+          "protected": { "type": "boolean" }
+        }
+      }
+    },
+    "services": {
+      "type": "object",
+      "required": ["postgres", "migrator", "backend", "frontend"],
+      "additionalProperties": false,
+      "properties": {
+        "postgres": { "$ref": "#/$defs/postgresService" },
+        "migrator": { "$ref": "#/$defs/migratorService" },
+        "backend": { "$ref": "#/$defs/appService" },
+        "frontend": { "$ref": "#/$defs/appService" },
+        "nginx-proxy": { "$ref": "#/$defs/appService" }
+      }
+    }
+  },
+  "$defs": {
+    "mountSpec": {
+      "type": "object",
+      "required": ["volumeKey", "target", "readOnly"],
+      "properties": {
+        "volumeKey": { "type": "string", "minLength": 1 },
+        "target": { "type": "string", "pattern": "^/" },
+        "readOnly": { "type": "boolean" }
+      }
+    },
+    "healthcheckSpec": {
+      "type": "object",
+      "required": ["test", "intervalSec", "timeoutSec", "retries", "startPeriodSec"],
+      "properties": {
+        "test": { "type": "array", "items": { "type": "string" }, "minItems": 2 },
+        "intervalSec": { "type": "integer", "minimum": 1 },
+        "timeoutSec": { "type": "integer", "minimum": 1 },
+        "retries": { "type": "integer", "minimum": 1 },
+        "startPeriodSec": { "type": "integer", "minimum": 0 }
+      }
+    },
+    "loggingSpec": {
+      "type": "object",
+      "required": ["driver", "maxSize", "maxFile"],
+      "properties": {
+        "driver": { "type": "string", "const": "json-file" },
+        "maxSize": { "type": "string" },
+        "maxFile": { "type": "string" }
+      }
+    },
+    "postgresService": {
+      "type": "object",
+      "required": ["containerName", "image", "networks", "ports", "mounts", "restartPolicy", "protected"],
+      "properties": {
+        "containerName": { "type": "string", "minLength": 1 },
+        "image": { "type": "string", "minLength": 1 },
+        "networks": { "type": "array", "items": { "const": "db-net" }, "minItems": 1, "maxItems": 1 },
+        "ports": { "type": "array", "maxItems": 0 },
+        "mounts": { "type": "array", "items": { "$ref": "#/$defs/mountSpec" }, "minItems": 1 },
+        "restartPolicy": { "type": "string", "enum": ["unless-stopped", "always"] },
+        "protected": { "type": "boolean", "const": true }
+      }
+    },
+    "migratorService": {
+      "type": "object",
+      "required": ["containerName", "repository", "networks", "ports", "mounts", "restartPolicy", "user", "securityOpt", "capDrop"],
+      "properties": {
+        "containerName": { "type": "string", "minLength": 1 },
+        "repository": { "type": "string", "minLength": 1 },
+        "networks": { "type": "array", "items": { "const": "db-net" }, "minItems": 1, "maxItems": 1 },
+        "ports": { "type": "array", "maxItems": 0 },
+        "mounts": { "type": "array", "items": { "$ref": "#/$defs/mountSpec" }, "minItems": 1 },
+        "restartPolicy": { "type": "string", "const": "no" },
+        "user": { "type": "string", "minLength": 1 },
+        "securityOpt": { "type": "array", "contains": { "const": "no-new-privileges:true" } },
+        "capDrop": { "type": "array", "contains": { "const": "ALL" } },
+        "environment": { "type": "object" },
+        "forbiddenEnvKeys": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "appService": {
+      "type": "object",
+      "required": ["containerName", "networks", "mounts", "restartPolicy", "securityOpt", "capDrop", "healthcheck", "logging"],
+      "properties": {
+        "containerName": { "type": "string", "minLength": 1 },
+        "repository": { "type": "string" },
+        "image": { "type": "string" },
+        "networks": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "networkAliases": { "type": "object" },
+        "ports": { "type": "array", "items": { "type": "string" } },
+        "mounts": { "type": "array", "items": { "$ref": "#/$defs/mountSpec" } },
+        "restartPolicy": { "type": "string", "enum": ["unless-stopped", "always"] },
+        "user": { "type": "string" },
+        "securityOpt": { "type": "array", "contains": { "const": "no-new-privileges:true" } },
+        "capDrop": { "type": "array", "contains": { "const": "ALL" } },
+        "capAdd": { "type": "array", "items": { "type": "string" } },
+        "command": { "type": "array", "items": { "type": "string" } },
+        "resources": {
+          "type": "object",
+          "required": ["cpus", "memory"],
+          "properties": {
+            "cpus": { "type": "string" },
+            "memory": { "type": "string" },
+            "memoryReservation": { "type": "string" }
+          }
+        },
+        "healthcheck": { "$ref": "#/$defs/healthcheckSpec" },
+        "logging": { "$ref": "#/$defs/loggingSpec" },
+        "environment": { "type": "object" }
+      }
+    }
+  }
+}

@@ -1,0 +1,1033 @@
+# ==============================================================================
+# GMS Dual-Runtime Common Module (PS 5.1 & PowerShell 7+ Compatible)
+# ==============================================================================
+# Provides declarative runtime specification validation, explicit adapter
+# selection (fail-closed, zero silent fallback), shared deployment locks,
+# secret-sanitized ACL-restricted rollback snapshots, crash-recovery ledgers,
+# protected volume/postgres validation, and preflight/plan helpers.
+# ==============================================================================
+
+Set-StrictMode -Version Latest
+
+function Test-GmsIsWindows {
+    if ($PSVersionTable.PSEdition -eq 'Desktop') { return $true }
+    if ($env:OS -and $env:OS -match 'Windows') { return $true }
+    if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) { return $true }
+    return $false
+}
+
+function Get-GmsFirstJsonItem {
+    param([Parameter(Mandatory = $false)][string]$JsonText = '')
+    if ([string]::IsNullOrWhiteSpace($JsonText)) { return $null }
+    $parsed = $JsonText | ConvertFrom-Json
+    while ($parsed -is [System.Array]) {
+        if ($parsed.Length -eq 0) { return $null }
+        $parsed = $parsed[0]
+    }
+    return $parsed
+}
+
+function ConvertTo-GmsNormalizedBindPath {
+    param([Parameter(Mandatory = $false)][string]$BindPath = '')
+    if ([string]::IsNullOrWhiteSpace($BindPath)) { return '' }
+    $p = $BindPath.Trim().Replace('\', '/').TrimEnd('/')
+    if ($p -match '^/(?:host_mnt|mnt)/([a-zA-Z])/(.*)$') {
+        $drive = $Matches[1].ToLowerInvariant()
+        $rest = $Matches[2]
+        return "${drive}:/$rest".ToLowerInvariant()
+    }
+    if ($p -match '^([a-zA-Z]):/(.*)$') {
+        $drive = $Matches[1].ToLowerInvariant()
+        $rest = $Matches[2]
+        return "${drive}:/$rest".ToLowerInvariant()
+    }
+    return $p.ToLowerInvariant()
+}
+
+function ConvertFrom-GmsHashtable {
+    param([Parameter(Mandatory = $false)]$InputObject)
+    if ($null -eq $InputObject) { return $null }
+    if ($InputObject -is [System.Collections.IDictionary]) {
+        $out = [ordered]@{}
+        foreach ($k in $InputObject.Keys) {
+            $out[$k] = ConvertFrom-GmsHashtable -InputObject $InputObject[$k]
+        }
+        return $out
+    }
+    if ($InputObject -is [PSCustomObject]) {
+        $out = [ordered]@{}
+        foreach ($prop in $InputObject.PSObject.Properties) {
+            $out[$prop.Name] = ConvertFrom-GmsHashtable -InputObject $prop.Value
+        }
+        return $out
+    }
+    if ($InputObject -is [System.Collections.IEnumerable] -and -not ($InputObject -is [string])) {
+        $list = New-Object System.Collections.Generic.List[object]
+        foreach ($item in $InputObject) {
+            [void]$list.Add((ConvertFrom-GmsHashtable -InputObject $item))
+        }
+        return ,([object[]]$list.ToArray())
+    }
+    return $InputObject
+}
+
+function Read-GmsDotEnv {
+    param(
+        [Parameter(Mandatory = $true)][string]$EnvFilePath
+    )
+    $map = [ordered]@{}
+    if (-not (Test-Path -LiteralPath $EnvFilePath -PathType Leaf)) {
+        return $map
+    }
+    $lines = Get-Content -LiteralPath $EnvFilePath -Encoding UTF8
+    foreach ($rawLine in $lines) {
+        if ($null -eq $rawLine) { continue }
+        $line = $rawLine.Trim()
+        if ([string]::IsNullOrWhiteSpace($line) -or $line.StartsWith("#")) { continue }
+        if ($line.StartsWith("export ")) { $line = $line.Substring(7).Trim() }
+        $eqIdx = $line.IndexOf("=")
+        if ($eqIdx -le 0) { continue }
+        $key = $line.Substring(0, $eqIdx).Trim()
+        $val = $line.Substring($eqIdx + 1).Trim()
+        if ($val.Length -ge 2) {
+            if (($val.StartsWith('"') -and $val.EndsWith('"')) -or ($val.StartsWith("'") -and $val.EndsWith("'"))) {
+                $val = $val.Substring(1, $val.Length - 2)
+            }
+        }
+        $map[$key] = $val
+    }
+    return $map
+}
+
+function Resolve-GmsPlaceholders {
+    param(
+        [Parameter(Mandatory = $false)][string]$Value = "",
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$EnvMap = @{},
+        [Parameter(Mandatory = $false)][switch]$AllowUnresolved
+    )
+    if ([string]::IsNullOrEmpty($Value)) { return $Value }
+    $resolved = [regex]::Replace($Value, '\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}', {
+        param($m)
+        $varName = $m.Groups[1].Value
+        $hasDefault = $m.Groups[2].Success
+        $defaultVal = if ($hasDefault) { $m.Groups[2].Value } else { $null }
+        $procVal = [System.Environment]::GetEnvironmentVariable($varName)
+        if (-not [string]::IsNullOrEmpty($procVal)) { return $procVal }
+        if ($EnvMap -and $EnvMap.Contains($varName) -and -not [string]::IsNullOrEmpty([string]$EnvMap[$varName])) {
+            return [string]$EnvMap[$varName]
+        }
+        if ($hasDefault) { return $defaultVal }
+        if ($AllowUnresolved) { return $m.Value }
+        throw "Unresolved runtime specification variable `${$varName}` in '$Value'."
+    })
+    return $resolved
+}
+
+function Resolve-GmsMountHostSource {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$VolumeDef,
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$EnvMap = @{},
+        [Parameter(Mandatory = $false)][switch]$AllowUnresolved
+    )
+    $rawSource = [string]$VolumeDef['source']
+    $expanded = Resolve-GmsPlaceholders -Value $rawSource -EnvMap $EnvMap -AllowUnresolved:$AllowUnresolved
+    if ([string]$VolumeDef['type'] -eq 'bind') {
+        if ($expanded -match '^\$\{[^}]+\}') {
+            return $expanded
+        }
+        if (-not [System.IO.Path]::IsPathRooted($expanded)) {
+            $normRel = $expanded.TrimStart('.').TrimStart('/', '\')
+            if ([string]::IsNullOrWhiteSpace($normRel)) {
+                return [System.IO.Path]::GetFullPath($WorkspaceRoot)
+            }
+            return [System.IO.Path]::GetFullPath((Join-Path -Path $WorkspaceRoot -ChildPath $normRel))
+        }
+        return [System.IO.Path]::GetFullPath($expanded)
+    }
+    return $expanded
+}
+
+function Test-GmsRuntimeSpecificationSchema {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec
+    )
+    $errors = New-Object System.Collections.Generic.List[string]
+
+    $requiredTop = @('schemaVersion', 'projectName', 'gateway', 'networks', 'volumes', 'services')
+    foreach ($req in $requiredTop) {
+        if (-not $Spec.Contains($req) -or $null -eq $Spec[$req]) {
+            $errors.Add("Missing required root field '$req'.")
+        }
+    }
+
+    $allowedTop = @('schemaVersion', 'environmentId', 'projectName', 'composeFileReference', 'envFile', 'gateway', 'networks', 'volumes', 'services')
+    foreach ($k in $Spec.Keys) {
+        if ($allowedTop -notcontains $k) {
+            $errors.Add("Unexpected top-level property '$k' (additionalProperties=false).")
+        }
+    }
+
+    if ($Spec.Contains('schemaVersion') -and ([string]$Spec['schemaVersion'] -ne '1.0.0')) {
+        $errors.Add("schemaVersion must equal '1.0.0', got '$($Spec['schemaVersion'])'.")
+    }
+    if ($Spec.Contains('projectName') -and ([string]$Spec['projectName'] -notmatch '^[a-z0-9][a-z0-9_-]*$')) {
+        $errors.Add("projectName '$($Spec['projectName'])' violates pattern '^[a-z0-9][a-z0-9_-]*$'.")
+    }
+
+    if ($Spec.Contains('gateway') -and $Spec['gateway'] -is [System.Collections.IDictionary]) {
+        $gw = $Spec['gateway']
+        $validModes = @('nginx-proxy-http-8080', 'nginx-proxy-tls-and-8080', 'frontend-http-8080')
+        if (-not $gw.Contains('mode') -or ($validModes -notcontains [string]$gw['mode'])) {
+            $errors.Add("gateway.mode must be one of: $($validModes -join ', ').")
+        }
+        if (-not $gw.Contains('httpPort') -or ([int]$gw['httpPort'] -lt 80) -or ([int]$gw['httpPort'] -gt 65535)) {
+            $errors.Add("gateway.httpPort must be an integer between 80 and 65535.")
+        }
+        if (-not $gw.Contains('internalBackendPort') -or ([int]$gw['internalBackendPort'] -ne 3001)) {
+            $errors.Add("gateway.internalBackendPort must equal 3001.")
+        }
+        if ($gw.Contains('exposeBackendPortToHost') -and [bool]$gw['exposeBackendPortToHost']) {
+            $errors.Add("Security invariant violated: gateway.exposeBackendPortToHost must be false.")
+        }
+        if ($gw.Contains('exposePostgresPortToHost') -and [bool]$gw['exposePostgresPortToHost']) {
+            $errors.Add("Security invariant violated: gateway.exposePostgresPortToHost must be false.")
+        }
+        $gwAllowed = @('mode', 'httpPort', 'httpsPort', 'requireNginx', 'internalBackendPort', 'exposeBackendPortToHost', 'exposePostgresPortToHost')
+        foreach ($gk in $gw.Keys) {
+            if ($gwAllowed -notcontains $gk) { $errors.Add("Unexpected gateway property '$gk'.") }
+        }
+    }
+
+    if ($Spec.Contains('networks') -and $Spec['networks'] -is [System.Collections.IDictionary]) {
+        $nets = $Spec['networks']
+        foreach ($reqNet in @('db-net', 'proxy-net')) {
+            if (-not $nets.Contains($reqNet)) {
+                $errors.Add("networks must define '$reqNet'.")
+            }
+        }
+        foreach ($nk in $nets.Keys) {
+            if (@('db-net', 'proxy-net') -notcontains $nk) {
+                $errors.Add("Unexpected network '$nk' (only db-net and proxy-net allowed).")
+            }
+        }
+        if ($nets.Contains('db-net')) {
+            $dbNet = $nets['db-net']
+            if ([string]$dbNet['driver'] -ne 'bridge') { $errors.Add("networks.db-net.driver must be 'bridge'.") }
+            if (-not $dbNet.Contains('internal') -or -not [bool]$dbNet['internal']) {
+                $errors.Add("Security invariant violated: networks.db-net.internal must be true.")
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$dbNet['name'])) { $errors.Add("networks.db-net.name is required.") }
+        }
+        if ($nets.Contains('proxy-net')) {
+            $pxNet = $nets['proxy-net']
+            if ([string]$pxNet['driver'] -ne 'bridge') { $errors.Add("networks.proxy-net.driver must be 'bridge'.") }
+            if ([string]::IsNullOrWhiteSpace([string]$pxNet['name'])) { $errors.Add("networks.proxy-net.name is required.") }
+        }
+    }
+
+    $volKeys = @()
+    if ($Spec.Contains('volumes') -and $Spec['volumes'] -is [System.Collections.IDictionary]) {
+        $volKeys = @($Spec['volumes'].Keys)
+        foreach ($vk in $volKeys) {
+            $vDef = $Spec['volumes'][$vk]
+            if (@('volume', 'bind') -notcontains [string]$vDef['type']) {
+                $errors.Add("volumes.$vk.type must be 'volume' or 'bind'.")
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$vDef['source'])) {
+                $errors.Add("volumes.$vk.source must be non-empty.")
+            }
+            if (-not $vDef.Contains('protected')) {
+                $errors.Add("volumes.$vk.protected boolean is required.")
+            }
+        }
+    }
+
+    if ($Spec.Contains('services') -and $Spec['services'] -is [System.Collections.IDictionary]) {
+        $svcs = $Spec['services']
+        foreach ($reqSvc in @('postgres', 'migrator', 'backend', 'frontend')) {
+            if (-not $svcs.Contains($reqSvc)) {
+                $errors.Add("services must define '$reqSvc'.")
+            }
+        }
+        $allowedSvcs = @('postgres', 'migrator', 'backend', 'frontend', 'nginx-proxy')
+        foreach ($sk in $svcs.Keys) {
+            if ($allowedSvcs -notcontains $sk) {
+                $errors.Add("Unexpected service '$sk'.")
+            }
+        }
+
+        if ($Spec.Contains('gateway') -and [bool]$Spec['gateway']['requireNginx'] -and -not $svcs.Contains('nginx-proxy')) {
+            $errors.Add("gateway.requireNginx is true but services.nginx-proxy is missing.")
+        }
+
+        if ($svcs.Contains('postgres')) {
+            $pg = $svcs['postgres']
+            $pgNets = @($pg['networks'])
+            $pgPorts = @($pg['ports'])
+            $pgMounts = @($pg['mounts'])
+            if (-not $pg.Contains('protected') -or -not [bool]$pg['protected']) { $errors.Add("services.postgres.protected must be true.") }
+            if (-not $pg.Contains('networks') -or $pgNets.Count -ne 1 -or [string]$pgNets[0] -ne 'db-net') {
+                $errors.Add("services.postgres.networks must strictly be ['db-net'].")
+            }
+            if ($pg.Contains('ports') -and $pgPorts.Count -gt 0) {
+                $errors.Add("Security invariant violated: services.postgres.ports must be empty.")
+            }
+            if (-not $pg.Contains('mounts') -or $pgMounts.Count -lt 1) {
+                $errors.Add("services.postgres must declare pgdata mount.")
+            }
+            if (@('unless-stopped', 'always') -notcontains [string]$pg['restartPolicy']) {
+                $errors.Add("services.postgres.restartPolicy must be 'unless-stopped' or 'always'.")
+            }
+        }
+
+        if ($svcs.Contains('migrator')) {
+            $mig = $svcs['migrator']
+            $migNets = @($mig['networks'])
+            $migPorts = @($mig['ports'])
+            if (-not $mig.Contains('networks') -or $migNets.Count -ne 1 -or [string]$migNets[0] -ne 'db-net') {
+                $errors.Add("services.migrator.networks must strictly be ['db-net'] (isolated from proxy-net).")
+            }
+            if ($mig.Contains('ports') -and $migPorts.Count -gt 0) {
+                $errors.Add("Security invariant violated: services.migrator.ports must be empty.")
+            }
+            if ([string]$mig['restartPolicy'] -ne 'no') {
+                $errors.Add("services.migrator.restartPolicy must be 'no'.")
+            }
+            if ([string]::IsNullOrWhiteSpace([string]$mig['user'])) {
+                $errors.Add("services.migrator.user must be specified.")
+            }
+            if (-not $mig.Contains('securityOpt') -or ($mig['securityOpt'] -notcontains 'no-new-privileges:true')) {
+                $errors.Add("services.migrator.securityOpt must contain 'no-new-privileges:true'.")
+            }
+            if (-not $mig.Contains('capDrop') -or ($mig['capDrop'] -notcontains 'ALL')) {
+                $errors.Add("services.migrator.capDrop must contain 'ALL'.")
+            }
+        }
+
+        foreach ($appName in @('backend', 'frontend', 'nginx-proxy')) {
+            if (-not $svcs.Contains($appName)) { continue }
+            $app = $svcs[$appName]
+            if (-not $app.Contains('securityOpt') -or ($app['securityOpt'] -notcontains 'no-new-privileges:true')) {
+                $errors.Add("services.$appName.securityOpt must contain 'no-new-privileges:true'.")
+            }
+            if (-not $app.Contains('capDrop') -or ($app['capDrop'] -notcontains 'ALL')) {
+                $errors.Add("services.$appName.capDrop must contain 'ALL'.")
+            }
+            if (-not $app.Contains('healthcheck') -or -not $app['healthcheck'].Contains('test') -or @($app['healthcheck']['test']).Count -lt 2) {
+                $errors.Add("services.$appName requires a valid healthcheck.")
+            }
+            if (-not $app.Contains('logging') -or [string]$app['logging']['driver'] -ne 'json-file') {
+                $errors.Add("services.$appName requires logging.driver = 'json-file'.")
+            }
+            if ($appName -eq 'backend' -and $app.Contains('ports') -and @($app['ports']).Count -gt 0) {
+                $errors.Add("Security invariant violated: services.backend.ports must be empty (do not expose 3001 to host).")
+            }
+            if ($app.Contains('ports')) {
+                foreach ($pMap in $app['ports']) {
+                    if ([string]$pMap -match ':(3001|5432|5433)(\b|/)') {
+                        $errors.Add("Security invariant violated: service '$appName' attempts to publish protected internal port via '$pMap'.")
+                    }
+                }
+            }
+            if ($app.Contains('mounts')) {
+                $seenTargets = @{}
+                foreach ($m in $app['mounts']) {
+                    $vk = [string]$m['volumeKey']
+                    $tgt = [string]$m['target']
+                    if ($volKeys -notcontains $vk) {
+                        $errors.Add("services.$appName references undefined volumeKey '$vk'.")
+                    }
+                    if ([string]::IsNullOrWhiteSpace($tgt) -or -not $tgt.StartsWith('/')) {
+                        $errors.Add("services.$appName mount target '$tgt' must be an absolute container path.")
+                    }
+                    if ($seenTargets.ContainsKey($tgt)) {
+                        $errors.Add("services.$appName defines duplicate mount target '$tgt'.")
+                    }
+                    $seenTargets[$tgt] = $true
+                }
+            }
+        }
+
+        if ($svcs.Contains('migrator') -and $svcs['migrator'].Contains('mounts')) {
+            $seenMigTargets = @{}
+            foreach ($m in $svcs['migrator']['mounts']) {
+                $vk = [string]$m['volumeKey']
+                $tgt = [string]$m['target']
+                if ($volKeys -notcontains $vk) {
+                    $errors.Add("services.migrator references undefined volumeKey '$vk'.")
+                }
+                if ($seenMigTargets.ContainsKey($tgt)) {
+                    $errors.Add("services.migrator defines duplicate mount target '$tgt'.")
+                }
+                $seenMigTargets[$tgt] = $true
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Valid  = ($errors.Count -eq 0)
+        Errors = @($errors)
+    }
+}
+
+function Import-GmsRuntimeSpecification {
+    param(
+        [Parameter(Mandatory = $true)][string]$SpecPath,
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$EnvMap = $null,
+        [Parameter(Mandatory = $false)][switch]$AllowUnresolvedOptionalVars
+    )
+    if (-not (Test-Path -LiteralPath $SpecPath -PathType Leaf)) {
+        throw "Runtime specification file not found: $SpecPath"
+    }
+    $rawJson = Get-Content -LiteralPath $SpecPath -Raw -Encoding UTF8
+    $parsed = $rawJson | ConvertFrom-Json
+    $spec = ConvertFrom-GmsHashtable -InputObject $parsed
+
+    $schemaResult = Test-GmsRuntimeSpecificationSchema -Spec $spec
+    if (-not $schemaResult.Valid) {
+        throw ("Runtime specification validation failed ($SpecPath): " + ($schemaResult.Errors -join "; "))
+    }
+
+    if ($null -eq $EnvMap) {
+        $relEnv = if ($spec.Contains('envFile') -and $spec['envFile']) { [string]$spec['envFile'] } else { 'backend/.env' }
+        $fullEnvPath = if ([System.IO.Path]::IsPathRooted($relEnv)) { $relEnv } else { Join-Path -Path $WorkspaceRoot -ChildPath ($relEnv.Replace('/', [System.IO.Path]::DirectorySeparatorChar)) }
+        $EnvMap = Read-GmsDotEnv -EnvFilePath $fullEnvPath
+    }
+
+    # Resolve concrete volume mount sources
+    $resolvedVolumes = [ordered]@{}
+    foreach ($vk in $spec['volumes'].Keys) {
+        $vDef = $spec['volumes'][$vk]
+        $resolvedSrc = Resolve-GmsMountHostSource -VolumeDef $vDef -WorkspaceRoot $WorkspaceRoot -EnvMap $EnvMap -AllowUnresolved:$AllowUnresolvedOptionalVars
+        $resolvedVolumes[$vk] = [ordered]@{
+            key       = $vk
+            type      = [string]$vDef['type']
+            rawSource = [string]$vDef['source']
+            source    = $resolvedSrc
+            external  = [bool]$vDef['external']
+            protected = [bool]$vDef['protected']
+        }
+    }
+    $spec['resolvedVolumes'] = $resolvedVolumes
+    $spec['specPath'] = [System.IO.Path]::GetFullPath($SpecPath)
+    $spec['workspaceRoot'] = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+    return $spec
+}
+
+function Test-GmsBinaryAuthenticodeSignature {
+    param(
+        [Parameter(Mandatory = $true)][string]$BinaryPath,
+        [Parameter(Mandatory = $false)][scriptblock]$SignatureInspector = $null
+    )
+    if (-not (Test-GmsIsWindows)) {
+        return [PSCustomObject]@{ Valid = $true; Status = 'NotApplicableOnLinux'; Signer = ''; Path = $BinaryPath }
+    }
+    if ($SignatureInspector) {
+        return (& $SignatureInspector $BinaryPath)
+    }
+    $sig = Get-AuthenticodeSignature -LiteralPath $BinaryPath
+    $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
+    return [PSCustomObject]@{
+        Valid  = ($sig.Status -eq [System.Management.Automation.SignatureStatus]::Valid)
+        Status = [string]$sig.Status
+        Signer = $signer
+        Path   = $BinaryPath
+    }
+}
+
+function Select-GmsRuntimeAdapter {
+    param(
+        [Parameter(Mandatory = $true)][string]$RuntimeMode,
+        [Parameter(Mandatory = $false)][switch]$SkipBinaryChecks,
+        [Parameter(Mandatory = $false)][switch]$SkipComposeBinarySignatureCheck,
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null,
+        [Parameter(Mandatory = $false)][scriptblock]$SignatureInspector = $null
+    )
+    if (@('Compose', 'DockerCli') -notcontains $RuntimeMode) {
+        throw "CRITICAL RUNTIME ADAPTER ERROR: Invalid RuntimeMode '$RuntimeMode'. Explicit 'Compose' or 'DockerCli' required; implicit fallback is prohibited."
+    }
+
+    if ($RuntimeMode -eq 'DockerCli') {
+        $dockerCmd = if ($DockerExecutor) { 'docker' } else {
+            $cmd = Get-Command docker.exe -ErrorAction SilentlyContinue
+            if (-not $cmd) { $cmd = Get-Command docker -ErrorAction SilentlyContinue }
+            if (-not $cmd) { throw "DockerCli adapter selected, but docker executable was not found in PATH." }
+            $cmd.Source
+        }
+        if (-not $SkipBinaryChecks -and (Test-GmsIsWindows)) {
+            $sigInfo = Test-GmsBinaryAuthenticodeSignature -BinaryPath $dockerCmd -SignatureInspector $SignatureInspector
+            if (-not $sigInfo.Valid) {
+                throw "CRITICAL SECURITY VIOLATION: DockerCli executable '$dockerCmd' failed Authenticode signature verification (Status: $($sigInfo.Status)). Refusing execution."
+            }
+        }
+        return [PSCustomObject]@{
+            Mode         = 'DockerCli'
+            DockerBinary = $dockerCmd
+            ExplicitOnly = $true
+        }
+    }
+
+    # Compose mode (strict: no silent fallback to DockerCli if blocked by policy or unavailable!)
+    if (-not $SkipBinaryChecks) {
+        if ($DockerExecutor) {
+            $verRes = & $DockerExecutor ([string[]]@('compose', 'version'))
+            if ($LASTEXITCODE -ne 0) {
+                throw "Compose adapter selected explicitly, but 'docker compose version' failed (Exit=$LASTEXITCODE). Re-run with explicit -RuntimeMode DockerCli after operator review; silent fallback is disabled."
+            }
+        } else {
+            try {
+                $out = & docker compose version 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    throw "docker compose version exited with $LASTEXITCODE ($out)"
+                }
+            } catch {
+                throw "Compose adapter failed to invoke 'docker compose' ($($_.Exception.Message)). Silent fallback is disabled; explicitly invoke with -RuntimeMode DockerCli."
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Mode         = 'Compose'
+        DockerBinary = 'docker'
+        ExplicitOnly = $true
+    }
+}
+
+function Get-GmsLockDirectory {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    return (Join-Path -Path $WorkspaceRoot -ChildPath 'maintenance')
+}
+
+function Enter-GmsDeploymentLock {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][string]$Operation,
+        [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
+        [Parameter(Mandatory = $false)][string]$RuntimeMode = ''
+    )
+    $maintDir = Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot
+    if (-not (Test-Path -LiteralPath $maintDir -PathType Container)) {
+        New-Item -Path $maintDir -ItemType Directory -Force | Out-Null
+    }
+    $lockPath = Join-Path -Path $maintDir -ChildPath 'deployment.lock'
+    try {
+        $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $payload = [ordered]@{
+            operation        = $Operation
+            pid              = $PID
+            targetReleaseTag = $TargetReleaseTag
+            runtimeMode      = $RuntimeMode
+            startedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
+        } | ConvertTo-Json -Compress
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($payload + "`n")
+        $stream.SetLength(0)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush()
+        return [PSCustomObject]@{
+            LockPath = $lockPath
+            Stream   = $stream
+            Acquired = $true
+        }
+    } catch {
+        $holderInfo = ""
+        try {
+            $fsRead = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            $sr = New-Object System.IO.StreamReader($fsRead)
+            $holderInfo = $sr.ReadToEnd().Trim()
+            $sr.Close()
+            $fsRead.Close()
+        } catch {}
+        throw "CRITICAL CONCURRENCY VIOLATION: Shared deployment lock '$lockPath' is actively held ($holderInfo). Concurrent deploy, rollback, restore, or watchdog writer startup rejected."
+    }
+}
+
+function Exit-GmsDeploymentLock {
+    param([Parameter(Mandatory = $false)]$LockHandle)
+    if ($null -eq $LockHandle) { return }
+    if ($LockHandle.Stream) {
+        try { $LockHandle.Stream.Close() } catch {}
+        try { $LockHandle.Stream.Dispose() } catch {}
+    }
+    if ($LockHandle.LockPath -and (Test-Path -LiteralPath $LockHandle.LockPath -PathType Leaf)) {
+        Remove-Item -LiteralPath $LockHandle.LockPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Test-GmsActiveOperationFreeze {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    $maintDir = Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot
+    $maintActive = Join-Path -Path $maintDir -ChildPath 'active'
+    $maintFlag = Join-Path -Path $WorkspaceRoot -ChildPath 'maintenance.flag'
+    $deployLock = Join-Path -Path $maintDir -ChildPath 'deployment.lock'
+    $recoveryLock = Join-Path -Path $maintDir -ChildPath 'recovery.lock'
+
+    $reasons = New-Object System.Collections.Generic.List[string]
+    if (Test-Path -LiteralPath $maintActive -PathType Leaf) {
+        $reasons.Add("maintenance/active=$(Get-Content -LiteralPath $maintActive -Raw -ErrorAction SilentlyContinue)")
+    }
+    if (Test-Path -LiteralPath $maintFlag -PathType Leaf) {
+        $reasons.Add("maintenance.flag=$(Get-Content -LiteralPath $maintFlag -Raw -ErrorAction SilentlyContinue)")
+    }
+    foreach ($lk in @($deployLock, $recoveryLock)) {
+        if (Test-Path -LiteralPath $lk -PathType Leaf) {
+            try {
+                $testOpen = [System.IO.File]::Open($lk, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                $testOpen.Close()
+                $testOpen.Dispose()
+            } catch {
+                $reasons.Add("active_lock=$([System.IO.Path]::GetFileName($lk))")
+            }
+        }
+    }
+
+    return [PSCustomObject]@{
+        Frozen  = ($reasons.Count -gt 0)
+        Reasons = @($reasons)
+    }
+}
+
+function Write-GmsRuntimeLedger {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][string]$Operation,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
+        [Parameter(Mandatory = $false)][string]$RuntimeMode = '',
+        [Parameter(Mandatory = $false)][string]$RollbackManifestPath = '',
+        [Parameter(Mandatory = $false)][string]$SnapshotPath = '',
+        [Parameter(Mandatory = $false)][bool]$MigrationStarted = $false,
+        [Parameter(Mandatory = $false)][string]$Notes = ''
+    )
+    $maintDir = Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot
+    if (-not (Test-Path -LiteralPath $maintDir -PathType Container)) {
+        New-Item -Path $maintDir -ItemType Directory -Force | Out-Null
+    }
+    $ledgerPath = Join-Path -Path $maintDir -ChildPath 'runtime-ledger.json'
+    $tmpPath = "$ledgerPath.tmp"
+    $obj = [ordered]@{
+        schemaVersion        = '1.0.0'
+        operation            = $Operation
+        phase                = $Phase
+        pid                  = $PID
+        targetReleaseTag     = $TargetReleaseTag
+        runtimeMode          = $RuntimeMode
+        rollbackManifestPath = $RollbackManifestPath
+        snapshotPath         = $SnapshotPath
+        migrationStarted     = $MigrationStarted
+        notes                = $Notes
+        updatedAtUtc         = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $json = $obj | ConvertTo-Json -Depth 6
+    Set-Content -LiteralPath $tmpPath -Value $json -Encoding UTF8
+    Move-Item -LiteralPath $tmpPath -Destination $ledgerPath -Force
+    return $ledgerPath
+}
+
+function Get-GmsRuntimeLedger {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    $ledgerPath = Join-Path -Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) -ChildPath 'runtime-ledger.json'
+    if (-not (Test-Path -LiteralPath $ledgerPath -PathType Leaf)) {
+        return $null
+    }
+    try {
+        return (Get-Content -LiteralPath $ledgerPath -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        throw "CRITICAL LEDGER CORRUPTION: Unable to parse runtime ledger '$ledgerPath': $($_.Exception.Message)"
+    }
+}
+
+function Clear-GmsRuntimeLedger {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    $ledgerPath = Join-Path -Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) -ChildPath 'runtime-ledger.json'
+    if (Test-Path -LiteralPath $ledgerPath -PathType Leaf) {
+        Remove-Item -LiteralPath $ledgerPath -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Protect-GmsRestrictedFileAcl {
+    param([Parameter(Mandatory = $true)][string]$FilePath)
+    if (-not (Test-Path -LiteralPath $FilePath -PathType Leaf)) { return }
+    if (Test-GmsIsWindows) {
+        try {
+            $acl = New-Object System.Security.AccessControl.FileSecurity
+            $acl.SetAccessRuleProtection($true, $false)
+            $currentIdentity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+            $adminsSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid, $null)
+            $systemSid = New-Object System.Security.Principal.SecurityIdentifier([System.Security.Principal.WellKnownSidType]::LocalSystemSid, $null)
+            foreach ($sid in @($currentIdentity, $adminsSid, $systemSid)) {
+                $rule = New-Object System.Security.AccessControl.FileSystemAccessRule(
+                    $sid,
+                    [System.Security.AccessControl.FileSystemRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                $acl.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $FilePath -AclObject $acl
+        } catch {
+            Write-Warning "Failed setting restricted Windows ACL on '$FilePath': $($_.Exception.Message)"
+        }
+    } else {
+        try { & chmod 600 $FilePath 2>$null } catch {}
+    }
+}
+
+function ConvertTo-GmsSanitizedEnvMap {
+    param([Parameter(Mandatory = $false)][string[]]$EnvEntries = @())
+    $out = [ordered]@{}
+    foreach ($entry in $EnvEntries) {
+        if ([string]::IsNullOrWhiteSpace($entry)) { continue }
+        $idx = $entry.IndexOf('=')
+        if ($idx -le 0) { continue }
+        $k = $entry.Substring(0, $idx)
+        $v = $entry.Substring($idx + 1)
+        if ($k -match '(?i)(SECRET|PASSWORD|PASS|TOKEN|PRIVATE_KEY|SIGNING_KEY|DATABASE_URL|DSN|AUTH|CREDENTIAL|COOKIE)') {
+            $out[$k] = '***REDACTED***'
+        } else {
+            $out[$k] = $v
+        }
+    }
+    return $out
+}
+
+function New-GmsRollbackSnapshot {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $false)][string]$SnapshotPath = '',
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null
+    )
+    $releasesDir = Join-Path -Path $WorkspaceRoot -ChildPath 'deploy\releases'
+    if (-not (Test-Path -LiteralPath $releasesDir -PathType Container)) {
+        New-Item -Path $releasesDir -ItemType Directory -Force | Out-Null
+    }
+    if ([string]::IsNullOrWhiteSpace($SnapshotPath)) {
+        $ts = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
+        $SnapshotPath = Join-Path -Path $releasesDir -ChildPath "rollback-snapshot-$ts.json"
+    }
+
+    $servicesState = [ordered]@{}
+    foreach ($svcKey in $Spec['services'].Keys) {
+        $svc = $Spec['services'][$svcKey]
+        $cname = [string]$svc['containerName']
+        $inspectRaw = ""
+        $exitCode = 1
+        if ($DockerExecutor) {
+            $inspectRaw = (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+            $exitCode = $LASTEXITCODE
+        } else {
+            $inspectRaw = (& docker inspect $cname 2>$null | Out-String)
+            $exitCode = $LASTEXITCODE
+        }
+        if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($inspectRaw)) {
+            $servicesState[$svcKey] = [ordered]@{ containerName = $cname; present = $false }
+            continue
+        }
+        $cObj = Get-GmsFirstJsonItem -JsonText $inspectRaw
+        if ($null -eq $cObj) {
+            $servicesState[$svcKey] = [ordered]@{ containerName = $cname; present = $false }
+            continue
+        }
+        $mountsSummary = @()
+        if ($cObj.PSObject.Properties['Mounts'] -and $cObj.Mounts) {
+            foreach ($m in $cObj.Mounts) {
+                $mountsSummary += [ordered]@{
+                    type        = [string]$m.Type
+                    name        = if ($m.PSObject.Properties['Name']) { [string]$m.Name } else { '' }
+                    source      = [string]$m.Source
+                    destination = [string]$m.Destination
+                    rw          = [bool]$m.RW
+                }
+            }
+        }
+        $safeLabels = [ordered]@{}
+        if ($cObj.Config -and $cObj.Config.Labels) {
+            foreach ($lp in $cObj.Config.Labels.PSObject.Properties) {
+                if ($lp.Name -match '^(com\.gms\.|org\.opencontainers\.image\.|com\.docker\.compose\.project|com\.docker\.compose\.service)') {
+                    $safeLabels[$lp.Name] = [string]$lp.Value
+                }
+            }
+        }
+        $repoDigests = @()
+        try {
+            $imgRef = [string]$cObj.Config.Image
+            $rdRaw = if ($DockerExecutor) {
+                (& $DockerExecutor ([string[]]@('image', 'inspect', '--format', '{{json .RepoDigests}}', $imgRef)) | Out-String).Trim()
+            } else {
+                (& docker image inspect --format '{{json .RepoDigests}}' $imgRef 2>$null | Out-String).Trim()
+            }
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($rdRaw)) {
+                $repoDigests = @($rdRaw | ConvertFrom-Json)
+            }
+        } catch {}
+
+        $servicesState[$svcKey] = [ordered]@{
+            containerName = $cname
+            present       = $true
+            status        = [string]$cObj.State.Status
+            image         = [string]$cObj.Config.Image
+            imageId       = [string]$cObj.Image
+            repoDigests   = $repoDigests
+            mounts        = $mountsSummary
+            labels        = $safeLabels
+            sanitizedEnv  = ConvertTo-GmsSanitizedEnvMap -EnvEntries @($cObj.Config.Env)
+        }
+    }
+
+    $snapObj = [ordered]@{
+        schemaVersion = '1.0.0'
+        projectName   = [string]$Spec['projectName']
+        environmentId = if ($Spec.Contains('environmentId')) { [string]$Spec['environmentId'] } else { '' }
+        capturedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+        sanitized     = $true
+        services      = $servicesState
+    }
+    $json = $snapObj | ConvertTo-Json -Depth 10
+    $tmp = "$SnapshotPath.tmp"
+    Set-Content -LiteralPath $tmp -Value $json -Encoding UTF8
+    Move-Item -LiteralPath $tmp -Destination $SnapshotPath -Force
+    Protect-GmsRestrictedFileAcl -FilePath $SnapshotPath
+    return $SnapshotPath
+}
+
+function Assert-GmsExistingMountsAndVolumes {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
+        [Parameter(Mandatory = $false)][switch]$SkipHostPathCheck,
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null
+    )
+    $resolvedVolumes = $Spec['resolvedVolumes']
+    $issues = New-Object System.Collections.Generic.List[string]
+
+    foreach ($vk in $resolvedVolumes.Keys) {
+        $vol = $resolvedVolumes[$vk]
+        if ($vol['type'] -eq 'volume' -and $vol['protected']) {
+            if ($DockerExecutor) {
+                $out = & $DockerExecutor ([string[]]@('volume', 'inspect', $vol['source']))
+            } else {
+                $out = & docker volume inspect $vol['source'] 2>&1
+            }
+            if ($LASTEXITCODE -ne 0) {
+                $issues.Add("Missing protected Docker volume '$($vol['source'])' for key '$vk'.")
+            }
+        } elseif ($vol['type'] -eq 'bind' -and -not $SkipHostPathCheck) {
+            if ($vol['external'] -and -not (Test-Path -LiteralPath $vol['source'])) {
+                $issues.Add("Missing external host bind path '$($vol['source'])' for volume key '$vk'.")
+            } elseif ($vol['protected'] -and ($vk -match 'uploads|backups|ssl') -and -not (Test-Path -LiteralPath $vol['source'])) {
+                $issues.Add("Missing protected host bind path '$($vol['source'])' for volume key '$vk'.")
+            }
+        }
+    }
+
+    # Verify running backend/migrator container mounts against declared runtime spec if running
+    foreach ($svcKey in @('backend', 'migrator')) {
+        if (-not $Spec['services'].Contains($svcKey)) { continue }
+        $svc = $Spec['services'][$svcKey]
+        $cname = [string]$svc['containerName']
+        $inspectRaw = if ($DockerExecutor) {
+            (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+        } else {
+            (& docker inspect $cname 2>$null | Out-String)
+        }
+        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($inspectRaw)) { continue }
+        $cObj = Get-GmsFirstJsonItem -JsonText $inspectRaw
+        if ($null -eq $cObj) { continue }
+        $actualByDest = @{}
+        if ($cObj.PSObject.Properties['Mounts'] -and $cObj.Mounts) {
+            foreach ($m in $cObj.Mounts) {
+                $actualByDest[[string]$m.Destination] = $m
+            }
+        }
+        foreach ($expectedMount in $svc['mounts']) {
+            $dest = [string]$expectedMount['target']
+            $vDef = $resolvedVolumes[[string]$expectedMount['volumeKey']]
+            if (-not $actualByDest.ContainsKey($dest)) {
+                $issues.Add("Running container '$cname' is missing expected mount target '$dest' (volumeKey '$($expectedMount['volumeKey'])').")
+                continue
+            }
+            $act = $actualByDest[$dest]
+            if ([string]$act.Type -ne [string]$vDef['type']) {
+                $issues.Add("Mount type mismatch on '$cname' target '$dest': expected '$($vDef['type'])', actual '$($act.Type)'.")
+            } elseif ($vDef['type'] -eq 'volume' -and ([string]$act.Name -ne [string]$vDef['source'])) {
+                $issues.Add("Volume source mismatch on '$cname' target '$dest': expected '$($vDef['source'])', actual '$($act.Name)'.")
+            } elseif ($vDef['type'] -eq 'bind') {
+                $normExp = ConvertTo-GmsNormalizedBindPath -BindPath ([System.IO.Path]::GetFullPath([string]$vDef['source']))
+                $normAct = ConvertTo-GmsNormalizedBindPath -BindPath ([string]$act.Source)
+                if ($normAct -and ($normAct -ne $normExp)) {
+                    $issues.Add("Bind source mismatch on '$cname' target '$dest': expected '$($vDef['source'])', actual '$($act.Source)'.")
+                }
+            }
+            if ([bool]$expectedMount['readOnly'] -eq $true -and [bool]$act.RW) {
+                $issues.Add("Mount RW mismatch on '$cname' target '$dest': spec requires read-only.")
+            }
+        }
+    }
+
+    if ($issues.Count -gt 0) {
+        throw ("CRITICAL MOUNT/VOLUME VALIDATION FAILED: " + ($issues -join " | "))
+    }
+    return $true
+}
+
+function Assert-GmsPostgresProtected {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
+        [Parameter(Mandatory = $false)][switch]$RequireRunning,
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null
+    )
+    $pgSpec = $Spec['services']['postgres']
+    $cname = [string]$pgSpec['containerName']
+    $expectedPgVolKey = [string]$pgSpec['mounts'][0]['volumeKey']
+    $expectedPgVolSource = [string]$Spec['resolvedVolumes'][$expectedPgVolKey]['source']
+    $expectedDbNetName = [string]$Spec['networks']['db-net']['name']
+
+    $inspectRaw = if ($DockerExecutor) {
+        (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+    } else {
+        (& docker inspect $cname 2>$null | Out-String)
+    }
+    $cObj = if ($LASTEXITCODE -eq 0) { Get-GmsFirstJsonItem -JsonText $inspectRaw } else { $null }
+    if ($null -eq $cObj) {
+        if ($RequireRunning) {
+            throw "CRITICAL POSTGRES PROTECTION FAILURE: Protected PostgreSQL container '$cname' does not exist or could not be inspected."
+        }
+        return [PSCustomObject]@{ Present = $false; Healthy = $false; ContainerName = $cname }
+    }
+    if ($RequireRunning -and [string]$cObj.State.Status -ne 'running') {
+        throw "CRITICAL POSTGRES PROTECTION FAILURE: Container '$cname' status is '$($cObj.State.Status)', expected 'running'."
+    }
+
+    $pgMountMatched = $false
+    foreach ($m in $cObj.Mounts) {
+        if ([string]$m.Destination -eq '/var/lib/postgresql/data') {
+            $actualSrc = if ([string]$m.Type -eq 'volume' -and $m.PSObject.Properties['Name']) { [string]$m.Name } else { [string]$m.Source }
+            if ($actualSrc -eq $expectedPgVolSource -and [bool]$m.RW) {
+                $pgMountMatched = $true
+            }
+        }
+    }
+    if (-not $pgMountMatched) {
+        throw "CRITICAL POSTGRES PROTECTION FAILURE: Container '$cname' is not mounted to expected protected volume '$expectedPgVolSource' at /var/lib/postgresql/data."
+    }
+
+    if ($cObj.NetworkSettings -and $cObj.NetworkSettings.Ports) {
+        foreach ($portProp in $cObj.NetworkSettings.Ports.PSObject.Properties) {
+            if ($null -ne $portProp.Value -and @($portProp.Value).Count -gt 0) {
+                throw "CRITICAL SECURITY VIOLATION: PostgreSQL container '$cname' exposes host port binding '$($portProp.Name)'."
+            }
+        }
+    }
+
+    $netNames = @()
+    if ($cObj.NetworkSettings -and $cObj.NetworkSettings.Networks) {
+        $netNames = @($cObj.NetworkSettings.Networks.PSObject.Properties | ForEach-Object { $_.Name })
+    }
+    if ($netNames.Count -ne 1 -or ($netNames -notcontains $expectedDbNetName)) {
+        throw "CRITICAL SECURITY VIOLATION: PostgreSQL container '$cname' must belong exclusively to internal network '$expectedDbNetName', found [$($netNames -join ', ')]."
+    }
+
+    $health = if ($cObj.State.PSObject.Properties['Health'] -and $cObj.State.Health) { [string]$cObj.State.Health.Status } else { [string]$cObj.State.Status }
+    return [PSCustomObject]@{
+        Present       = $true
+        Status        = [string]$cObj.State.Status
+        Healthy       = ($health -eq 'healthy' -or $health -eq 'running')
+        ContainerName = $cname
+        VolumeSource  = $expectedPgVolSource
+        Network       = $expectedDbNetName
+    }
+}
+
+function Get-GmsContainerOwnershipLabels {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
+        [Parameter(Mandatory = $true)][string]$ServiceName,
+        [Parameter(Mandatory = $true)][string]$RuntimeMode,
+        [Parameter(Mandatory = $false)][string]$GitSha = ''
+    )
+    $labels = [ordered]@{
+        'com.gms.managed' = 'true'
+        'com.gms.project' = [string]$Spec['projectName']
+        'com.gms.service' = $ServiceName
+        'com.gms.runtime' = $RuntimeMode
+    }
+    if ($Spec.Contains('environmentId') -and $Spec['environmentId']) {
+        $labels['com.gms.env'] = [string]$Spec['environmentId']
+    }
+    if ($GitSha) {
+        $labels['com.gms.git-sha'] = $GitSha
+    }
+    return $labels
+}
+
+function Build-GmsDeploymentPlan {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
+        [Parameter(Mandatory = $true)][string]$RuntimeMode,
+        [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
+        [Parameter(Mandatory = $false)][string]$BackendImage = '',
+        [Parameter(Mandatory = $false)][string]$FrontendImage = '',
+        [Parameter(Mandatory = $false)][string]$MigratorImage = '',
+        [Parameter(Mandatory = $false)][string]$Operation = 'Deploy'
+    )
+    $backendBackup = @($Spec['services']['backend']['mounts'] | Where-Object { $_['target'] -eq '/app/backups/local' })[0]
+    $migratorBackup = @($Spec['services']['migrator']['mounts'] | Where-Object { $_['target'] -eq '/app/backups/local' })[0]
+    $backendBackupSource = if ($backendBackup) { $Spec['resolvedVolumes'][$backendBackup['volumeKey']]['source'] } else { '' }
+    $migratorBackupSource = if ($migratorBackup) { $Spec['resolvedVolumes'][$migratorBackup['volumeKey']]['source'] } else { '' }
+
+    return [ordered]@{
+        operation           = $Operation
+        runtimeMode         = $RuntimeMode
+        projectName         = [string]$Spec['projectName']
+        environmentId       = if ($Spec.Contains('environmentId')) { [string]$Spec['environmentId'] } else { '' }
+        targetReleaseTag    = $TargetReleaseTag
+        gatewayMode         = [string]$Spec['gateway']['mode']
+        httpPort            = [int]$Spec['gateway']['httpPort']
+        requireNginx        = [bool]$Spec['gateway']['requireNginx']
+        protectedPostgres   = [string]$Spec['services']['postgres']['containerName']
+        protectedPgVolume   = [string]$Spec['resolvedVolumes'][[string]$Spec['services']['postgres']['mounts'][0]['volumeKey']]['source']
+        networks            = [ordered]@{
+            dbNet    = [string]$Spec['networks']['db-net']['name']
+            proxyNet = [string]$Spec['networks']['proxy-net']['name']
+        }
+        backupMounts        = [ordered]@{
+            backendLocalSource  = $backendBackupSource
+            migratorLocalSource = $migratorBackupSource
+            identicalSource     = ($backendBackupSource -eq $migratorBackupSource)
+        }
+        images              = [ordered]@{
+            backend  = $BackendImage
+            frontend = $FrontendImage
+            migrator = $MigratorImage
+        }
+        recreatedServices   = @('backend', 'frontend') + $(if ($Spec['gateway']['requireNginx'] -and $Spec['services'].Contains('nginx-proxy')) { @('nginx-proxy') } else { @() })
+        destructiveCleanup  = $false
+        postgresRecreated   = $false
+    }
+}
+
+Export-ModuleMember -Function @(
+    'Test-GmsIsWindows',
+    'ConvertFrom-GmsHashtable',
+    'Read-GmsDotEnv',
+    'Resolve-GmsPlaceholders',
+    'Resolve-GmsMountHostSource',
+    'Test-GmsRuntimeSpecificationSchema',
+    'Import-GmsRuntimeSpecification',
+    'Test-GmsBinaryAuthenticodeSignature',
+    'Select-GmsRuntimeAdapter',
+    'Get-GmsLockDirectory',
+    'Enter-GmsDeploymentLock',
+    'Exit-GmsDeploymentLock',
+    'Test-GmsActiveOperationFreeze',
+    'Write-GmsRuntimeLedger',
+    'Get-GmsRuntimeLedger',
+    'Clear-GmsRuntimeLedger',
+    'Protect-GmsRestrictedFileAcl',
+    'ConvertTo-GmsSanitizedEnvMap',
+    'New-GmsRollbackSnapshot',
+    'Assert-GmsExistingMountsAndVolumes',
+    'Assert-GmsPostgresProtected',
+    'Get-GmsContainerOwnershipLabels',
+    'Build-GmsDeploymentPlan'
+)

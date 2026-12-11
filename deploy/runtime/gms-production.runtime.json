@@ -1,0 +1,235 @@
+{
+  "schemaVersion": "1.0.0",
+  "environmentId": "GMS-PROD-SJA-01",
+  "projectName": "aplikasigatemanagementsystem",
+  "composeFileReference": "docker-compose.prod.yml",
+  "envFile": "backend/.env",
+  "gateway": {
+    "mode": "nginx-proxy-tls-and-8080",
+    "httpPort": 8080,
+    "httpsPort": 443,
+    "requireNginx": true,
+    "internalBackendPort": 3001,
+    "exposeBackendPortToHost": false,
+    "exposePostgresPortToHost": false
+  },
+  "networks": {
+    "db-net": {
+      "name": "aplikasigatemanagementsystem_db-net",
+      "driver": "bridge",
+      "internal": true
+    },
+    "proxy-net": {
+      "name": "aplikasigatemanagementsystem_proxy-net",
+      "driver": "bridge",
+      "internal": false
+    }
+  },
+  "volumes": {
+    "pgdata": {
+      "type": "volume",
+      "source": "aplikasigatemanagementsystem_pgdata",
+      "external": true,
+      "protected": true
+    },
+    "audit_logs": {
+      "type": "volume",
+      "source": "aplikasigatemanagementsystem_audit_logs",
+      "external": true,
+      "protected": true
+    },
+    "uploads": {
+      "type": "bind",
+      "source": "./uploads",
+      "external": false,
+      "protected": true
+    },
+    "maintenance": {
+      "type": "bind",
+      "source": "./maintenance",
+      "external": false,
+      "protected": true
+    },
+    "backups_local_backend": {
+      "type": "bind",
+      "source": "./backups/local",
+      "external": false,
+      "protected": true
+    },
+    "backups_local_migrator": {
+      "type": "bind",
+      "source": "./backups/local",
+      "external": false,
+      "protected": true
+    },
+    "backups_nas": {
+      "type": "bind",
+      "source": "${NAS_MOUNT_PATH}",
+      "external": true,
+      "protected": true
+    },
+    "nginx_conf": {
+      "type": "bind",
+      "source": "./deploy/nginx/conf.d",
+      "external": false,
+      "protected": false
+    },
+    "nginx_main_conf": {
+      "type": "bind",
+      "source": "./deploy/nginx/nginx.conf",
+      "external": false,
+      "protected": false
+    },
+    "nginx_ssl": {
+      "type": "bind",
+      "source": "./deploy/nginx/ssl",
+      "external": false,
+      "protected": true
+    }
+  },
+  "services": {
+    "postgres": {
+      "containerName": "gate-system-postgres",
+      "image": "postgres:15.12-alpine",
+      "networks": ["db-net"],
+      "ports": [],
+      "mounts": [
+        { "volumeKey": "pgdata", "target": "/var/lib/postgresql/data", "readOnly": false }
+      ],
+      "restartPolicy": "unless-stopped",
+      "protected": true
+    },
+    "migrator": {
+      "containerName": "gate-system-migrator",
+      "repository": "ghcr.io/rahmatauliya10/gms-backend-migrator",
+      "networks": ["db-net"],
+      "ports": [],
+      "mounts": [
+        { "volumeKey": "uploads", "target": "/app/uploads", "readOnly": true },
+        { "volumeKey": "backups_local_migrator", "target": "/app/backups/local", "readOnly": false },
+        { "volumeKey": "backups_nas", "target": "/app/backups/nas", "readOnly": false }
+      ],
+      "restartPolicy": "no",
+      "user": "node",
+      "securityOpt": ["no-new-privileges:true"],
+      "capDrop": ["ALL"],
+      "environment": {
+        "NODE_ENV": "production",
+        "UPLOAD_DIR": "/app/uploads",
+        "LOCAL_BACKUP_DIR": "/app/backups/local",
+        "OFFSITE_BACKUP_DIR": "/app/backups/nas"
+      },
+      "forbiddenEnvKeys": ["JWT_ACCESS_SECRET", "JWT_REFRESH_SECRET"]
+    },
+    "backend": {
+      "containerName": "gate-system-backend",
+      "repository": "ghcr.io/rahmatauliya10/gms-backend",
+      "networks": ["proxy-net", "db-net"],
+      "networkAliases": { "proxy-net": "backend", "db-net": "backend" },
+      "ports": [],
+      "mounts": [
+        { "volumeKey": "uploads", "target": "/app/uploads", "readOnly": false },
+        { "volumeKey": "maintenance", "target": "/app/maintenance", "readOnly": false },
+        { "volumeKey": "backups_local_backend", "target": "/app/backups/local", "readOnly": false },
+        { "volumeKey": "audit_logs", "target": "/app/logs", "readOnly": false },
+        { "volumeKey": "backups_nas", "target": "/app/backups/nas", "readOnly": false }
+      ],
+      "restartPolicy": "unless-stopped",
+      "user": "node",
+      "securityOpt": ["no-new-privileges:true"],
+      "capDrop": ["ALL"],
+      "resources": {
+        "cpus": "2.0",
+        "memory": "2048M",
+        "memoryReservation": "512M"
+      },
+      "healthcheck": {
+        "test": [
+          "CMD-SHELL",
+          "node -e \"require('http').get('http://127.0.0.1:3001/api/health', (res) => process.exit(res.statusCode === 200 ? 0 : 1)).on('error', () => process.exit(1))\""
+        ],
+        "intervalSec": 5,
+        "timeoutSec": 5,
+        "retries": 10,
+        "startPeriodSec": 60
+      },
+      "logging": {
+        "driver": "json-file",
+        "maxSize": "10m",
+        "maxFile": "5"
+      },
+      "environment": {
+        "PORT": "3001",
+        "NODE_ENV": "production",
+        "COOKIE_SECURE": "true",
+        "SAME_SITE": "Strict",
+        "UPLOAD_DIR": "/app/uploads",
+        "MAX_FILE_SIZE_MB": "10",
+        "LOCAL_BACKUP_DIR": "/app/backups/local",
+        "OFFSITE_BACKUP_DIR": "/app/backups/nas",
+        "ENABLE_TEST_SPEC_FIXTURES": "false",
+        "GMS_TEST_HARNESS": "false"
+      }
+    },
+    "frontend": {
+      "containerName": "gate-system-frontend",
+      "repository": "ghcr.io/rahmatauliya10/gms-frontend",
+      "networks": ["proxy-net"],
+      "networkAliases": { "proxy-net": "frontend" },
+      "ports": [],
+      "mounts": [],
+      "restartPolicy": "unless-stopped",
+      "securityOpt": ["no-new-privileges:true"],
+      "capDrop": ["ALL"],
+      "capAdd": ["NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID"],
+      "resources": {
+        "cpus": "0.5",
+        "memory": "512M"
+      },
+      "healthcheck": {
+        "test": ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/ || exit 1"],
+        "intervalSec": 10,
+        "timeoutSec": 5,
+        "retries": 5,
+        "startPeriodSec": 15
+      },
+      "logging": {
+        "driver": "json-file",
+        "maxSize": "10m",
+        "maxFile": "5"
+      }
+    },
+    "nginx-proxy": {
+      "containerName": "gate-system-nginx",
+      "image": "nginx:1.27.4-alpine",
+      "networks": ["proxy-net"],
+      "networkAliases": { "proxy-net": "nginx-proxy" },
+      "ports": ["8080:80", "443:443"],
+      "mounts": [
+        { "volumeKey": "nginx_main_conf", "target": "/etc/nginx/nginx.conf", "readOnly": true },
+        { "volumeKey": "nginx_conf", "target": "/etc/nginx/conf.d", "readOnly": true },
+        { "volumeKey": "nginx_ssl", "target": "/etc/nginx/ssl", "readOnly": true }
+      ],
+      "restartPolicy": "unless-stopped",
+      "securityOpt": ["no-new-privileges:true"],
+      "capDrop": ["ALL"],
+      "capAdd": ["NET_BIND_SERVICE", "CHOWN", "SETUID", "SETGID"],
+      "resources": {
+        "cpus": "0.5",
+        "memory": "256M"
+      },
+      "healthcheck": {
+        "test": ["CMD-SHELL", "wget -qO- http://127.0.0.1:80/health || exit 1"],
+        "intervalSec": 5,
+        "timeoutSec": 5,
+        "retries": 10,
+        "startPeriodSec": 10
+      },
+      "logging": {
+        "driver": "json-file",
+        "maxSize": "10m",
+        "maxFile": "5"
+      }
+    }
+  }
+}

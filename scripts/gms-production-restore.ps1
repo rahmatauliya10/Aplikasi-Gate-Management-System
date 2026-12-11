@@ -363,12 +363,25 @@ Write-Log "=====================================================================
 [string]$MaintFlagPath = if ($MaintenanceDir) { Join-Path -Path $MaintenanceDir -ChildPath "maintenance.flag" } else { Join-Path -Path $ProjectRootDir -ChildPath "maintenance.flag" }
 [string]$MaintActivePath = if ($MaintenanceDir) { Join-Path -Path $MaintenanceDir -ChildPath "active" } else { Join-Path -Path $ProjectRootDir -ChildPath "maintenance/active" }
 [string]$LockFilePath = Join-Path -Path $MaintDir -ChildPath "recovery.lock"
+[string]$SharedDeployLockPath = Join-Path -Path $MaintDir -ChildPath "deployment.lock"
 [System.IO.FileStream]$script:RecoveryLockStream = $null
+[System.IO.FileStream]$script:StandaloneDeployLockStream = $null
 
 try {
-# Step 0.5: Mutual Exclusion Guard (P1 Operation Lock)
+# Step 0.5: Mutual Exclusion Guard (P1 Operation Lock + Shared Deployment Lock)
 if (-not (Test-Path -Path $MaintDir -PathType Container)) {
     New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
+}
+if (-not $ManagedByOrchestrator) {
+    try {
+        $script:StandaloneDeployLockStream = [System.IO.File]::Open($SharedDeployLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $deployBytes = [System.Text.Encoding]::UTF8.GetBytes("{""operation"":""StandaloneRestore"",""pid"":$PID,""recoveryOperationId"":""$RecoveryOperationId""}`n")
+        $script:StandaloneDeployLockStream.SetLength(0)
+        $script:StandaloneDeployLockStream.Write($deployBytes, 0, $deployBytes.Length)
+        $script:StandaloneDeployLockStream.Flush()
+    } catch {
+        throw "CRITICAL CONCURRENCY VIOLATION: Shared deployment lock at [$SharedDeployLockPath] is actively held by another deploy/rollback/restore operation. Concurrent restore rejected."
+    }
 }
 try {
     $script:RecoveryLockStream = [System.IO.File]::Open($LockFilePath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
@@ -1508,6 +1521,15 @@ function Invoke-AtomicPostgresRestore {
         } catch {}
         $script:RecoveryLockStream = $null
         Remove-Item -Path $LockFilePath -Force -ErrorAction SilentlyContinue
+    }
+
+    if ($script:StandaloneDeployLockStream -ne $null) {
+        try {
+            $script:StandaloneDeployLockStream.Close()
+            $script:StandaloneDeployLockStream.Dispose()
+        } catch {}
+        $script:StandaloneDeployLockStream = $null
+        Remove-Item -Path $SharedDeployLockPath -Force -ErrorAction SilentlyContinue
     }
 }
 

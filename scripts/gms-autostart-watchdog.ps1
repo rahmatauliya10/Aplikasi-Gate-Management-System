@@ -21,6 +21,22 @@ param(
     [string]$ProjectName = "aplikasigatemanagementsystem",
 
     [Parameter(Mandatory=$false)]
+    [ValidateSet("Compose", "DockerCli")]
+    [string]$RuntimeMode = "Compose",
+
+    [Parameter(Mandatory=$false)]
+    [string]$RuntimeSpecPath = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$StateRoot = "",
+
+    [Parameter(Mandatory=$false)]
+    [switch]$VerifyOnlyFromOrchestrator,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$SkipBinarySignatureCheck,
+
+    [Parameter(Mandatory=$false)]
     [bool]$RequireFrontend = $true,
 
     [Parameter(Mandatory=$false)]
@@ -32,13 +48,27 @@ $ErrorActionPreference = "Stop"
 
 # --- Parameters & Canonical Absolute Paths ---
 [string]$ProjectRootDir = (Get-Item "$PSScriptRoot\..").FullName
+[string]$EffectiveStateRoot = if (-not [string]::IsNullOrWhiteSpace($StateRoot)) { [System.IO.Path]::GetFullPath($StateRoot) } else { $ProjectRootDir }
 if (-not $ComposeFilePath) {
     $ComposeFilePath = Join-Path -Path $ProjectRootDir -ChildPath "docker-compose.prod.yml"
 }
 if (-not $EnvFilePath) {
     $EnvFilePath = Join-Path -Path $ProjectRootDir -ChildPath "backend\.env"
 }
-[string]$LogDir           = "C:\GMS_Logs"
+
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Compose.psm1") -Force -DisableNameChecking
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.DockerCli.psm1") -Force -DisableNameChecking
+
+[string]$EffectiveRuntimeSpecPath = if (-not [string]::IsNullOrWhiteSpace($RuntimeSpecPath)) {
+    [System.IO.Path]::GetFullPath($RuntimeSpecPath)
+} elseif ($RuntimeMode -eq "DockerCli") {
+    Join-Path -Path $ProjectRootDir -ChildPath "deploy\runtime\gms-production.runtime.json"
+} else {
+    [string]$defaultProdSpec = Join-Path -Path $ProjectRootDir -ChildPath "deploy\runtime\gms-production.runtime.json"
+    if (Test-Path -LiteralPath $defaultProdSpec -PathType Leaf) { $defaultProdSpec } else { "" }
+}
+[string]$LogDir = if ($env:OS -match 'Windows' -or $PSVersionTable.PSEdition -eq 'Desktop') { "C:\GMS_Logs" } else { Join-Path -Path $EffectiveStateRoot -ChildPath "artifacts/logs" }
 [string]$LogFilePath      = Join-Path -Path $LogDir -ChildPath "autostart.log"
 [string]$EventLogSource   = "GMS_Watchdog"
 [int]$MaxTotalTimeoutSec  = 900 # 15 minutes max
@@ -48,10 +78,16 @@ if (-not $EnvFilePath) {
 
 # --- Ensure Log Directory and Event Log Source ---
 if (-not (Test-Path -Path $LogDir -PathType Container)) {
-    New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+    try {
+        New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
+    } catch {
+        $LogDir = Join-Path -Path $EffectiveStateRoot -ChildPath "artifacts/logs"
+        $LogFilePath = Join-Path -Path $LogDir -ChildPath "autostart.log"
+        New-Item -Path $LogDir -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
+    }
 }
 
-if ([System.Diagnostics.EventLog]::SourceExists($EventLogSource) -eq $false) {
+if (($env:OS -match 'Windows' -or $PSVersionTable.PSEdition -eq 'Desktop') -and ([System.Diagnostics.EventLog]::SourceExists($EventLogSource) -eq $false)) {
     try {
         New-EventLog -LogName Application -Source $EventLogSource -ErrorAction SilentlyContinue
     } catch {
@@ -81,7 +117,7 @@ function Write-SanitizedLog {
     Write-Host $LogEntry
 
     # Mirror critical entries to Windows Event Log if available
-    if ($Level -eq "ERROR" -or $Level -eq "SUCCESS") {
+    if (($Level -eq "ERROR" -or $Level -eq "SUCCESS") -and ($env:OS -match 'Windows' -or $PSVersionTable.PSEdition -eq 'Desktop')) {
         try {
             [System.Diagnostics.EventLogEntryType]$EntryType = if ($Level -eq "ERROR") { [System.Diagnostics.EventLogEntryType]::Error } else { [System.Diagnostics.EventLogEntryType]::Information }
             Write-EventLog -LogName Application -Source $EventLogSource -EventId 1001 -EntryType $EntryType -Message $SanitizedMsg -ErrorAction SilentlyContinue
@@ -102,10 +138,43 @@ if (-not $CreatedNew) {
 [System.Diagnostics.Stopwatch]$OverallTimer = [System.Diagnostics.Stopwatch]::StartNew()
 
 try {
-    Write-SanitizedLog -Message "Starting GMS Production Auto-Recovery Watchdog execution (Project: $ProjectName)..." -Level "INFO"
+    Write-SanitizedLog -Message "Starting GMS Production Auto-Recovery Watchdog execution (Project: $ProjectName, Runtime: $RuntimeMode, VerifyOnly: $VerifyOnlyFromOrchestrator)..." -Level "INFO"
 
-    # --- Step 1: Check Compose File and Env File Existence ---
-    if (-not (Test-Path -Path $ComposeFilePath -PathType Leaf)) {
+    # --- Step 0: Active Deployment / Migration / Rollback Freeze Guard ---
+    # Watchdog MUST NOT start writer containers (backend/migrator) while deployment, migration, restore, or rollback holds lock or maintenance freeze!
+    if (-not $VerifyOnlyFromOrchestrator) {
+        $freezeState = Test-GmsActiveOperationFreeze -WorkspaceRoot $EffectiveStateRoot
+        if ($freezeState.Frozen) {
+            Write-SanitizedLog -Message "WATCHDOG WRITER STARTUP BLOCKED: Active maintenance/deployment/rollback lock detected ($($freezeState.Reasons -join '; ')). Refusing to start writer containers." -Level "WARN"
+            exit 3
+        }
+    }
+
+    # --- Step 0b: Explicit Runtime Adapter Selection (Zero Silent Fallback) ---
+    [void](Select-GmsRuntimeAdapter -RuntimeMode $RuntimeMode -SkipBinaryChecks:$SkipBinarySignatureCheck -SkipComposeBinarySignatureCheck:$SkipBinarySignatureCheck)
+
+    $LoadedWatchdogSpec = $null
+    if ($EffectiveRuntimeSpecPath) {
+        $dotEnvWd = Read-GmsDotEnv -EnvFilePath $EnvFilePath
+        $LoadedWatchdogSpec = Import-GmsRuntimeSpecification -SpecPath $EffectiveRuntimeSpecPath -WorkspaceRoot $EffectiveStateRoot -EnvMap $dotEnvWd -AllowUnresolvedOptionalVars:($RuntimeMode -eq "Compose")
+    } elseif ($RuntimeMode -eq "DockerCli") {
+        throw "DockerCli watchdog mode requires -RuntimeSpecPath."
+    }
+
+    $WatchdogContext = @{
+        RuntimeMode                = $RuntimeMode
+        WorkspaceRoot              = $EffectiveStateRoot
+        StateRoot                  = $EffectiveStateRoot
+        ProjectName                = $ProjectName
+        ComposeFile                = $ComposeFilePath
+        EnvFilePath                = $EnvFilePath
+        Spec                       = $LoadedWatchdogSpec
+        DotEnvMap                  = (Read-GmsDotEnv -EnvFilePath $EnvFilePath)
+        AllowCreateMissingPostgres = $false
+    }
+
+    # --- Step 1: Check Compose / Runtime Spec and Env File Existence ---
+    if ($RuntimeMode -eq "Compose" -and -not (Test-Path -Path $ComposeFilePath -PathType Leaf)) {
         throw "Production Compose File missing: $ComposeFilePath"
     }
     if (-not (Test-Path -Path $EnvFilePath -PathType Leaf)) {
@@ -133,8 +202,6 @@ try {
         }
 
         Write-SanitizedLog -Message "Docker Daemon not responsive. Attempting background recovery via rdctl start..." -Level "WARN"
-        
-        # Invoke rdctl start to ensure Rancher Desktop is running in background
         try {
             & rdctl start --container-engine moby --background 2>&1 | Out-Null
         } catch {
@@ -149,22 +216,90 @@ try {
         throw "Failed to communicate with Docker Daemon after $MaxRetries retries."
     }
 
-    # --- Step 3: Validate Docker Context (Must be Rancher Desktop Moby Engine) ---
+    # --- Step 3: Validate Docker Context & Runtime Preflight ---
     [string]$CurrentContext = (& docker context show 2>&1).ToString().Trim()
     Write-SanitizedLog -Message "Active Docker Context: $CurrentContext" -Level "INFO"
 
-    # --- Step 4: Validate Docker Compose Configuration Syntax (Quiet Mode) ---
+    [bool]$EffectiveRequireNginx = if ($PSBoundParameters.ContainsKey('RequireNginx')) { [bool]$RequireNginx } elseif ($LoadedWatchdogSpec) { [bool]$LoadedWatchdogSpec['gateway']['requireNginx'] } else { ($ComposeFilePath -like "*prod*") }
+
+    if ($RuntimeMode -eq "DockerCli") {
+        [void](Assert-GmsDockerCliPreflight -Context $WatchdogContext)
+
+        if (-not $VerifyOnlyFromOrchestrator) {
+            Write-SanitizedLog -Message "Checking stopped GMS Production containers in DockerCli cold-boot recovery mode..." -Level "INFO"
+            $releaseManifestPath = Join-Path $EffectiveStateRoot "deploy\releases\stable.json"
+            if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
+                $releaseManifestPath = Join-Path $EffectiveStateRoot "deploy\release_manifest.json"
+            }
+
+            $pgIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres' -IncludeStopped)
+            $pgRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres')
+            if ($pgIds.Count -gt 0 -and $pgRunning.Count -eq 0) {
+                $pgCname = [string]$LoadedWatchdogSpec['services']['postgres']['containerName']
+                Write-SanitizedLog -Message "Starting existing stopped PostgreSQL container [$pgCname]..." -Level "INFO"
+                & docker start $pgCname 2>&1 | Out-Null
+            }
+
+            $beRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'backend')
+            $feRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'frontend')
+            if (($beRunning.Count -eq 0) -or ($RequireFrontend -and $feRunning.Count -eq 0)) {
+                # Prefer starting existing stopped containers cleanly; if missing, boot ONLY from verified release manifest digests!
+                $needDeployFromManifest = $false
+                foreach ($svcNeed in @('backend', 'frontend')) {
+                    $allIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName $svcNeed -IncludeStopped)
+                    $runIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName $svcNeed)
+                    if ($allIds.Count -gt 0 -and $runIds.Count -eq 0) {
+                        $scName = [string]$LoadedWatchdogSpec['services'][$svcNeed]['containerName']
+                        Write-SanitizedLog -Message "Starting stopped container [$scName]..." -Level "INFO"
+                        & docker start $scName 2>&1 | Out-Null
+                    } elseif ($allIds.Count -eq 0) {
+                        $needDeployFromManifest = $true
+                    }
+                }
+                if ($needDeployFromManifest) {
+                    if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
+                        throw "Missing container(s) detected on cold boot and no verified release manifest found at '$releaseManifestPath'."
+                    }
+                    $manObj = Get-Content -LiteralPath $releaseManifestPath -Raw | ConvertFrom-Json
+                    $beRepo = [string]$LoadedWatchdogSpec['services']['backend']['repository']
+                    $feRepo = [string]$LoadedWatchdogSpec['services']['frontend']['repository']
+                    if (-not $manObj.backend.digest -or -not $manObj.frontend.digest) {
+                        throw "Release manifest '$releaseManifestPath' lacks immutable backend/frontend digests for missing container recovery."
+                    }
+                    $WatchdogContext['BackendImage'] = "${beRepo}@$($manObj.backend.digest)"
+                    $WatchdogContext['FrontendImage'] = "${feRepo}@$($manObj.frontend.digest)"
+                    $WatchdogContext['GitSha'] = if ($manObj.PSObject.Properties['gitSha']) { [string]$manObj.gitSha } else { '' }
+                    Write-SanitizedLog -Message "Recreating missing non-DB containers strictly from immutable manifest digests..." -Level "WARN"
+                    [void](Deploy-GmsDockerCliServices -Context $WatchdogContext)
+                }
+            }
+            if ($EffectiveRequireNginx -and $LoadedWatchdogSpec['services'].Contains('nginx-proxy')) {
+                $ngAll = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy' -IncludeStopped)
+                $ngRun = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy')
+                if ($ngAll.Count -gt 0 -and $ngRun.Count -eq 0) {
+                    & docker start ([string]$LoadedWatchdogSpec['services']['nginx-proxy']['containerName']) 2>&1 | Out-Null
+                }
+            }
+        }
+
+        [void](Test-GmsDockerCliHealth -Context $WatchdogContext -RequireFrontend:$RequireFrontend -RequireNginx:$EffectiveRequireNginx)
+        Write-SanitizedLog -Message "DockerCli Watchdog verification PASSED in $($OverallTimer.Elapsed.TotalSeconds) seconds." -Level "SUCCESS"
+        exit 0
+    }
+
+    # --- Compose Runtime Path (explicitly retains `-p $ProjectName` on every command) ---
     Write-SanitizedLog -Message "Validating Docker Compose configuration syntax..." -Level "INFO"
     & docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath config --quiet 2>&1
     if ($LASTEXITCODE -ne 0) {
         throw "Docker Compose configuration validation failed (Exit Code $LASTEXITCODE)."
     }
 
-    # --- Step 5: Start GMS Production Containers (Non-Destructive --no-build) ---
-    Write-SanitizedLog -Message "Deploying GMS Production containers using docker compose up -d --no-build..." -Level "INFO"
-    & docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath up -d --no-build 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "Docker Compose up failed with exit code $LASTEXITCODE."
+    if (-not $VerifyOnlyFromOrchestrator) {
+        Write-SanitizedLog -Message "Deploying GMS Production containers using docker compose up -d --no-build..." -Level "INFO"
+        & docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath up -d --no-build 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Docker Compose up failed with exit code $LASTEXITCODE."
+        }
     }
 
     # --- Step 6: Wait for PostgreSQL Health Readiness ---
@@ -215,8 +350,6 @@ try {
     if (-not $BackendReady) {
         throw "GMS Backend NestJS service failed to reach healthy state after retries."
     }
-
-    [bool]$EffectiveRequireNginx = if ($PSBoundParameters.ContainsKey('RequireNginx')) { [bool]$RequireNginx } else { ($ComposeFilePath -like "*prod*") }
 
     # --- Step 7b: Verify Frontend and Reverse Proxy Container Health ---
     Write-SanitizedLog -Message "Verifying Frontend and Web Gateway container health readiness..." -Level "INFO"

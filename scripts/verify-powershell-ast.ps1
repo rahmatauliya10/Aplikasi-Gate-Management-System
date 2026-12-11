@@ -20,7 +20,7 @@ Write-Host "====================================================================
 [int]$PassedScripts = 0
 [int]$FailedScripts = 0
 
-$PsFiles = Get-ChildItem -Path $ScriptsDir -Filter "*.ps1" -Recurse
+$PsFiles = Get-ChildItem -Path $ScriptsDir -Recurse -File | Where-Object { $_.Extension -in @('.ps1', '.psm1') }
 
 foreach ($file in $PsFiles) {
     $TotalScripts++
