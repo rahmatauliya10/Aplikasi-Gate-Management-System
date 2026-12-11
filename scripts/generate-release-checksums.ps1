@@ -14,13 +14,15 @@ param(
     [Parameter(Mandatory=$false)]
     [string]$ArtifactsDir = "",
     [Parameter(Mandatory=$false)]
-    [string]$GitCommitSha = ""
+    [string]$GitCommitSha = "",
+    [Parameter(Mandatory=$false)]
+    [switch]$StrictMissingTargets
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-$ProjectRootDir = (Get-Item "$PSScriptRoot\..").FullName
+$ProjectRootDir = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 if (-not $ArtifactsDir) {
     $ArtifactsDir = Join-Path -Path $ProjectRootDir -ChildPath "artifacts\release-proof"
 }
@@ -96,28 +98,37 @@ $ManifestEntries = [ordered]@{}
 foreach ($RelPath in $TargetPaths) {
     [string]$NativeRelPath = $RelPath.Replace('\', [System.IO.Path]::DirectorySeparatorChar)
     [string]$FullPath = Join-Path -Path $ProjectRootDir -ChildPath $NativeRelPath
-    if (Test-Path -Path $FullPath -PathType Leaf) {
-        $Hash = (Get-FileHash -Path $FullPath -Algorithm SHA256).Hash.ToLower()
+    # Use [System.IO.File]::Exists and FileInfo/-Force so dotfiles (.env.production.example, .trivyignore.yaml, .github/...)
+    # and Windows Hidden-attributed files resolve reliably across Linux pwsh, Windows pwsh, and Windows PowerShell 5.1.
+    if ([System.IO.File]::Exists($FullPath)) {
+        $fileItem = Get-Item -LiteralPath $FullPath -Force -ErrorAction Stop
+        $Hash = (Get-FileHash -LiteralPath $FullPath -Algorithm SHA256).Hash.ToLower()
         $ChecksumLines.Add("$Hash  $RelPath")
         $ManifestEntries[$RelPath] = [ordered]@{
             sha256 = $Hash
-            sizeBytes = (Get-Item -Path $FullPath).Length
+            sizeBytes = [long]$fileItem.Length
         }
-        Write-Host "  [SHA256] $RelPath -> $Hash" -ForegroundColor Green
+        Write-Host "  [SHA256] $RelPath -> $Hash ($($fileItem.Length) bytes)" -ForegroundColor Green
+    } elseif ($StrictMissingTargets) {
+        throw "CRITICAL CHECKSUM ERROR: Mandatory release file not found: $FullPath"
     }
+}
+
+if ($ManifestEntries.Count -eq 0) {
+    throw "CRITICAL CHECKSUM ERROR: Zero target artifacts were hashed from $ProjectRootDir"
 }
 
 # Scan SQL migrations
 $MigrationDir = [System.IO.Path]::Combine($ProjectRootDir, "backend", "prisma", "migrations")
-if (Test-Path -Path $MigrationDir) {
-    $SqlFiles = Get-ChildItem -Path $MigrationDir -Filter "migration.sql" -Recurse
+if (Test-Path -LiteralPath $MigrationDir) {
+    $SqlFiles = Get-ChildItem -LiteralPath $MigrationDir -Filter "migration.sql" -Recurse -Force | Sort-Object FullName
     foreach ($Sql in $SqlFiles) {
-        [string]$Rel = $Sql.FullName.Substring($ProjectRootDir.Length + 1)
-        $Hash = (Get-FileHash -Path $Sql.FullName -Algorithm SHA256).Hash.ToLower()
+        [string]$Rel = $Sql.FullName.Substring($ProjectRootDir.TrimEnd('\', '/').Length + 1)
+        $Hash = (Get-FileHash -LiteralPath $Sql.FullName -Algorithm SHA256).Hash.ToLower()
         $ChecksumLines.Add("$Hash  $Rel")
         $ManifestEntries[$Rel] = [ordered]@{
             sha256 = $Hash
-            sizeBytes = $Sql.Length
+            sizeBytes = [long]$Sql.Length
         }
     }
     Write-Host "  Calculated SHA-256 for $($SqlFiles.Count) migration SQL files." -ForegroundColor Green
