@@ -216,7 +216,7 @@ try {
         throw "GMS Backend NestJS service failed to reach healthy state after retries."
     }
 
-    [bool]$EffectiveRequireNginx = $RequireNginx -or ($ComposeFilePath -like "*prod*")
+    [bool]$EffectiveRequireNginx = if ($PSBoundParameters.ContainsKey('RequireNginx')) { [bool]$RequireNginx } else { ($ComposeFilePath -like "*prod*") }
 
     # --- Step 7b: Verify Frontend and Reverse Proxy Container Health ---
     Write-SanitizedLog -Message "Verifying Frontend and Web Gateway container health readiness..." -Level "INFO"

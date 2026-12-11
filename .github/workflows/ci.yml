@@ -587,10 +587,15 @@ jobs:
           set -Eeuo pipefail
           pwsh -ExecutionPolicy Bypass -File scripts/test-dr-isolation-guard.ps1
 
-      - name: Execute CLI Rollback Syntax & Regression Suite (REL-01..REL-22)
+      - name: Execute CLI Rollback Syntax & Regression Suite (REL-01..REL-27)
         run: |
           set -Eeuo pipefail
           pwsh -ExecutionPolicy Bypass -File scripts/test-cli-rollback-syntax.ps1
+
+      - name: Execute P0 Container & Release Provenance Regression Suite (Node)
+        run: |
+          set -Eeuo pipefail
+          node scripts/test-image-provenance.js
 
       - name: Execute PostgreSQL Multi-Version Compatibility Suite (MERGE-04)
         run: |
@@ -781,10 +786,59 @@ jobs:
 
       - name: Build Container Images for Production Compose Boot Smoke
         run: |
-          echo "Building production container images..."
-          docker build --target runtime -t gms-backend:ci-prod ./backend
-          docker build --target migrator -t gms-backend-migrator:ci-prod ./backend
-          docker build -t gms-frontend:ci-prod ./frontend
+          set -Eeuo pipefail
+          CI_GIT_SHA=$(git rev-parse HEAD)
+          CI_BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          CI_GIT_SOURCE="https://github.com/${{ github.repository }}"
+          echo "Building production container images with provenance SHA: ${CI_GIT_SHA}..."
+          docker build \
+            --target runtime \
+            --build-arg "GIT_SHA=${CI_GIT_SHA}" \
+            --build-arg "GIT_SOURCE=${CI_GIT_SOURCE}" \
+            --build-arg "BUILD_DATE=${CI_BUILD_DATE}" \
+            --label "org.opencontainers.image.revision=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.source=${CI_GIT_SOURCE}" \
+            --label "com.gms.git-sha=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
+            -t gms-backend:ci-prod ./backend
+          docker build \
+            --target migrator \
+            --build-arg "GIT_SHA=${CI_GIT_SHA}" \
+            --build-arg "GIT_SOURCE=${CI_GIT_SOURCE}" \
+            --build-arg "BUILD_DATE=${CI_BUILD_DATE}" \
+            --label "org.opencontainers.image.revision=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.source=${CI_GIT_SOURCE}" \
+            --label "com.gms.git-sha=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
+            -t gms-backend-migrator:ci-prod ./backend
+          docker build \
+            --build-arg "GIT_SHA=${CI_GIT_SHA}" \
+            --build-arg "GIT_SOURCE=${CI_GIT_SOURCE}" \
+            --build-arg "BUILD_DATE=${CI_BUILD_DATE}" \
+            --label "org.opencontainers.image.revision=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.source=${CI_GIT_SOURCE}" \
+            --label "com.gms.git-sha=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
+            -t gms-frontend:ci-prod ./frontend
+          node -e '
+            const { execFileSync } = require("child_process");
+            const sha = process.argv[1].toLowerCase();
+            const src = process.argv[2];
+            for (const img of ["gms-backend:ci-prod", "gms-backend-migrator:ci-prod", "gms-frontend:ci-prod"]) {
+              const raw = execFileSync("docker", ["inspect", "--format", "{{json .Config.Labels}}", img], { encoding: "utf8" }).trim();
+              const labels = JSON.parse(raw || "{}");
+              if ((labels["org.opencontainers.image.revision"] || "").toLowerCase() !== sha) {
+                throw new Error(`Image ${img} org.opencontainers.image.revision mismatch: ${labels["org.opencontainers.image.revision"]} !== ${sha}`);
+              }
+              if ((labels["com.gms.git-sha"] || "").toLowerCase() !== sha) {
+                throw new Error(`Image ${img} com.gms.git-sha mismatch: ${labels["com.gms.git-sha"]} !== ${sha}`);
+              }
+              if (labels["org.opencontainers.image.source"] !== src) {
+                throw new Error(`Image ${img} org.opencontainers.image.source mismatch: ${labels["org.opencontainers.image.source"]} !== ${src}`);
+              }
+              console.log(`Provenance labels verified on ${img}: revision=${sha} source=${src}`);
+            }
+          ' "${CI_GIT_SHA}" "${CI_GIT_SOURCE}"
 
       - name: Gate 3 - Exact Production Migrator Rehearsal & Compose Boot Smoke Test
         run: |
@@ -1178,9 +1232,53 @@ jobs:
 
       - name: Build Container Images for Scanning
         run: |
-          docker build --target runtime -t gms-backend:ci ./backend
-          docker build --target migrator -t gms-backend-migrator:ci ./backend
-          docker build -t gms-frontend:ci ./frontend
+          set -Eeuo pipefail
+          CI_GIT_SHA=$(git rev-parse HEAD)
+          CI_BUILD_DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          CI_GIT_SOURCE="https://github.com/${{ github.repository }}"
+          docker build \
+            --target runtime \
+            --build-arg "GIT_SHA=${CI_GIT_SHA}" \
+            --build-arg "GIT_SOURCE=${CI_GIT_SOURCE}" \
+            --build-arg "BUILD_DATE=${CI_BUILD_DATE}" \
+            --label "org.opencontainers.image.revision=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.source=${CI_GIT_SOURCE}" \
+            --label "com.gms.git-sha=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
+            -t gms-backend:ci ./backend
+          docker build \
+            --target migrator \
+            --build-arg "GIT_SHA=${CI_GIT_SHA}" \
+            --build-arg "GIT_SOURCE=${CI_GIT_SOURCE}" \
+            --build-arg "BUILD_DATE=${CI_BUILD_DATE}" \
+            --label "org.opencontainers.image.revision=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.source=${CI_GIT_SOURCE}" \
+            --label "com.gms.git-sha=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
+            -t gms-backend-migrator:ci ./backend
+          docker build \
+            --build-arg "GIT_SHA=${CI_GIT_SHA}" \
+            --build-arg "GIT_SOURCE=${CI_GIT_SOURCE}" \
+            --build-arg "BUILD_DATE=${CI_BUILD_DATE}" \
+            --label "org.opencontainers.image.revision=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.source=${CI_GIT_SOURCE}" \
+            --label "com.gms.git-sha=${CI_GIT_SHA}" \
+            --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
+            -t gms-frontend:ci ./frontend
+          node -e '
+            const { execFileSync } = require("child_process");
+            const sha = process.argv[1].toLowerCase();
+            const src = process.argv[2];
+            for (const img of ["gms-backend:ci", "gms-backend-migrator:ci", "gms-frontend:ci"]) {
+              const raw = execFileSync("docker", ["inspect", "--format", "{{json .Config.Labels}}", img], { encoding: "utf8" }).trim();
+              const labels = JSON.parse(raw || "{}");
+              if ((labels["org.opencontainers.image.revision"] || "").toLowerCase() !== sha ||
+                  (labels["com.gms.git-sha"] || "").toLowerCase() !== sha ||
+                  labels["org.opencontainers.image.source"] !== src) {
+                throw new Error(`CI image provenance verification failed for ${img}: ${raw}`);
+              }
+            }
+          ' "${CI_GIT_SHA}" "${CI_GIT_SOURCE}"
 
       - name: Verify Backend Runtime Zero-npm & Non-Root Invariants
         run: |

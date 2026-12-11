@@ -159,4 +159,68 @@ describe('Deploy Script & Production Invariants Gate (P0-05, P1-05, P2-04)', () 
       }
     });
   });
+
+  describe('5. P0 Container Image & Release Provenance Gates', () => {
+    it('should define OCI and GMS provenance labels across backend runtime, migrator, and frontend Dockerfiles', () => {
+      const backendDockerfile = fs.readFileSync(
+        path.join(projectRoot, 'backend', 'Dockerfile'),
+        'utf8',
+      );
+      const frontendDockerfile = fs.readFileSync(
+        path.join(projectRoot, 'frontend', 'Dockerfile'),
+        'utf8',
+      );
+
+      for (const content of [backendDockerfile, frontendDockerfile]) {
+        expect(content).toContain('org.opencontainers.image.revision=');
+        expect(content).toContain('org.opencontainers.image.source=');
+        expect(content).toContain('com.gms.git-sha=');
+      }
+
+      // Backend Dockerfile must label both migrator and runtime stages
+      expect(
+        (
+          backendDockerfile.match(/org\.opencontainers\.image\.revision=/g) ||
+          []
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+      expect(
+        (backendDockerfile.match(/com\.gms\.git-sha=/g) || []).length,
+      ).toBeGreaterThanOrEqual(2);
+    });
+
+    it('should enforce pre-publish & post-publish provenance before stable pointer promotion in release workflow', () => {
+      const releaseWorkflow = fs.readFileSync(
+        path.join(projectRoot, '.github', 'workflows', 'release.yml'),
+        'utf8',
+      );
+
+      expect(releaseWorkflow).toContain('org.opencontainers.image.revision=');
+      expect(releaseWorkflow).toContain('org.opencontainers.image.source=');
+      expect(releaseWorkflow).toContain('com.gms.git-sha=');
+      expect(releaseWorkflow).toContain('verify-image-provenance.js');
+      expect(releaseWorkflow).toContain('--mode=pre-publish');
+      expect(releaseWorkflow).toContain('--mode=post-publish');
+
+      // Ensure stable pointer promotion happens AFTER attestation & provenance emission
+      const attestIdx = releaseWorkflow.indexOf(
+        'actions/attest-build-provenance',
+      );
+      const manifestIdx = releaseWorkflow.indexOf(
+        'Emit Fresh Production Release Manifest',
+      );
+      const promoteIdx = releaseWorkflow.indexOf(
+        'Promote Stable Pointers Post-Verification & Post-Attestation',
+      );
+      expect(attestIdx).toBeGreaterThan(-1);
+      expect(manifestIdx).toBeGreaterThan(attestIdx);
+      expect(promoteIdx).toBeGreaterThan(manifestIdx);
+
+      // Ensure production-release-proof artifact does not sweep stale deploy/releases/ directory from git checkout
+      const uploadSection = releaseWorkflow.split(
+        'name: production-release-proof',
+      )[1];
+      expect(uploadSection).not.toContain('deploy/releases/');
+    });
+  });
 });
