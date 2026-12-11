@@ -400,7 +400,15 @@ function Assert-ReleaseProvenance {
                 throw "CRITICAL PROVENANCE FAILURE: Stale release manifest [$TargetManifestPath] missing mandatory timestamp field."
             }
             [datetimeoffset]$manTime = [datetimeoffset]::MinValue
-            if (-not [datetimeoffset]::TryParse([string]$manData.timestamp, [ref]$manTime)) {
+            if ($manData.timestamp -is [datetime]) {
+                [datetime]$dtVal = [datetime]$manData.timestamp
+                if ($dtVal.Kind -eq [System.DateTimeKind]::Unspecified) {
+                    $dtVal = [datetime]::SpecifyKind($dtVal, [System.DateTimeKind]::Utc)
+                }
+                $manTime = [datetimeoffset]::new($dtVal.ToUniversalTime())
+            } elseif ($manData.timestamp -is [datetimeoffset]) {
+                $manTime = [datetimeoffset]$manData.timestamp
+            } elseif (-not [datetimeoffset]::TryParse([string]$manData.timestamp, [System.Globalization.CultureInfo]::InvariantCulture, [System.Globalization.DateTimeStyles]::AssumeUniversal, [ref]$manTime)) {
                 throw "CRITICAL PROVENANCE FAILURE: Release manifest [$TargetManifestPath] has unparseable timestamp [$($manData.timestamp)]."
             }
             [double]$ageHours = ((Get-Date).ToUniversalTime() - $manTime.UtcDateTime).TotalHours

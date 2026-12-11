@@ -221,6 +221,37 @@ describe('Deploy Script & Production Invariants Gate (P0-05, P1-05, P2-04)', () 
         'name: production-release-proof',
       )[1];
       expect(uploadSection).not.toContain('deploy/releases/');
+
+      // P0-01: Must use native shell: pwsh with PowerShell splatting, NEVER pwsh -Command "..." inside Bash
+      expect(releaseWorkflow).toContain('shell: pwsh');
+      expect(releaseWorkflow).toContain('$provenanceParams = @{');
+      expect(releaseWorkflow).toContain(
+        'Assert-ReleaseProvenance @provenanceParams',
+      );
+      expect(releaseWorkflow).not.toMatch(/pwsh[^\n]*-Command\s+"/);
+
+      // P1-01: Release concurrency control, monotonic promotion guard, registry-direct verify & partial rollback
+      expect(releaseWorkflow).toContain('concurrency:');
+      expect(releaseWorkflow).toContain('cancel-in-progress: false');
+      expect(releaseWorkflow).toContain('--mode=snapshot-promotion-state');
+      expect(releaseWorkflow).toContain('--mode=verify-registry-tags');
+      expect(releaseWorkflow).toContain('rollback_partial_promotion');
+      expect(releaseWorkflow).toContain('IMMUTABLE_DIGEST_ONLY');
+    });
+
+    it('should include verify-image-provenance.js in release checksum inventory and enforce fail-closed RepoDigests', () => {
+      const checksumScript = fs.readFileSync(
+        path.join(projectRoot, 'scripts', 'generate-release-checksums.ps1'),
+        'utf8',
+      );
+      const verifyScript = fs.readFileSync(
+        path.join(projectRoot, 'scripts', 'verify-image-provenance.js'),
+        'utf8',
+      );
+
+      expect(checksumScript).toContain('scripts\\verify-image-provenance.js');
+      expect(verifyScript).not.toContain('repoDigests.length > 0 &&');
+      expect(verifyScript).toContain('missing or empty RepoDigests');
     });
   });
 });

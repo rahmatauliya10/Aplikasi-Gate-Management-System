@@ -23,7 +23,9 @@ const {
   validateImageLabels,
   validateManifestProvenance,
   verifyLocalImages,
-  verifyPublishedDigestImages
+  verifyPublishedDigestImages,
+  assertPromotionNotStale,
+  verifyPromotedTagsAgainstRegistry
 } = require('./verify-image-provenance');
 
 const SHA_A = 'ce7be86273d1adb00994feee278d092edb9e1376';
@@ -298,30 +300,228 @@ expectThrows(
   '8b. Reject registry image RepoDigests mismatch'
 );
 
-// Positive assertions
-const localRes = verifyLocalImages({
-  refs: {
-    backend: 'gms-backend:test',
-    migrator: 'gms-backend-migrator:test',
-    frontend: 'gms-frontend:test'
-  },
-  expectedSha: SHA_A,
-  expectedSource: SOURCE,
-  inspector: () => ({ Config: { Labels: validLabels } })
-});
-assert.strictEqual(localRes.backend.labels.revision, SHA_A);
-assert.strictEqual(
-  validateManifestProvenance(makeValidManifest(), {
-    expectedSha: SHA_A,
-    expectedCiSha: SHA_A,
-    expectedBuildSha: SHA_A,
-    expectedReleaseSha: SHA_A,
-    expectedSource: SOURCE,
-    expectedDigests: { backend: DIGEST_A, migrator: DIGEST_A, frontend: DIGEST_A }
-  }),
-  true
+// 8c..8g (P0-02): Fail-closed RepoDigests tests (empty, null, missing, non-array, malformed)
+expectThrows(
+  () =>
+    verifyPublishedDigestImages({
+      refs: { backend: { image: 'ghcr.io/rahmatauliya10/gms-backend', digest: DIGEST_A } },
+      expectedSha: SHA_A,
+      expectedSource: SOURCE,
+      pullFirst: false,
+      inspector: () => ({ Config: { Labels: validLabels }, RepoDigests: [] })
+    }),
+  /missing or empty RepoDigests/i,
+  '8c. P0-02 Reject empty RepoDigests array []'
 );
-console.log('  [PASS] 9. Positive pre-publish, post-publish & manifest provenance verification passed.');
-console.log('==============================================================================');
-console.log('ALL P0 PROVENANCE REGRESSION TESTS PASSED [SUCCESS]');
-console.log('==============================================================================');
+expectThrows(
+  () =>
+    verifyPublishedDigestImages({
+      refs: { backend: { image: 'ghcr.io/rahmatauliya10/gms-backend', digest: DIGEST_A } },
+      expectedSha: SHA_A,
+      expectedSource: SOURCE,
+      pullFirst: false,
+      inspector: () => ({ Config: { Labels: validLabels }, RepoDigests: null })
+    }),
+  /missing or empty RepoDigests/i,
+  '8d. P0-02 Reject null RepoDigests'
+);
+expectThrows(
+  () =>
+    verifyPublishedDigestImages({
+      refs: { backend: { image: 'ghcr.io/rahmatauliya10/gms-backend', digest: DIGEST_A } },
+      expectedSha: SHA_A,
+      expectedSource: SOURCE,
+      pullFirst: false,
+      inspector: () => ({ Config: { Labels: validLabels } })
+    }),
+  /missing or empty RepoDigests/i,
+  '8e. P0-02 Reject missing/undefined RepoDigests'
+);
+expectThrows(
+  () =>
+    verifyPublishedDigestImages({
+      refs: { backend: { image: 'ghcr.io/rahmatauliya10/gms-backend', digest: DIGEST_A } },
+      expectedSha: SHA_A,
+      expectedSource: SOURCE,
+      pullFirst: false,
+      inspector: () => ({ Config: { Labels: validLabels }, RepoDigests: ['ghcr.io/rahmatauliya10/gms-backend:latest'] })
+    }),
+  /malformed RepoDigests entry/i,
+  '8f. P0-02 Reject malformed RepoDigests entry (mutable tag instead of @sha256)'
+);
+expectThrows(
+  () =>
+    verifyPublishedDigestImages({
+      refs: { backend: { image: 'ghcr.io/rahmatauliya10/gms-backend', digest: DIGEST_A } },
+      expectedSha: SHA_A,
+      expectedSource: SOURCE,
+      pullFirst: false,
+      inspector: () => ({
+        Config: { Labels: validLabels },
+        RepoDigests: [`ghcr.io/rahmatauliya10/wrong-repo@${DIGEST_A}`]
+      })
+    }),
+  /CRITICAL REGISTRY DIGEST MISMATCH/i,
+  '8g. P0-02 Reject RepoDigests with wrong repository name'
+);
+
+// P1-01 Promotion Governance tests (monotonic release guard + registry-direct verification)
+expectThrows(
+  () =>
+    assertPromotionNotStale({
+      targetSha: SHA_B,
+      currentMasterSha: SHA_A
+    }),
+  /not current master HEAD/i,
+  '9a. P1-01 Reject promotion of older release behind master HEAD'
+);
+expectThrows(
+  () =>
+    assertPromotionNotStale({
+      targetSha: SHA_B,
+      currentRegistryRevision: SHA_A,
+      isAncestorFn: (anc, desc) => anc === SHA_B && desc === SHA_A
+    }),
+  /strictly older than currently promoted stable revision/i,
+  '9b. P1-01 Reject older release overwriting newer promoted registry revision'
+);
+expectThrows(
+  () =>
+    assertPromotionNotStale({
+      targetSha: SHA_B,
+      currentRegistryRevision: SHA_A,
+      isAncestorFn: () => false
+    }),
+  /not an ancestor of target release/i,
+  '9c. P1-01 Reject divergent non-fast-forward promotion overwrite'
+);
+
+async function runAsyncRegistryTests() {
+  async function expectRejectsAsync(promiseFn, pattern, name) {
+    let thrown = null;
+    try {
+      await promiseFn();
+    } catch (err) {
+      thrown = err;
+    }
+    assert(thrown, `FAIL [${name}]: expected async rejection matching ${pattern}, but resolved!`);
+    assert(pattern.test(thrown.message), `FAIL [${name}]: expected ${pattern}, got: ${thrown.message}`);
+    console.log(`  [PASS] ${name}`);
+  }
+
+  const repos = ['ghcr.io/rahmatauliya10/gms-backend', 'ghcr.io/rahmatauliya10/gms-frontend'];
+  const digests = {
+    'ghcr.io/rahmatauliya10/gms-backend': DIGEST_A,
+    'ghcr.io/rahmatauliya10/gms-frontend': DIGEST_A
+  };
+
+  await expectRejectsAsync(
+    () =>
+      verifyPromotedTagsAgainstRegistry({
+        repos,
+        expectedSha: SHA_A,
+        expectedSource: SOURCE,
+        expectedDigestsByRepo: digests,
+        inspector: async ({ imageRepo, tag }) => ({
+          exists: true,
+          digest: tag === 'stable' ? DIGEST_B : DIGEST_A,
+          labels: validLabels
+        })
+      }),
+    /CRITICAL PROMOTION DIGEST MISMATCH/i,
+    '9d. P1-01 Reject direct registry :stable digest mismatch'
+  );
+
+  await expectRejectsAsync(
+    () =>
+      verifyPromotedTagsAgainstRegistry({
+        repos,
+        expectedSha: SHA_A,
+        expectedSource: SOURCE,
+        expectedDigestsByRepo: digests,
+        inspector: async ({ tag }) =>
+          tag === 'latest' ? { exists: false, digest: null, labels: {} } : { exists: true, digest: DIGEST_A, labels: validLabels }
+      }),
+    /does not exist after promotion/i,
+    '9e. P1-01 Reject missing promoted registry tag (404)'
+  );
+
+  await expectRejectsAsync(
+    () =>
+      verifyPromotedTagsAgainstRegistry({
+        repos,
+        expectedSha: SHA_A,
+        expectedSource: SOURCE,
+        expectedDigestsByRepo: digests,
+        inspector: async () => ({
+          exists: true,
+          digest: DIGEST_A,
+          labels: { ...validLabels, 'org.opencontainers.image.revision': SHA_B, 'com.gms.git-sha': SHA_B }
+        })
+      }),
+    /CRITICAL PROVENANCE MISMATCH/i,
+    '9f. P1-01 Reject remote registry tag config label SHA mismatch'
+  );
+
+  const promotedOk = await verifyPromotedTagsAgainstRegistry({
+    repos,
+    expectedSha: SHA_A,
+    expectedSource: SOURCE,
+    expectedDigestsByRepo: digests,
+    inspector: async () => ({
+      exists: true,
+      digest: DIGEST_A,
+      labels: validLabels
+    })
+  });
+  assert.strictEqual(promotedOk['ghcr.io/rahmatauliya10/gms-backend'].latest.digest, DIGEST_A);
+  assert.strictEqual(promotedOk['ghcr.io/rahmatauliya10/gms-frontend'].stable.digest, DIGEST_A);
+
+  // Positive local + post-publish + manifest assertions
+  const localRes = verifyLocalImages({
+    refs: {
+      backend: 'gms-backend:test',
+      migrator: 'gms-backend-migrator:test',
+      frontend: 'gms-frontend:test'
+    },
+    expectedSha: SHA_A,
+    expectedSource: SOURCE,
+    inspector: () => ({ Config: { Labels: validLabels } })
+  });
+  assert.strictEqual(localRes.backend.labels.revision, SHA_A);
+
+  const pubRes = verifyPublishedDigestImages({
+    refs: {
+      backend: { image: 'ghcr.io/rahmatauliya10/gms-backend', digest: DIGEST_A }
+    },
+    expectedSha: SHA_A,
+    expectedSource: SOURCE,
+    pullFirst: false,
+    inspector: () => ({
+      Config: { Labels: validLabels },
+      RepoDigests: [`ghcr.io/rahmatauliya10/gms-backend@${DIGEST_A}`]
+    })
+  });
+  assert.strictEqual(pubRes.backend.digest, DIGEST_A);
+
+  assert.strictEqual(
+    validateManifestProvenance(makeValidManifest(), {
+      expectedSha: SHA_A,
+      expectedCiSha: SHA_A,
+      expectedBuildSha: SHA_A,
+      expectedReleaseSha: SHA_A,
+      expectedSource: SOURCE,
+      expectedDigests: { backend: DIGEST_A, migrator: DIGEST_A, frontend: DIGEST_A }
+    }),
+    true
+  );
+  console.log('  [PASS] 10. Positive pre-publish, strict RepoDigests, manifest & registry-direct promotion verification passed.');
+  console.log('==============================================================================');
+  console.log('ALL P0/P1 PROVENANCE REGRESSION TESTS PASSED [SUCCESS]');
+  console.log('==============================================================================');
+}
+
+runAsyncRegistryTests().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

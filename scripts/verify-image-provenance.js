@@ -13,18 +13,24 @@
  *    Plus conflict detection if vcs-ref or any other revision label disagrees.
  * 3. Pre-publish local image validation (before docker push).
  * 4. Post-publish exact immutable registry digest validation (repo@sha256:...),
- *    verifying remote pull / registry manifest digest, RepoDigests, and labels.
+ *    verifying remote pull / registry manifest digest, strict non-empty
+ *    RepoDigests, and labels.
  * 5. Fresh release manifest validation (rejecting stale repo manifests).
+ * 6. Promotion governance: pre-promotion state snapshot, monotonic non-stale
+ *    SHA enforcement (preventing older releases from overwriting newer stable
+ *    pointers), and registry-direct verification of :latest and :stable tags.
  * ==============================================================================
  */
 
 'use strict';
 
 const fs = require('fs');
+const https = require('https');
 const { execFileSync } = require('child_process');
 
 const FULL_SHA_RE = /^[a-f0-9]{40}$/i;
 const DIGEST_RE = /^sha256:[a-f0-9]{64}$/i;
+const VALID_REPO_DIGEST_RE = /^[^@\s]+@sha256:[a-f0-9]{64}$/i;
 const DEFAULT_EXPECTED_SOURCE = 'https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System';
 
 function assertFullSha40(value, fieldName) {
@@ -203,6 +209,37 @@ function verifyLocalImages({ refs, expectedSha, expectedSource, inspector = defa
   return verified;
 }
 
+/**
+ * P0-02 Fail-Closed RepoDigests Verification:
+ * Rejects null, missing, non-array, empty [], malformed entries,
+ * or RepoDigests not matching the exact expected repository@sha256:digest.
+ */
+function assertStrictRepoDigests(inspected, immutableRef) {
+  if (!inspected || !Array.isArray(inspected.RepoDigests) || inspected.RepoDigests.length === 0) {
+    throw new Error(
+      `CRITICAL REGISTRY DIGEST FAILURE: [${immutableRef}] has missing or empty RepoDigests (fail-closed).`
+    );
+  }
+
+  const repoDigests = inspected.RepoDigests;
+  for (const entry of repoDigests) {
+    if (typeof entry !== 'string' || !VALID_REPO_DIGEST_RE.test(entry.trim())) {
+      throw new Error(
+        `CRITICAL REGISTRY DIGEST FAILURE: [${immutableRef}] contains malformed RepoDigests entry: ${JSON.stringify(entry)}.`
+      );
+    }
+  }
+
+  const digestMatch = repoDigests.some((rd) => rd.trim().toLowerCase() === immutableRef.toLowerCase());
+  if (!digestMatch) {
+    throw new Error(
+      `CRITICAL REGISTRY DIGEST MISMATCH: [${immutableRef}] RepoDigests ${JSON.stringify(repoDigests)} does not match expected immutable digest.`
+    );
+  }
+
+  return repoDigests;
+}
+
 function verifyPublishedDigestImages({
   refs,
   expectedSha,
@@ -226,14 +263,7 @@ function verifyPublishedDigestImages({
     const inspected = inspector(immutableRef);
     const labels = (inspected && inspected.Config && inspected.Config.Labels) || {};
     const labelInfo = validateImageLabels(labels, normSha, expectedSource, immutableRef);
-
-    const repoDigests = Array.isArray(inspected && inspected.RepoDigests) ? inspected.RepoDigests : [];
-    const digestMatch = repoDigests.some((rd) => rd.toLowerCase() === immutableRef.toLowerCase());
-    if (repoDigests.length > 0 && !digestMatch) {
-      throw new Error(
-        `CRITICAL REGISTRY DIGEST MISMATCH: [${immutableRef}] RepoDigests ${JSON.stringify(repoDigests)} does not match expected immutable digest.`
-      );
-    }
+    const repoDigests = assertStrictRepoDigests(inspected, immutableRef);
 
     verified[role] = {
       image: repo,
@@ -244,6 +274,245 @@ function verifyPublishedDigestImages({
     };
   }
   return verified;
+}
+
+function httpGetJsonOrRaw(url, headers = {}, redirectDepth = 0) {
+  if (redirectDepth > 5) {
+    return Promise.reject(new Error(`Too many redirects fetching ${url}`));
+  }
+  return new Promise((resolve, reject) => {
+    const u = new URL(url);
+    const req = https.request(
+      {
+        hostname: u.hostname,
+        port: u.port || 443,
+        path: u.pathname + u.search,
+        method: 'GET',
+        headers
+      },
+      (res) => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          const nextUrl = new URL(res.headers.location, url).toString();
+          // Strip Authorization when redirected off registry host (e.g., to CDN blob storage)
+          const nextHost = new URL(nextUrl).hostname;
+          const nextHeaders = nextHost === u.hostname ? headers : {};
+          return resolve(httpGetJsonOrRaw(nextUrl, nextHeaders, redirectDepth + 1));
+        }
+        let body = '';
+        res.on('data', (chunk) => {
+          body += chunk;
+        });
+        res.on('end', () => {
+          resolve({ status: res.statusCode, headers: res.headers, body });
+        });
+      }
+    );
+    req.on('error', reject);
+    req.setTimeout(15000, () => {
+      req.destroy(new Error(`Timeout fetching ${url}`));
+    });
+    req.end();
+  });
+}
+
+function splitImageReference(fullRepo) {
+  const clean = String(fullRepo || '').trim();
+  const firstSlash = clean.indexOf('/');
+  if (firstSlash === -1) {
+    return { registryHost: 'ghcr.io', repository: clean };
+  }
+  return {
+    registryHost: clean.slice(0, firstSlash),
+    repository: clean.slice(firstSlash + 1)
+  };
+}
+
+/**
+ * P1-01 Direct Registry Tag Inspection (bypasses local Docker cache):
+ * Fetches manifest digest + config blob labels directly from OCI Registry v2.
+ */
+async function inspectRegistryTagDirect({
+  imageRepo,
+  tag,
+  token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '',
+  actor = process.env.GITHUB_ACTOR || '',
+  requestFn = httpGetJsonOrRaw
+}) {
+  const { registryHost, repository } = splitImageReference(imageRepo);
+  const tokenHeaders = {};
+  if (token) {
+    const user = actor || 'x-access-token';
+    tokenHeaders.Authorization = 'Basic ' + Buffer.from(`${user}:${token}`).toString('base64');
+  }
+
+  const tokRes = await requestFn(
+    `https://${registryHost}/token?service=${encodeURIComponent(registryHost)}&scope=${encodeURIComponent(`repository:${repository}:pull`)}`,
+    tokenHeaders
+  );
+  if (tokRes.status !== 200) {
+    throw new Error(`Registry token exchange failed for ${imageRepo}:${tag} (HTTP ${tokRes.status}): ${tokRes.body}`);
+  }
+  const bearer = JSON.parse(tokRes.body || '{}').token;
+  if (!bearer) {
+    throw new Error(`Registry token response missing bearer token for ${imageRepo}:${tag}`);
+  }
+
+  const acceptHeader = [
+    'application/vnd.oci.image.index.v1+json',
+    'application/vnd.oci.image.manifest.v1+json',
+    'application/vnd.docker.distribution.manifest.v2+json',
+    'application/vnd.docker.distribution.manifest.list.v2+json'
+  ].join(', ');
+
+  const manRes = await requestFn(`https://${registryHost}/v2/${repository}/manifests/${encodeURIComponent(tag)}`, {
+    Authorization: `Bearer ${bearer}`,
+    Accept: acceptHeader
+  });
+
+  if (manRes.status === 404) {
+    return { exists: false, status: 404, imageRepo, tag, digest: null, labels: {} };
+  }
+  if (manRes.status !== 200) {
+    throw new Error(`Registry manifest fetch failed for ${imageRepo}:${tag} (HTTP ${manRes.status}): ${manRes.body}`);
+  }
+
+  const rawContentDigest = String(manRes.headers['docker-content-digest'] || '').trim().toLowerCase();
+  const digest = assertSha256Digest(rawContentDigest, `${imageRepo}:${tag} docker-content-digest`);
+  const manifestObj = JSON.parse(manRes.body || '{}');
+
+  let cfgDigest = manifestObj && manifestObj.config ? manifestObj.config.digest : null;
+  if (!cfgDigest && Array.isArray(manifestObj.manifests) && manifestObj.manifests.length > 0) {
+    const preferred =
+      manifestObj.manifests.find(
+        (m) => m.platform && m.platform.os === 'linux' && m.platform.architecture === 'amd64'
+      ) ||
+      manifestObj.manifests.find((m) => m.platform && m.platform.architecture && m.platform.architecture !== 'unknown') ||
+      manifestObj.manifests[0];
+
+    const subManRes = await requestFn(`https://${registryHost}/v2/${repository}/manifests/${preferred.digest}`, {
+      Authorization: `Bearer ${bearer}`,
+      Accept: 'application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'
+    });
+    if (subManRes.status !== 200) {
+      throw new Error(`Registry submanifest fetch failed for ${imageRepo}@${preferred.digest} (HTTP ${subManRes.status})`);
+    }
+    const subManifestObj = JSON.parse(subManRes.body || '{}');
+    cfgDigest = subManifestObj && subManifestObj.config ? subManifestObj.config.digest : null;
+  }
+
+  if (!cfgDigest) {
+    throw new Error(`Registry manifest for ${imageRepo}:${tag} does not reference a config blob.`);
+  }
+
+  const cfgRes = await requestFn(`https://${registryHost}/v2/${repository}/blobs/${cfgDigest}`, {
+    Authorization: `Bearer ${bearer}`
+  });
+  if (cfgRes.status !== 200) {
+    throw new Error(`Registry config blob fetch failed for ${imageRepo}:${tag} (${cfgDigest}, HTTP ${cfgRes.status})`);
+  }
+  const cfgObj = JSON.parse(cfgRes.body || '{}');
+  const labels = (cfgObj && cfgObj.config && cfgObj.config.Labels) || {};
+
+  return {
+    exists: true,
+    status: 200,
+    imageRepo,
+    tag,
+    digest,
+    labels
+  };
+}
+
+function defaultGitIsAncestor(ancestorSha, descendantSha) {
+  try {
+    execFileSync('git', ['merge-base', '--is-ancestor', ancestorSha, descendantSha], { stdio: 'ignore' });
+    return true;
+  } catch (err) {
+    if (err && err.status === 1) {
+      return false;
+    }
+    throw new Error(`Git ancestry check failed between ${ancestorSha} and ${descendantSha}: ${err.message}`);
+  }
+}
+
+/**
+ * P1-01 Monotonic Promotion Guard:
+ * Prevents an older release from overwriting :latest / :stable of a newer release.
+ */
+function assertPromotionNotStale({
+  targetSha,
+  currentMasterSha = '',
+  currentRegistryRevision = '',
+  isAncestorFn = defaultGitIsAncestor
+}) {
+  const normTarget = assertFullSha40(targetSha, 'targetSha');
+
+  if (currentMasterSha) {
+    const normMaster = assertFullSha40(currentMasterSha, 'currentMasterSha');
+    if (normTarget !== normMaster) {
+      throw new Error(
+        `CRITICAL PROMOTION GOVERNANCE BLOCK: Target release [${normTarget}] is not current master HEAD [${normMaster}]. Older releases cannot overwrite newer stable pointers.`
+      );
+    }
+  }
+
+  if (currentRegistryRevision) {
+    const normExisting = assertFullSha40(currentRegistryRevision, 'currentRegistryRevision');
+    if (normExisting !== normTarget) {
+      if (isAncestorFn(normTarget, normExisting)) {
+        throw new Error(
+          `CRITICAL PROMOTION GOVERNANCE BLOCK: Target release [${normTarget}] is strictly older than currently promoted stable revision [${normExisting}]. Refusing to overwrite newer stable pointer.`
+        );
+      }
+      if (!isAncestorFn(normExisting, normTarget)) {
+        throw new Error(
+          `CRITICAL PROMOTION GOVERNANCE BLOCK: Currently promoted stable revision [${normExisting}] is not an ancestor of target release [${normTarget}]. Refusing divergent/non-fast-forward promotion.`
+        );
+      }
+    }
+  }
+
+  return true;
+}
+
+async function verifyPromotedTagsAgainstRegistry({
+  repos,
+  tagNames = ['latest', 'stable'],
+  expectedSha,
+  expectedSource,
+  expectedDigestsByRepo,
+  inspector = inspectRegistryTagDirect
+}) {
+  const normSha = assertFullSha40(expectedSha, 'expectedSha');
+  const results = {};
+
+  for (const repo of repos) {
+    const expectedDigest = assertSha256Digest(expectedDigestsByRepo[repo], `expectedDigestsByRepo[${repo}]`);
+    results[repo] = {};
+    for (const tag of tagNames) {
+      const regInfo = await inspector({ imageRepo: repo, tag });
+      if (!regInfo || !regInfo.exists) {
+        throw new Error(`CRITICAL PROMOTION VERIFICATION FAILURE: Registry tag [${repo}:${tag}] does not exist after promotion.`);
+      }
+      const actualDigest = assertSha256Digest(regInfo.digest, `${repo}:${tag} registry digest`);
+      if (actualDigest !== expectedDigest) {
+        throw new Error(
+          `CRITICAL PROMOTION DIGEST MISMATCH: Remote registry [${repo}:${tag}] resolves to [${actualDigest}], expected [${expectedDigest}].`
+        );
+      }
+      validateImageLabels(regInfo.labels, normSha, expectedSource, `${repo}:${tag} (registry)`);
+      results[repo][tag] = {
+        digest: actualDigest,
+        labels: {
+          revision: regInfo.labels['org.opencontainers.image.revision'],
+          gmsGitSha: regInfo.labels['com.gms.git-sha'],
+          source: regInfo.labels['org.opencontainers.image.source']
+        }
+      };
+    }
+  }
+  return results;
 }
 
 function parseArgs(argv) {
@@ -268,7 +537,7 @@ function parseArgs(argv) {
   return args;
 }
 
-function main() {
+async function main() {
   const args = parseArgs(process.argv);
   const mode = args.mode || 'pre-publish';
   const expectedSha = args['git-sha'];
@@ -347,26 +616,78 @@ function main() {
     return;
   }
 
+  if (mode === 'snapshot-promotion-state') {
+    const repos = [args['backend-repo'], args['migrator-repo'], args['frontend-repo']].filter(Boolean);
+    const snapshot = {};
+    for (const repo of repos) {
+      snapshot[repo] = {};
+      for (const tag of ['latest', 'stable']) {
+        const info = await inspectRegistryTagDirect({ imageRepo: repo, tag });
+        snapshot[repo][tag] = info;
+        const existingRev = info.exists && info.labels ? info.labels['org.opencontainers.image.revision'] : '';
+        if (existingRev && FULL_SHA_RE.test(String(existingRev).trim())) {
+          assertPromotionNotStale({
+            targetSha: expectedSha,
+            currentMasterSha: args['master-sha'] || '',
+            currentRegistryRevision: existingRev
+          });
+        }
+      }
+    }
+    if (args['master-sha']) {
+      assertPromotionNotStale({
+        targetSha: expectedSha,
+        currentMasterSha: args['master-sha']
+      });
+    }
+    if (args.out) {
+      fs.writeFileSync(args.out, JSON.stringify({ capturedAt: new Date().toISOString(), snapshot }, null, 2), 'utf8');
+    }
+    console.log('[PRE-PROMOTION MONOTONICITY & SNAPSHOT PASS]');
+    return;
+  }
+
+  if (mode === 'verify-registry-tags') {
+    const repos = [args['backend-repo'], args['migrator-repo'], args['frontend-repo']];
+    const expectedDigestsByRepo = {
+      [args['backend-repo']]: args['backend-digest'],
+      [args['migrator-repo']]: args['migrator-digest'],
+      [args['frontend-repo']]: args['frontend-digest']
+    };
+    const res = await verifyPromotedTagsAgainstRegistry({
+      repos,
+      tagNames: ['latest', 'stable'],
+      expectedSha,
+      expectedSource,
+      expectedDigestsByRepo
+    });
+    console.log('[REGISTRY-DIRECT PROMOTION VERIFICATION PASS]', JSON.stringify(res, null, 2));
+    return;
+  }
+
   throw new Error(`Unknown mode: ${mode}`);
 }
 
 if (require.main === module) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err) => {
     console.error(err && err.message ? err.message : err);
     process.exit(1);
-  }
+  });
 }
 
 module.exports = {
   FULL_SHA_RE,
   DIGEST_RE,
+  VALID_REPO_DIGEST_RE,
   DEFAULT_EXPECTED_SOURCE,
   assertFullSha40,
   assertSha256Digest,
+  assertStrictRepoDigests,
+  assertPromotionNotStale,
   validateImageLabels,
   validateManifestProvenance,
   verifyLocalImages,
-  verifyPublishedDigestImages
+  verifyPublishedDigestImages,
+  inspectRegistryTagDirect,
+  verifyPromotedTagsAgainstRegistry
 };
