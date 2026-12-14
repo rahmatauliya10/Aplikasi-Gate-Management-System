@@ -14,7 +14,23 @@
 
 param(
     [Parameter(Mandatory=$false)]
-    [switch]$UnattendedMode
+    [switch]$UnattendedMode,
+
+    [Parameter(Mandatory=$false)]
+    [ValidateSet("DockerCli", "Compose")]
+    [string]$RuntimeMode = "DockerCli",
+
+    [Parameter(Mandatory=$false)]
+    [string]$RuntimeSpecPath = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$StateRoot = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$ProjectName = "aplikasigatemanagementsystem",
+
+    [Parameter(Mandatory=$false)]
+    [string]$BackupExistingXmlPath = ""
 )
 
 Set-StrictMode -Version Latest
@@ -33,15 +49,38 @@ if (-not $IsAdmin) {
     exit 1
 }
 
-Write-Host "Registering Scheduled Task: $TaskName (UnattendedMode=$UnattendedMode)..."
+Write-Host "Registering Scheduled Task: $TaskName (RuntimeMode=$RuntimeMode, UnattendedMode=$UnattendedMode)..."
 
 # --- Check Script File Existence ---
 if (-not (Test-Path -Path $WatchdogScriptPath -PathType Leaf)) {
     throw "Watchdog script not found at path: $WatchdogScriptPath"
 }
 
+if (-not $RuntimeSpecPath -and $RuntimeMode -eq "DockerCli") {
+    $RuntimeSpecPath = Join-Path -Path $ProjectRootDir -ChildPath "deploy\runtime\gms-localbackup.runtime.json"
+}
+
+# --- Export Backup XML of Existing Scheduled Task Before Transition (P0-05) ---
+try {
+    $existingTask = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+    if ($existingTask) {
+        if (-not $BackupExistingXmlPath) {
+            $bkpDir = Join-Path -Path $ProjectRootDir -ChildPath "deploy\backups"
+            if (-not (Test-Path -Path $bkpDir -PathType Container)) { New-Item -Path $bkpDir -ItemType Directory -Force | Out-Null }
+            $BackupExistingXmlPath = Join-Path -Path $bkpDir -ChildPath ("GMS_Production_Autostart_backup_" + (Get-Date).ToString("yyyyMMdd_HHmmss") + ".xml")
+        }
+        $taskXml = Export-ScheduledTask -TaskName $TaskName
+        Set-Content -LiteralPath $BackupExistingXmlPath -Value $taskXml -Encoding UTF8
+        Write-Host "[GMS Autostart] Existing task XML backed up to: $BackupExistingXmlPath" -ForegroundColor Green
+    }
+} catch {
+    Write-Warning "Could not export prior scheduled task XML backup: $($_.Exception.Message)"
+}
+
 # --- Define Task Action & Settings ---
-[string]$Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$WatchdogScriptPath`""
+[string]$EffectiveStateArg = if ($StateRoot) { " -StateRoot `"$StateRoot`"" } else { "" }
+[string]$EffectiveSpecArg = if ($RuntimeSpecPath) { " -RuntimeSpecPath `"$RuntimeSpecPath`"" } else { "" }
+[string]$Arguments = "-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$WatchdogScriptPath`" -RuntimeMode $RuntimeMode -ProjectName `"$ProjectName`"$EffectiveSpecArg$EffectiveStateArg"
 $Action = New-ScheduledTaskAction -Execute "powershell.exe" -Argument $Arguments -WorkingDirectory $ProjectRootDir
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Hours 0)
 

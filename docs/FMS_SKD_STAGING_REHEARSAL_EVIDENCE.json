@@ -1,6 +1,6 @@
 {
-  "rehearsalId": "43805d",
-  "executedAtUtc": "2026-12-11T04:07:19.9141677Z",
+  "rehearsalId": "e489e4",
+  "executedAtUtc": "2026-12-14T02:39:23.9953648Z",
   "runtimeMode": "DockerCli",
   "hostEnvironment": {
     "osCaption": "Microsoft Windows 11 Pro",
@@ -13,49 +13,85 @@
     "dockerExeSigner": "OID.1.3.6.1.4.1.311.60.2.1.3=US, OID.1.3.6.1.4.1.311.60.2.1.2=Massachusetts, OID.2.5.4.15=Private Organization, CN=SUSE LLC, SERIALNUMBER=001073307, O=SUSE LLC, L=Provo, S=Utah, C=US",
     "dockerComposeSigStatus": "NotSigned"
   },
+  "officialDigests": {
+    "baselineReleaseSha": "8050dc63c1ac0396f872a5ed9632d64198ecb0cc",
+    "targetReleaseSha": "f56a1dd69571b7ee7adbeccc26b56161acb623d7",
+    "postgres": "postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f",
+    "nginx": "nginx@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a616aa470620e5b46",
+    "baselineBackend": "ghcr.io/rahmatauliya10/gms-backend@sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c",
+    "baselineFrontend": "ghcr.io/rahmatauliya10/gms-frontend@sha256:da4f6964a9b59782008425bd343d4ce2201c071003187b0c19304d0cf2afd525",
+    "baselineMigrator": "ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:8f94daa9e591edd2a49063320830cc777ca633871a6baf7ea63b63238a1415cb",
+    "targetBackend": "ghcr.io/rahmatauliya10/gms-backend@sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243",
+    "targetFrontend": "ghcr.io/rahmatauliya10/gms-frontend@sha256:3c511e7d26018044b12867b126f145e677ef8fb25620c1bfd873f90a9003048c",
+    "targetMigrator": "ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06"
+  },
   "isolationScope": {
-    "projectName": "gms_fmsskd_stg_43805d",
+    "projectName": "gms_fmsskd_stg_e489e4",
     "httpPort": 18080,
     "volumes": [
-      "gms_fmsskd_stg_43805d_pgdata",
-      "gms_fmsskd_stg_43805d_audit_logs",
-      "gms_fmsskd_stg_43805d_uploads",
-      "gms_fmsskd_stg_43805d_backups_local"
+      "gms_fmsskd_stg_e489e4_pgdata",
+      "gms_fmsskd_stg_e489e4_audit_logs",
+      "gms_fmsskd_stg_e489e4_uploads",
+      "gms_fmsskd_stg_e489e4_backups_local",
+      "gms_fmsskd_stg_e489e4_backups_nas"
     ],
-    "splitMigMount": "C:\\Users\\PLANT03\\AppData\\Local\\Temp\\gms_fmsskd_stg_43805d\\backups\\local",
+    "splitMigMount": "C:\\Users\\PLANT03\\AppData\\Local\\Temp\\gms_fmsskd_stg_e489e4\\backups\\local",
     "prodUntouched": true
   },
   "stages": {
+    "baselineAndLeastPrivilege": {
+      "passed": true,
+      "postgresImage": "postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f",
+      "nginxImage": "nginx@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a616aa470620e5b46",
+      "backendImage": "ghcr.io/rahmatauliya10/gms-backend@sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c",
+      "leastPrivilegeCheck": true,
+      "preservedPostgresId": "1f55c858a5525d8d53120ca3adf3dfdf4078d4e98c6e6df992860be035aa426c",
+      "preservedNginxId": "6c4e72161c7d03ba3540092f5198dbdbd4ef17ae93704c5292a1fff7a92219ee"
+    },
     "preflightAndPlan": {
       "passed": true,
-      "durationMs": 26114,
+      "durationMs": 16429,
       "containerMutated": false,
       "httpDowntimeMs": 0
     },
-    "forwardDeployment": {
+    "preMutationFailClosedGuard": {
       "passed": true,
-      "totalDurationMs": 43307,
-      "measuredHttpDownMs": 28206,
-      "httpProbeFailures": 16,
-      "totalHttpProbes": 90,
-      "postgresRecreated": false,
-      "dbSentinelPersisted": true,
-      "uploadFilePersisted": true,
-      "backendHostPortClosed": true,
+      "rejectedMissingAppPass": true,
+      "backendContainerUntouched": true,
+      "postgresUntouched": true
+    },
+    "forwardDeploymentAndE2E": {
+      "passed": true,
+      "totalDurationMs": 80787,
+      "measuredHttpDownMs": 36262,
+      "httpProbeFailures": 14,
+      "totalHttpProbes": 58,
+      "postgresPreserved": true,
+      "nginxPreserved": true,
+      "internalPortsOnly": true,
+      "activeReleaseGitSha": "f56a1dd69571b7ee7adbeccc26b56161acb623d7",
+      "smokeVerdict": "PASSED",
+      "signedPredeployBackup": "BKP-2026-12-14T02-41-14-656Z",
+      "leastPrivilegeAfterMig": true,
+      "fullStackGbbGspGbjE2E": true,
       "snapshotSanitized": true
     },
-    "postMigrationRollbackTo8050dc6": {
+    "orchestratorRollbackTo8050dc6": {
       "passed": true,
-      "totalDurationMs": 31893,
-      "measuredHttpDownMs": 17469,
-      "httpProbeFailures": 8,
+      "totalDurationMs": 97457,
+      "measuredHttpDownMs": 61441,
+      "httpProbeFailures": 21,
       "forwardSchemaUndone": true,
-      "baselineDataIntact": true
+      "baselineDataIntact": true,
+      "uploadsVolRestored": true,
+      "postgresPreserved": true,
+      "nginxPreserved": true
     },
-    "watchdogAndRecovery": {
+    "watchdogAndInterruptedRecovery": {
+      "interruptedMissingManifestHardStop": true,
       "watchdogBlockedDuringFreeze": true,
       "watchdogColdBootRecovered": true,
-      "coldBootRecoveryMs": 25755,
+      "coldBootRecoveryMs": 17771,
       "postRecoveryHttpStatus": 200
     }
   },

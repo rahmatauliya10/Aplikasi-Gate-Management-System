@@ -377,7 +377,10 @@ async function run() {
   }
 
   // Save evidence artifact
-  const artifactsDir = path.resolve(__dirname, '../artifacts/release-proof');
+  const evidencePath = process.env.SMOKE_EVIDENCE_PATH
+    ? path.resolve(process.env.SMOKE_EVIDENCE_PATH)
+    : path.join(path.resolve(__dirname, '../artifacts/release-proof'), 'prod-smoke-evidence.json');
+  const artifactsDir = path.dirname(evidencePath);
   if (!fs.existsSync(artifactsDir)) {
     fs.mkdirSync(artifactsDir, { recursive: true });
   }
@@ -406,7 +409,6 @@ async function run() {
     })),
   };
 
-  const evidencePath = path.join(artifactsDir, 'prod-smoke-evidence.json');
   fs.writeFileSync(evidencePath, JSON.stringify(evidence, null, 2), 'utf8');
   log(`Evidence artifact written to: ${evidencePath}`);
 

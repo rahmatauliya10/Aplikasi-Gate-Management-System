@@ -34,6 +34,9 @@ param(
     [switch]$VerifyOnlyFromOrchestrator,
 
     [Parameter(Mandatory=$false)]
+    [string]$OrchestratorOperationId = "",
+
+    [Parameter(Mandatory=$false)]
     [switch]$SkipBinarySignatureCheck,
 
     [Parameter(Mandatory=$false)]
@@ -136,22 +139,21 @@ if (-not $CreatedNew) {
 }
 
 [System.Diagnostics.Stopwatch]$OverallTimer = [System.Diagnostics.Stopwatch]::StartNew()
+$script:WatchdogLockHandle = $null
 
 try {
     Write-SanitizedLog -Message "Starting GMS Production Auto-Recovery Watchdog execution (Project: $ProjectName, Runtime: $RuntimeMode, VerifyOnly: $VerifyOnlyFromOrchestrator)..." -Level "INFO"
 
-    # --- Step 0: Active Deployment / Migration / Rollback Freeze Guard ---
-    # Watchdog MUST NOT start writer containers (backend/migrator) while deployment, migration, restore, or rollback holds lock or maintenance freeze!
-    if (-not $VerifyOnlyFromOrchestrator) {
-        $freezeState = Test-GmsActiveOperationFreeze -WorkspaceRoot $EffectiveStateRoot
-        if ($freezeState.Frozen) {
-            Write-SanitizedLog -Message "WATCHDOG WRITER STARTUP BLOCKED: Active maintenance/deployment/rollback lock detected ($($freezeState.Reasons -join '; ')). Refusing to start writer containers." -Level "WARN"
-            exit 3
-        }
+    if ($SkipBinarySignatureCheck -and (Test-GmsIsWindows)) {
+        throw "CRITICAL SECURITY VIOLATION (P0-08): -SkipBinarySignatureCheck is strictly prohibited in gms-autostart-watchdog.ps1 on Windows hosts."
     }
 
-    # --- Step 0b: Explicit Runtime Adapter Selection (Zero Silent Fallback) ---
-    [void](Select-GmsRuntimeAdapter -RuntimeMode $RuntimeMode -SkipBinaryChecks:$SkipBinarySignatureCheck -SkipComposeBinarySignatureCheck:$SkipBinarySignatureCheck)
+    # --- Step 0a: Explicit Runtime Adapter Selection (Zero Silent Fallback) ---
+    $selectedAdapter = Select-GmsRuntimeAdapter -RuntimeMode $RuntimeMode -SkipBinaryChecks:$SkipBinarySignatureCheck -SkipComposeBinarySignatureCheck:$SkipBinarySignatureCheck
+    [string]$VerifiedDockerBin = if ($selectedAdapter.DockerBinary) { [string]$selectedAdapter.DockerBinary } else { 'docker' }
+    if ($RuntimeMode -eq "DockerCli" -and $selectedAdapter.DockerBinary) {
+        Set-GmsVerifiedDockerBinary -BinaryPath ([string]$selectedAdapter.DockerBinary)
+    }
 
     $LoadedWatchdogSpec = $null
     if ($EffectiveRuntimeSpecPath) {
@@ -170,7 +172,45 @@ try {
         EnvFilePath                = $EnvFilePath
         Spec                       = $LoadedWatchdogSpec
         DotEnvMap                  = (Read-GmsDotEnv -EnvFilePath $EnvFilePath)
+        VerifiedDockerBinary       = [string]$selectedAdapter.DockerBinary
         AllowCreateMissingPostgres = $false
+    }
+
+    # --- Step 0b: Atomic Shared Lock & Freeze Enforcement (P0-05) ---
+    if ($VerifyOnlyFromOrchestrator) {
+        if (-not (Test-GmsDeploymentLockOwner -WorkspaceRoot $EffectiveStateRoot -OperationId $OrchestratorOperationId)) {
+            throw "CRITICAL WATCHDOG GOVERNANCE VIOLATION (P0-05): -VerifyOnlyFromOrchestrator rejected because OrchestratorOperationId '$OrchestratorOperationId' does not hold active shared deployment.lock."
+        }
+    } else {
+        # Check freeze markers BEFORE attempting lock wait, AND THEN hold the shared lock during entire recovery!
+        $preFreeze = Test-GmsActiveOperationFreeze -WorkspaceRoot $EffectiveStateRoot
+        if ($preFreeze.Frozen) {
+            Write-SanitizedLog -Message "WATCHDOG WRITER STARTUP BLOCKED: Active maintenance/deployment/rollback lock detected ($($preFreeze.Reasons -join '; ')). Refusing to start writer containers." -Level "WARN"
+            exit 3
+        }
+
+        $script:WatchdogLockHandle = Enter-GmsDeploymentLock -WorkspaceRoot $EffectiveStateRoot -Operation 'Watchdog' -RuntimeMode $RuntimeMode
+
+        # Re-check maintenance markers + incomplete migration ledger INSIDE held shared lock!
+        $insideFreeze = Test-GmsActiveOperationFreeze -WorkspaceRoot $EffectiveStateRoot
+        $maintActiveFlag = ($insideFreeze.Reasons | Where-Object { $_ -notmatch '^active_lock=deployment\.lock' })
+        $wdLedger = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
+        $ledgerUnsafe = ($null -ne $wdLedger -and (
+            ($wdLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', '')) -or
+            ($wdLedger.PSObject.Properties['migrationStarted'] -and [bool]$wdLedger.migrationStarted -and $wdLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED'))
+        ))
+
+        if (($maintActiveFlag -and @($maintActiveFlag).Count -gt 0) -or $ledgerUnsafe) {
+            # Enforce Docker restart=no + stop on writer container so daemon cannot revive writer on reboot while frozen/dirty!
+            $beContainerName = if ($LoadedWatchdogSpec) { [string]$LoadedWatchdogSpec['services']['backend']['containerName'] } else { "gate-system-backend" }
+            $beExist = (& $VerifiedDockerBin ps -a -q -f "name=^/${beContainerName}$" 2>$null | Out-String).Trim()
+            if (-not [string]::IsNullOrWhiteSpace($beExist)) {
+                & $VerifiedDockerBin update --restart=no $beContainerName 2>$null | Out-Null
+                & $VerifiedDockerBin stop -t 15 $beContainerName 2>$null | Out-Null
+            }
+            Write-SanitizedLog -Message "WATCHDOG WRITER STARTUP BLOCKED (INSIDE LOCK): Maintenance or unfinished deployment/migration ledger detected. Writer restart policy forced to 'no' and stopped." -Level "WARN"
+            exit 3
+        }
     }
 
     # --- Step 1: Check Compose / Runtime Spec and Env File Existence ---
@@ -194,7 +234,7 @@ try {
         $Attempt++
         Write-SanitizedLog -Message "Checking Docker Daemon responsiveness (Attempt $Attempt/$MaxRetries)..." -Level "INFO"
 
-        $DockerInfoResult = & docker info 2>&1
+        $DockerInfoResult = & $VerifiedDockerBin info 2>&1
         if ($LASTEXITCODE -eq 0) {
             $DockerReady = $true
             Write-SanitizedLog -Message "Docker Daemon is active and responsive." -Level "INFO"
@@ -217,7 +257,7 @@ try {
     }
 
     # --- Step 3: Validate Docker Context & Runtime Preflight ---
-    [string]$CurrentContext = (& docker context show 2>&1).ToString().Trim()
+    [string]$CurrentContext = (& $VerifiedDockerBin context show 2>&1).ToString().Trim()
     Write-SanitizedLog -Message "Active Docker Context: $CurrentContext" -Level "INFO"
 
     [bool]$EffectiveRequireNginx = if ($PSBoundParameters.ContainsKey('RequireNginx')) { [bool]$RequireNginx } elseif ($LoadedWatchdogSpec) { [bool]$LoadedWatchdogSpec['gateway']['requireNginx'] } else { ($ComposeFilePath -like "*prod*") }
@@ -231,13 +271,14 @@ try {
             if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
                 $releaseManifestPath = Join-Path $EffectiveStateRoot "deploy\release_manifest.json"
             }
+            $activePointerPath = Join-Path $EffectiveStateRoot "state\active-release.json"
 
             $pgIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres' -IncludeStopped)
             $pgRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres')
             if ($pgIds.Count -gt 0 -and $pgRunning.Count -eq 0) {
                 $pgCname = [string]$LoadedWatchdogSpec['services']['postgres']['containerName']
                 Write-SanitizedLog -Message "Starting existing stopped PostgreSQL container [$pgCname]..." -Level "INFO"
-                & docker start $pgCname 2>&1 | Out-Null
+                & $VerifiedDockerBin start $pgCname 2>&1 | Out-Null
             }
 
             $beRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'backend')
@@ -251,25 +292,41 @@ try {
                     if ($allIds.Count -gt 0 -and $runIds.Count -eq 0) {
                         $scName = [string]$LoadedWatchdogSpec['services'][$svcNeed]['containerName']
                         Write-SanitizedLog -Message "Starting stopped container [$scName]..." -Level "INFO"
-                        & docker start $scName 2>&1 | Out-Null
+                        & $VerifiedDockerBin start $scName 2>&1 | Out-Null
                     } elseif ($allIds.Count -eq 0) {
                         $needDeployFromManifest = $true
                     }
                 }
                 if ($needDeployFromManifest) {
-                    if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
-                        throw "Missing container(s) detected on cold boot and no verified release manifest found at '$releaseManifestPath'."
+                    $manBackendDig = ""
+                    $manFrontendDig = ""
+                    $manGitSha = ""
+                    if (Test-Path -LiteralPath $activePointerPath -PathType Leaf) {
+                        $apObj = Get-Content -LiteralPath $activePointerPath -Raw | ConvertFrom-Json
+                        if ($apObj.digests.backend -and $apObj.digests.frontend) {
+                            $manBackendDig = [string]$apObj.digests.backend
+                            $manFrontendDig = [string]$apObj.digests.frontend
+                            $manGitSha = if ($apObj.PSObject.Properties['gitSha']) { [string]$apObj.gitSha } else { '' }
+                        }
                     }
-                    $manObj = Get-Content -LiteralPath $releaseManifestPath -Raw | ConvertFrom-Json
+                    if (-not $manBackendDig -or -not $manFrontendDig) {
+                        if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
+                            throw "Missing container(s) detected on cold boot and no verified release manifest or active-release pointer found."
+                        }
+                        $manObj = Get-Content -LiteralPath $releaseManifestPath -Raw | ConvertFrom-Json
+                        $manBackendDig = if ($manObj.backend.digest) { [string]$manObj.backend.digest } else { '' }
+                        $manFrontendDig = if ($manObj.frontend.digest) { [string]$manObj.frontend.digest } else { '' }
+                        $manGitSha = if ($manObj.PSObject.Properties['gitSha']) { [string]$manObj.gitSha } else { '' }
+                    }
                     $beRepo = [string]$LoadedWatchdogSpec['services']['backend']['repository']
                     $feRepo = [string]$LoadedWatchdogSpec['services']['frontend']['repository']
-                    if (-not $manObj.backend.digest -or -not $manObj.frontend.digest) {
-                        throw "Release manifest '$releaseManifestPath' lacks immutable backend/frontend digests for missing container recovery."
+                    if (-not $manBackendDig -or -not $manFrontendDig) {
+                        throw "Release manifest lacks immutable backend/frontend digests for missing container recovery."
                     }
-                    $WatchdogContext['BackendImage'] = "${beRepo}@$($manObj.backend.digest)"
-                    $WatchdogContext['FrontendImage'] = "${feRepo}@$($manObj.frontend.digest)"
-                    $WatchdogContext['GitSha'] = if ($manObj.PSObject.Properties['gitSha']) { [string]$manObj.gitSha } else { '' }
-                    Write-SanitizedLog -Message "Recreating missing non-DB containers strictly from immutable manifest digests..." -Level "WARN"
+                    $WatchdogContext['BackendImage'] = "${beRepo}@${manBackendDig}"
+                    $WatchdogContext['FrontendImage'] = "${feRepo}@${manFrontendDig}"
+                    $WatchdogContext['GitSha'] = $manGitSha
+                    Write-SanitizedLog -Message "Recreating missing non-DB containers strictly from immutable manifest/pointer digests..." -Level "WARN"
                     [void](Deploy-GmsDockerCliServices -Context $WatchdogContext)
                 }
             }
@@ -277,7 +334,7 @@ try {
                 $ngAll = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy' -IncludeStopped)
                 $ngRun = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy')
                 if ($ngAll.Count -gt 0 -and $ngRun.Count -eq 0) {
-                    & docker start ([string]$LoadedWatchdogSpec['services']['nginx-proxy']['containerName']) 2>&1 | Out-Null
+                    & $VerifiedDockerBin start ([string]$LoadedWatchdogSpec['services']['nginx-proxy']['containerName']) 2>&1 | Out-Null
                 }
             }
         }
@@ -492,6 +549,10 @@ try {
     Write-SanitizedLog -Message "GMS Production Auto-Recovery FAILED: $ErrMsg" -Level "ERROR"
     exit 1
 } finally {
+    if ($script:WatchdogLockHandle) {
+        Exit-GmsDeploymentLock -LockHandle $script:WatchdogLockHandle
+        $script:WatchdogLockHandle = $null
+    }
     if ($Mutex) {
         $Mutex.ReleaseMutex()
         $Mutex.Dispose()

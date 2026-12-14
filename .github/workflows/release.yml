@@ -590,9 +590,8 @@ jobs:
             REF="${pair%%|*}"
             REPO="${pair##*|}"
             for TAG in latest stable; do
-              if docker tag "$REF" "${REPO}:${TAG}" && docker push "${REPO}:${TAG}"; then
-                PROMOTED_LIST+=("${REPO}|${TAG}")
-              else
+              PROMOTED_LIST+=("${REPO}|${TAG}")
+              if ! (docker tag "$REF" "${REPO}:${TAG}" && docker push "${REPO}:${TAG}"); then
                 PROMOTION_OK=false
                 break 2
               fi

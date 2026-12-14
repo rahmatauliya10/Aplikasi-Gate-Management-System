@@ -161,7 +161,7 @@ function Test-GmsRuntimeSpecificationSchema {
         }
     }
 
-    $allowedTop = @('schemaVersion', 'environmentId', 'projectName', 'composeFileReference', 'envFile', 'gateway', 'networks', 'volumes', 'services')
+    $allowedTop = @('schemaVersion', 'environmentId', 'projectName', 'composeFileReference', 'stateRoot', 'runtimeDirectory', 'envFile', 'gateway', 'networks', 'volumes', 'services')
     foreach ($k in $Spec.Keys) {
         if ($allowedTop -notcontains $k) {
             $errors.Add("Unexpected top-level property '$k' (additionalProperties=false).")
@@ -177,7 +177,7 @@ function Test-GmsRuntimeSpecificationSchema {
 
     if ($Spec.Contains('gateway') -and $Spec['gateway'] -is [System.Collections.IDictionary]) {
         $gw = $Spec['gateway']
-        $validModes = @('nginx-proxy-http-8080', 'nginx-proxy-tls-and-8080', 'frontend-http-8080')
+        $validModes = @('nginx-proxy-http-8080', 'nginx-proxy-existing-http-8080', 'nginx-proxy-tls-and-8080', 'frontend-http-8080')
         if (-not $gw.Contains('mode') -or ($validModes -notcontains [string]$gw['mode'])) {
             $errors.Add("gateway.mode must be one of: $($validModes -join ', ').")
         }
@@ -193,7 +193,7 @@ function Test-GmsRuntimeSpecificationSchema {
         if ($gw.Contains('exposePostgresPortToHost') -and [bool]$gw['exposePostgresPortToHost']) {
             $errors.Add("Security invariant violated: gateway.exposePostgresPortToHost must be false.")
         }
-        $gwAllowed = @('mode', 'httpPort', 'httpsPort', 'requireNginx', 'internalBackendPort', 'exposeBackendPortToHost', 'exposePostgresPortToHost')
+        $gwAllowed = @('mode', 'httpPort', 'httpsPort', 'requireNginx', 'preserveExistingNginx', 'internalBackendPort', 'exposeBackendPortToHost', 'exposePostgresPortToHost')
         foreach ($gk in $gw.Keys) {
             if ($gwAllowed -notcontains $gk) { $errors.Add("Unexpected gateway property '$gk'.") }
         }
@@ -322,6 +322,9 @@ function Test-GmsRuntimeSpecificationSchema {
             }
             if ($appName -eq 'backend' -and $app.Contains('ports') -and @($app['ports']).Count -gt 0) {
                 $errors.Add("Security invariant violated: services.backend.ports must be empty (do not expose 3001 to host).")
+            }
+            if ($appName -eq 'frontend' -and $Spec.Contains('gateway') -and [bool]$Spec['gateway']['requireNginx'] -and $app.Contains('ports') -and @($app['ports']).Count -gt 0) {
+                $errors.Add("Gateway conflict: services.frontend.ports must be empty when gateway.requireNginx is true (Nginx owns host ports).")
             }
             if ($app.Contains('ports')) {
                 foreach ($pMap in $app['ports']) {
@@ -500,21 +503,91 @@ function Get-GmsLockDirectory {
     return (Join-Path -Path $WorkspaceRoot -ChildPath 'maintenance')
 }
 
+function Get-GmsFileSha256Safe {
+    param([Parameter(Mandatory = $false)][string]$FilePath = '')
+    if ([string]::IsNullOrWhiteSpace($FilePath) -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
+        return ''
+    }
+    try {
+        return (Get-FileHash -LiteralPath $FilePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    } catch {
+        return ''
+    }
+}
+
+function Get-GmsStateRootMutexName {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    $norm = [System.IO.Path]::GetFullPath($WorkspaceRoot).TrimEnd('\', '/').ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $hashBytes = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($norm))
+        $hex = ([System.BitConverter]::ToString($hashBytes) -replace '-', '').Substring(0, 16)
+        return "Local\GMS_Runtime_OpLock_$hex"
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+$script:GmsHeldLockRegistry = @{}
+
 function Enter-GmsDeploymentLock {
     param(
         [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
         [Parameter(Mandatory = $true)][string]$Operation,
         [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
-        [Parameter(Mandatory = $false)][string]$RuntimeMode = ''
+        [Parameter(Mandatory = $false)][string]$RuntimeMode = '',
+        [Parameter(Mandatory = $false)][string]$OperationId = ''
     )
     $maintDir = Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot
     if (-not (Test-Path -LiteralPath $maintDir -PathType Container)) {
         New-Item -Path $maintDir -ItemType Directory -Force | Out-Null
     }
     $lockPath = Join-Path -Path $maintDir -ChildPath 'deployment.lock'
+    $normLockPath = [System.IO.Path]::GetFullPath($lockPath)
+    if (-not (Test-GmsIsWindows)) {
+        $keyPath = $normLockPath
+    } else {
+        $keyPath = $normLockPath.ToLowerInvariant()
+    }
+    $effectiveOpId = if (-not [string]::IsNullOrWhiteSpace($OperationId)) { $OperationId } else { [System.Guid]::NewGuid().ToString('N') }
+
+    if ($script:GmsHeldLockRegistry.ContainsKey($keyPath)) {
+        $inProcHolder = [string]$script:GmsHeldLockRegistry[$keyPath].Payload
+        throw "CRITICAL CONCURRENCY VIOLATION: Shared deployment lock '$lockPath' is actively held ($inProcHolder). Concurrent deploy, rollback, restore, or watchdog writer startup rejected."
+    }
+
+    $mutexName = Get-GmsStateRootMutexName -WorkspaceRoot $WorkspaceRoot
+    $mutex = $null
+    $mutexOwned = $false
+    if (Test-GmsIsWindows) {
+        try {
+            $mutex = New-Object System.Threading.Mutex($false, $mutexName)
+            $mutexOwned = $mutex.WaitOne(0)
+            if (-not $mutexOwned) {
+                $mutex.Dispose()
+                $mutex = $null
+                throw "CRITICAL CONCURRENCY VIOLATION: Shared runtime mutex '$mutexName' is actively held. Concurrent deploy, rollback, restore, or watchdog mutation rejected."
+            }
+        } catch [System.Threading.AbandonedMutexException] {
+            $mutexOwned = $true
+        }
+    }
+
+    $stream = $null
+    $byteLocked = $false
     try {
-        $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $stream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::Read)
+        if (-not (Test-GmsIsWindows)) {
+            try {
+                $stream.Lock(0, 1)
+                $byteLocked = $true
+            } catch [System.PlatformNotSupportedException] {
+                $byteLocked = $false
+            }
+        }
         $payload = [ordered]@{
+            state            = 'LOCKED'
+            operationId      = $effectiveOpId
             operation        = $Operation
             pid              = $PID
             targetReleaseTag = $TargetReleaseTag
@@ -525,12 +598,29 @@ function Enter-GmsDeploymentLock {
         $stream.SetLength(0)
         $stream.Write($bytes, 0, $bytes.Length)
         $stream.Flush()
+        $script:GmsHeldLockRegistry[$keyPath] = @{ OperationId = $effectiveOpId; Payload = $payload }
         return [PSCustomObject]@{
-            LockPath = $lockPath
-            Stream   = $stream
-            Acquired = $true
+            LockPath     = $lockPath
+            LockKeyPath  = $keyPath
+            Stream       = $stream
+            ByteLocked   = $byteLocked
+            Mutex        = $mutex
+            MutexOwned   = $mutexOwned
+            OperationId  = $effectiveOpId
+            Acquired     = $true
         }
     } catch {
+        if ($stream) {
+            if ($byteLocked) { try { $stream.Unlock(0, 1) } catch {} }
+            try { $stream.Close() } catch {}
+            try { $stream.Dispose() } catch {}
+        }
+        if ($mutex -and $mutexOwned) {
+            try { $mutex.ReleaseMutex() } catch {}
+        }
+        if ($mutex) {
+            try { $mutex.Dispose() } catch {}
+        }
         $holderInfo = ""
         try {
             $fsRead = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
@@ -546,12 +636,80 @@ function Enter-GmsDeploymentLock {
 function Exit-GmsDeploymentLock {
     param([Parameter(Mandatory = $false)]$LockHandle)
     if ($null -eq $LockHandle) { return }
+    if ($LockHandle.PSObject.Properties['LockKeyPath'] -and $LockHandle.LockKeyPath -and $script:GmsHeldLockRegistry.ContainsKey([string]$LockHandle.LockKeyPath)) {
+        [void]$script:GmsHeldLockRegistry.Remove([string]$LockHandle.LockKeyPath)
+    }
+    # Preserve persistent lockfile identity (avoid unlink race while waiting processes attempt open)
     if ($LockHandle.Stream) {
+        try {
+            $relPayload = [ordered]@{
+                state         = 'RELEASED'
+                operationId   = if ($LockHandle.PSObject.Properties['OperationId']) { [string]$LockHandle.OperationId } else { '' }
+                pid           = $PID
+                releasedAtUtc = (Get-Date).ToUniversalTime().ToString('o')
+            } | ConvertTo-Json -Compress
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($relPayload + "`n")
+            $LockHandle.Stream.Position = 0
+            $LockHandle.Stream.SetLength(0)
+            $LockHandle.Stream.Write($bytes, 0, $bytes.Length)
+            $LockHandle.Stream.Flush()
+        } catch {}
+        if ($LockHandle.PSObject.Properties['ByteLocked'] -and $LockHandle.ByteLocked) {
+            try { $LockHandle.Stream.Unlock(0, 1) } catch {}
+        }
         try { $LockHandle.Stream.Close() } catch {}
         try { $LockHandle.Stream.Dispose() } catch {}
     }
-    if ($LockHandle.LockPath -and (Test-Path -LiteralPath $LockHandle.LockPath -PathType Leaf)) {
-        Remove-Item -LiteralPath $LockHandle.LockPath -Force -ErrorAction SilentlyContinue
+    if ($LockHandle.PSObject.Properties['Mutex'] -and $LockHandle.Mutex) {
+        if ($LockHandle.PSObject.Properties['MutexOwned'] -and $LockHandle.MutexOwned) {
+            try { $LockHandle.Mutex.ReleaseMutex() } catch {}
+        }
+        try { $LockHandle.Mutex.Dispose() } catch {}
+    }
+}
+
+function Test-GmsDeploymentLockOwner {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][string]$OperationId
+    )
+    if ([string]::IsNullOrWhiteSpace($OperationId)) { return $false }
+    $lockPath = Join-Path -Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) -ChildPath 'deployment.lock'
+    if (-not (Test-Path -LiteralPath $lockPath -PathType Leaf)) { return $false }
+
+    $normLockPath = [System.IO.Path]::GetFullPath($lockPath)
+    $keyPath = if (Test-GmsIsWindows) { $normLockPath.ToLowerInvariant() } else { $normLockPath }
+    if ($script:GmsHeldLockRegistry.ContainsKey($keyPath)) {
+        return ([string]$script:GmsHeldLockRegistry[$keyPath].OperationId -eq $OperationId)
+    }
+
+    $activelyLocked = $false
+    $probeStream = $null
+    try {
+        $probeStream = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        if (-not (Test-GmsIsWindows)) {
+            $probeStream.Lock(0, 1)
+            $probeStream.Unlock(0, 1)
+        }
+        $probeStream.Close()
+        $probeStream.Dispose()
+        $probeStream = $null
+    } catch {
+        if ($probeStream) { try { $probeStream.Dispose() } catch {} }
+        $activelyLocked = $true
+    }
+    if (-not $activelyLocked) { return $false }
+
+    try {
+        $fsRead = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $sr = New-Object System.IO.StreamReader($fsRead)
+        $raw = $sr.ReadToEnd().Trim()
+        $sr.Close()
+        $fsRead.Close()
+        $obj = $raw | ConvertFrom-Json
+        return ($obj.state -eq 'LOCKED' -and $obj.operationId -eq $OperationId)
+    } catch {
+        return $false
     }
 }
 
@@ -572,11 +730,24 @@ function Test-GmsActiveOperationFreeze {
     }
     foreach ($lk in @($deployLock, $recoveryLock)) {
         if (Test-Path -LiteralPath $lk -PathType Leaf) {
+            $normLk = [System.IO.Path]::GetFullPath($lk)
+            $keyLk = if (Test-GmsIsWindows) { $normLk.ToLowerInvariant() } else { $normLk }
+            if ($script:GmsHeldLockRegistry.ContainsKey($keyLk)) {
+                $reasons.Add("active_lock=$([System.IO.Path]::GetFileName($lk))")
+                continue
+            }
+            $testOpen = $null
             try {
                 $testOpen = [System.IO.File]::Open($lk, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+                if (-not (Test-GmsIsWindows)) {
+                    $testOpen.Lock(0, 1)
+                    $testOpen.Unlock(0, 1)
+                }
                 $testOpen.Close()
                 $testOpen.Dispose()
+                $testOpen = $null
             } catch {
+                if ($testOpen) { try { $testOpen.Dispose() } catch {} }
                 $reasons.Add("active_lock=$([System.IO.Path]::GetFileName($lk))")
             }
         }
@@ -593,11 +764,18 @@ function Write-GmsRuntimeLedger {
         [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
         [Parameter(Mandatory = $true)][string]$Operation,
         [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $false)][string]$OperationId = '',
+        [Parameter(Mandatory = $false)][string]$PreviousReleaseSha = '',
         [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
         [Parameter(Mandatory = $false)][string]$RuntimeMode = '',
+        [Parameter(Mandatory = $false)][hashtable]$PreviousDigests = $null,
+        [Parameter(Mandatory = $false)][hashtable]$TargetDigests = $null,
+        [Parameter(Mandatory = $false)][string]$RuntimeSpecPath = '',
         [Parameter(Mandatory = $false)][string]$RollbackManifestPath = '',
         [Parameter(Mandatory = $false)][string]$SnapshotPath = '',
+        [Parameter(Mandatory = $false)][bool]$MutationStarted = $false,
         [Parameter(Mandatory = $false)][bool]$MigrationStarted = $false,
+        [Parameter(Mandatory = $false)][string]$DbInstallationUuid = '',
         [Parameter(Mandatory = $false)][string]$Notes = ''
     )
     $maintDir = Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot
@@ -605,24 +783,108 @@ function Write-GmsRuntimeLedger {
         New-Item -Path $maintDir -ItemType Directory -Force | Out-Null
     }
     $ledgerPath = Join-Path -Path $maintDir -ChildPath 'runtime-ledger.json'
+    $prior = $null
+    if (Test-Path -LiteralPath $ledgerPath -PathType Leaf) {
+        try {
+            $prior = Get-Content -LiteralPath $ledgerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        } catch {
+            throw "CRITICAL LEDGER CORRUPTION: Refusing to overwrite corrupt runtime ledger at '$ledgerPath': $($_.Exception.Message)"
+        }
+    }
+
+    # Monotonic sticky invariant: incomplete migrationStarted & mutationStarted NEVER regress!
+    $isPriorIncomplete = ($null -ne $prior -and ($prior.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', '')))
+    $stickyMigrationStarted = [bool]$MigrationStarted
+    $stickyMutationStarted = [bool]$MutationStarted
+    if ($isPriorIncomplete) {
+        if ($prior.PSObject.Properties['migrationStarted'] -and [bool]$prior.migrationStarted) {
+            $stickyMigrationStarted = $true
+        }
+        if ($prior.PSObject.Properties['mutationStarted'] -and [bool]$prior.mutationStarted) {
+            $stickyMutationStarted = $true
+        }
+    }
+
+    $effOpId = if ($OperationId) { $OperationId } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['operationId'] -and $prior.operationId) { [string]$prior.operationId } else { [System.Guid]::NewGuid().ToString('N') }
+    $effPrevSha = if ($PreviousReleaseSha) { $PreviousReleaseSha } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['previousReleaseSha']) { [string]$prior.previousReleaseSha } else { '' }
+    $effPrevDig = if ($PreviousDigests) { $PreviousDigests } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['previousDigests']) { ConvertFrom-GmsHashtable -InputObject $prior.previousDigests } else { $null }
+    $effTgtDig = if ($TargetDigests) { $TargetDigests } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['targetDigests']) { ConvertFrom-GmsHashtable -InputObject $prior.targetDigests } else { $null }
+    $effRbMan = if ($RollbackManifestPath) { $RollbackManifestPath } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['rollbackManifestPath']) { [string]$prior.rollbackManifestPath } else { '' }
+    $effSnap = if ($SnapshotPath) { $SnapshotPath } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['snapshotPath']) { [string]$prior.snapshotPath } else { '' }
+    $effInstallUuid = if (-not [string]::IsNullOrWhiteSpace($DbInstallationUuid)) { $DbInstallationUuid.Trim() } elseif ($null -ne $prior -and $prior.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$prior.dbInstallationUuid)) { [string]$prior.dbInstallationUuid } else { '' }
+
+    $specSha = Get-GmsFileSha256Safe -FilePath $RuntimeSpecPath
+    if (-not $specSha -and $isPriorIncomplete -and $prior.PSObject.Properties['runtimeSpecSha256']) { $specSha = [string]$prior.runtimeSpecSha256 }
+    $rbManSha = Get-GmsFileSha256Safe -FilePath $effRbMan
+    if (-not $rbManSha -and $isPriorIncomplete -and $prior.PSObject.Properties['rollbackManifestSha256']) { $rbManSha = [string]$prior.rollbackManifestSha256 }
+    $snapSha = Get-GmsFileSha256Safe -FilePath $effSnap
+    if (-not $snapSha -and $isPriorIncomplete -and $prior.PSObject.Properties['snapshotSha256']) { $snapSha = [string]$prior.snapshotSha256 }
+
     $tmpPath = "$ledgerPath.tmp"
     $obj = [ordered]@{
-        schemaVersion        = '1.0.0'
-        operation            = $Operation
-        phase                = $Phase
-        pid                  = $PID
-        targetReleaseTag     = $TargetReleaseTag
-        runtimeMode          = $RuntimeMode
-        rollbackManifestPath = $RollbackManifestPath
-        snapshotPath         = $SnapshotPath
-        migrationStarted     = $MigrationStarted
-        notes                = $Notes
-        updatedAtUtc         = (Get-Date).ToUniversalTime().ToString('o')
+        schemaVersion          = '2.0.0'
+        operationId            = $effOpId
+        operation              = $Operation
+        phase                  = $Phase
+        pid                    = $PID
+        stateRoot              = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+        previousReleaseSha     = $effPrevSha
+        targetReleaseTag       = $TargetReleaseTag
+        previousDigests        = $effPrevDig
+        targetDigests          = $effTgtDig
+        runtimeMode            = $RuntimeMode
+        runtimeSpecSha256      = $specSha
+        rollbackManifestPath   = $effRbMan
+        rollbackManifestSha256 = $rbManSha
+        snapshotPath           = $effSnap
+        snapshotSha256         = $snapSha
+        mutationStarted        = $stickyMutationStarted
+        migrationStarted       = $stickyMigrationStarted
+        dbInstallationUuid     = $effInstallUuid
+        notes                  = $Notes
+        updatedAtUtc           = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    $json = $obj | ConvertTo-Json -Depth 8
+    Set-Content -LiteralPath $tmpPath -Value $json -Encoding UTF8
+    Move-Item -LiteralPath $tmpPath -Destination $ledgerPath -Force
+    Protect-GmsRestrictedFileAcl -FilePath $ledgerPath
+    return $ledgerPath
+}
+
+function Set-GmsActiveReleasePointer {
+    param(
+        [Parameter(Mandatory = $true)][string]$StateRoot,
+        [Parameter(Mandatory = $true)][string]$ReleaseTag,
+        [Parameter(Mandatory = $true)][string]$GitSha,
+        [Parameter(Mandatory = $true)][string]$RuntimeMode,
+        [Parameter(Mandatory = $false)][string]$BackendDigest = '',
+        [Parameter(Mandatory = $false)][string]$FrontendDigest = '',
+        [Parameter(Mandatory = $false)][string]$MigratorDigest = '',
+        [Parameter(Mandatory = $false)][string]$RuntimeSpecPath = ''
+    )
+    $stateDir = Join-Path -Path $StateRoot -ChildPath 'state'
+    if (-not (Test-Path -LiteralPath $stateDir -PathType Container)) {
+        New-Item -Path $stateDir -ItemType Directory -Force | Out-Null
+    }
+    $pointerPath = Join-Path -Path $stateDir -ChildPath 'active-release.json'
+    $tmpPath = "$pointerPath.tmp"
+    $obj = [ordered]@{
+        schemaVersion     = '1.0.0'
+        releaseTag        = $ReleaseTag
+        gitSha            = $GitSha
+        runtimeMode       = $RuntimeMode
+        runtimeSpecSha256 = (Get-GmsFileSha256Safe -FilePath $RuntimeSpecPath)
+        digests           = [ordered]@{
+            backend  = $BackendDigest
+            frontend = $FrontendDigest
+            migrator = $MigratorDigest
+        }
+        updatedAtUtc      = (Get-Date).ToUniversalTime().ToString('o')
     }
     $json = $obj | ConvertTo-Json -Depth 6
     Set-Content -LiteralPath $tmpPath -Value $json -Encoding UTF8
-    Move-Item -LiteralPath $tmpPath -Destination $ledgerPath -Force
-    return $ledgerPath
+    Move-Item -LiteralPath $tmpPath -Destination $pointerPath -Force
+    return $pointerPath
 }
 
 function Get-GmsRuntimeLedger {
@@ -820,9 +1082,8 @@ function Assert-GmsExistingMountsAndVolumes {
         }
     }
 
-    # Verify running backend/migrator container mounts against declared runtime spec if running
-    foreach ($svcKey in @('backend', 'migrator')) {
-        if (-not $Spec['services'].Contains($svcKey)) { continue }
+    # Bidirectional exact mount parity verification across ALL declared services
+    foreach ($svcKey in $Spec['services'].Keys) {
         $svc = $Spec['services'][$svcKey]
         $cname = [string]$svc['containerName']
         $inspectRaw = if ($DockerExecutor) {
@@ -839,8 +1100,11 @@ function Assert-GmsExistingMountsAndVolumes {
                 $actualByDest[[string]$m.Destination] = $m
             }
         }
-        foreach ($expectedMount in $svc['mounts']) {
+        $expectedByDest = @{}
+        $declaredMounts = if ($svc.Contains('mounts') -and $svc['mounts']) { @($svc['mounts']) } else { @() }
+        foreach ($expectedMount in $declaredMounts) {
             $dest = [string]$expectedMount['target']
+            $expectedByDest[$dest] = $expectedMount
             $vDef = $resolvedVolumes[[string]$expectedMount['volumeKey']]
             if (-not $actualByDest.ContainsKey($dest)) {
                 $issues.Add("Running container '$cname' is missing expected mount target '$dest' (volumeKey '$($expectedMount['volumeKey'])').")
@@ -858,8 +1122,20 @@ function Assert-GmsExistingMountsAndVolumes {
                     $issues.Add("Bind source mismatch on '$cname' target '$dest': expected '$($vDef['source'])', actual '$($act.Source)'.")
                 }
             }
-            if ([bool]$expectedMount['readOnly'] -eq $true -and [bool]$act.RW) {
-                $issues.Add("Mount RW mismatch on '$cname' target '$dest': spec requires read-only.")
+            # Bidirectional RO/RW parity enforcement
+            $expectedRo = [bool]$expectedMount['readOnly']
+            $actualRo = (-not [bool]$act.RW)
+            if ($expectedRo -ne $actualRo) {
+                $issues.Add("Mount RO/RW parity mismatch on '$cname' target '$dest': expected readOnly=$expectedRo, actual readOnly=$actualRo.")
+            }
+        }
+
+        # Reverse parity direction: reject undeclared/unexpected mounts on running container!
+        foreach ($actDest in $actualByDest.Keys) {
+            if (-not $expectedByDest.ContainsKey($actDest)) {
+                $actExtra = $actualByDest[$actDest]
+                $extraSrc = if ([string]$actExtra.Type -eq 'volume' -and $actExtra.PSObject.Properties['Name']) { [string]$actExtra.Name } else { [string]$actExtra.Source }
+                $issues.Add("Unexpected undeclared mount '$actDest' ($($actExtra.Type):$extraSrc) found on container '$cname' (bidirectional mount parity violated).")
             }
         }
     }
@@ -928,8 +1204,12 @@ function Assert-GmsPostgresProtected {
     }
 
     $health = if ($cObj.State.PSObject.Properties['Health'] -and $cObj.State.Health) { [string]$cObj.State.Health.Status } else { [string]$cObj.State.Status }
+    $cId = if ($cObj.PSObject.Properties['Id']) { [string]$cObj.Id } else { '' }
+    $cImg = if ($cObj.PSObject.Properties['Config'] -and $cObj.Config.PSObject.Properties['Image']) { [string]$cObj.Config.Image } else { '' }
     return [PSCustomObject]@{
         Present       = $true
+        ContainerId   = $cId
+        Image         = $cImg
         Status        = [string]$cObj.State.Status
         Healthy       = ($health -eq 'healthy' -or $health -eq 'running')
         ContainerName = $cname
@@ -975,15 +1255,23 @@ function Build-GmsDeploymentPlan {
     $backendBackupSource = if ($backendBackup) { $Spec['resolvedVolumes'][$backendBackup['volumeKey']]['source'] } else { '' }
     $migratorBackupSource = if ($migratorBackup) { $Spec['resolvedVolumes'][$migratorBackup['volumeKey']]['source'] } else { '' }
 
+    $preserveNginx = ($Spec['gateway'].Contains('preserveExistingNginx') -and [bool]$Spec['gateway']['preserveExistingNginx'])
+    $recreateList = @('backend', 'frontend')
+    if ([bool]$Spec['gateway']['requireNginx'] -and $Spec['services'].Contains('nginx-proxy') -and -not $preserveNginx) {
+        $recreateList += 'nginx-proxy'
+    }
+
     return [ordered]@{
         operation           = $Operation
         runtimeMode         = $RuntimeMode
         projectName         = [string]$Spec['projectName']
         environmentId       = if ($Spec.Contains('environmentId')) { [string]$Spec['environmentId'] } else { '' }
+        stateRoot           = if ($Spec.Contains('stateRoot')) { [string]$Spec['stateRoot'] } else { [string]$Spec['workspaceRoot'] }
         targetReleaseTag    = $TargetReleaseTag
         gatewayMode         = [string]$Spec['gateway']['mode']
         httpPort            = [int]$Spec['gateway']['httpPort']
         requireNginx        = [bool]$Spec['gateway']['requireNginx']
+        preservedNginx      = $preserveNginx
         protectedPostgres   = [string]$Spec['services']['postgres']['containerName']
         protectedPgVolume   = [string]$Spec['resolvedVolumes'][[string]$Spec['services']['postgres']['mounts'][0]['volumeKey']]['source']
         networks            = [ordered]@{
@@ -1000,7 +1288,7 @@ function Build-GmsDeploymentPlan {
             frontend = $FrontendImage
             migrator = $MigratorImage
         }
-        recreatedServices   = @('backend', 'frontend') + $(if ($Spec['gateway']['requireNginx'] -and $Spec['services'].Contains('nginx-proxy')) { @('nginx-proxy') } else { @() })
+        recreatedServices   = $recreateList
         destructiveCleanup  = $false
         postgresRecreated   = $false
     }
@@ -1016,13 +1304,16 @@ Export-ModuleMember -Function @(
     'Import-GmsRuntimeSpecification',
     'Test-GmsBinaryAuthenticodeSignature',
     'Select-GmsRuntimeAdapter',
+    'Get-GmsFileSha256Safe',
     'Get-GmsLockDirectory',
     'Enter-GmsDeploymentLock',
     'Exit-GmsDeploymentLock',
+    'Test-GmsDeploymentLockOwner',
     'Test-GmsActiveOperationFreeze',
     'Write-GmsRuntimeLedger',
     'Get-GmsRuntimeLedger',
     'Clear-GmsRuntimeLedger',
+    'Set-GmsActiveReleasePointer',
     'Protect-GmsRestrictedFileAcl',
     'ConvertTo-GmsSanitizedEnvMap',
     'New-GmsRollbackSnapshot',

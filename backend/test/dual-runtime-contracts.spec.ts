@@ -10,6 +10,7 @@ describe('Dual-Runtime Adapter & FMS-SKD Smart App Control Contracts', () => {
   it('should provide all required dual-runtime modules, schemas, entry points, and runbooks', () => {
     const requiredFiles = [
       path.join(scriptsDir, 'Update-GMS.ps1'),
+      path.join(scriptsDir, 'verify-release-integrity.ps1'),
       path.join(runtimeDir, 'Gms.Runtime.Common.psm1'),
       path.join(runtimeDir, 'Gms.Runtime.Compose.psm1'),
       path.join(runtimeDir, 'Gms.Runtime.DockerCli.psm1'),
@@ -69,7 +70,9 @@ describe('Dual-Runtime Adapter & FMS-SKD Smart App Control Contracts', () => {
       path.join(scriptsDir, 'gms-production-restore.ps1'),
       'utf8',
     );
-    expect(restoreContent).toContain('deployment.lock');
+    expect(restoreContent).toContain('Enter-GmsDeploymentLock');
+    expect(restoreContent).toContain('Exit-GmsDeploymentLock');
+    expect(restoreContent).toContain('UploadsVolumeName');
     expect(restoreContent).toContain('ManagedByOrchestrator');
   });
 });

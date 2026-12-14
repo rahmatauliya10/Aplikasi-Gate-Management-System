@@ -123,9 +123,8 @@ if (composeJson) {
     const rPorts = [...(rSvc.ports || [])].sort();
     assert.deepStrictEqual(rPorts, cPorts, `${svcName} ports mismatch vs compose`);
 
-    // Verify exact target mount parity (target paths + readOnly flag)
+    // Verify exact target mount parity (target paths + readOnly flag, ZERO exemptions)
     const cMounts = (cSvc.volumes || [])
-      .filter((m) => m.target !== '/docker-entrypoint-initdb.d/01-init-least-privilege-roles.sh')
       .map((m) => `${m.target}:${Boolean(m.read_only)}`)
       .sort();
     const rMounts = (rSvc.mounts || [])
@@ -155,8 +154,13 @@ assert.notStrictEqual(
   localSpec.volumes[migBackup.volumeKey].source,
   'localbackup spec must explicitly preserve distinct local backup sources for backend vs migrator'
 );
-assert.strictEqual(localSpec.gateway.mode, 'frontend-http-8080');
+assert.strictEqual(localSpec.gateway.mode, 'nginx-proxy-existing-http-8080');
 assert.strictEqual(localSpec.gateway.httpPort, 8080);
-console.log('[PASS] gms-localbackup.runtime.json split mount & HTTP-8080 gateway checks passed.');
+assert.strictEqual(localSpec.gateway.requireNginx, true);
+assert.strictEqual(localSpec.gateway.preserveExistingNginx, true);
+assert.strictEqual(localSpec.services.frontend.ports.length, 0, 'frontend must NOT publish host port when Nginx owns 8080');
+assert(localSpec.services['nginx-proxy'], 'localbackup spec must include preserved nginx-proxy service');
+assert(localSpec.volumes.uploads && localSpec.volumes.audit_logs && localSpec.volumes.backups_nas && localSpec.volumes.pgdata, 'localbackup spec must include all 5 protected volumes');
+console.log('[PASS] gms-localbackup.runtime.json split mount, 5 protected volumes & existing Nginx HTTP-8080 gateway checks passed.');
 
 console.log('ALL RUNTIME PARITY & SCHEMA CHECKS PASSED.');
