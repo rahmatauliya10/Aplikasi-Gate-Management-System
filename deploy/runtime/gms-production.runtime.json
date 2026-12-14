@@ -44,6 +44,12 @@
       "external": false,
       "protected": true
     },
+    "postgres_init_roles": {
+      "type": "bind",
+      "source": "./deploy/postgres/01-init-least-privilege-roles.sh",
+      "external": false,
+      "protected": true
+    },
     "maintenance": {
       "type": "bind",
       "source": "./maintenance",
@@ -94,7 +100,8 @@
       "networks": ["db-net"],
       "ports": [],
       "mounts": [
-        { "volumeKey": "pgdata", "target": "/var/lib/postgresql/data", "readOnly": false }
+        { "volumeKey": "pgdata", "target": "/var/lib/postgresql/data", "readOnly": false },
+        { "volumeKey": "postgres_init_roles", "target": "/docker-entrypoint-initdb.d/01-init-least-privilege-roles.sh", "readOnly": true }
       ],
       "restartPolicy": "unless-stopped",
       "protected": true

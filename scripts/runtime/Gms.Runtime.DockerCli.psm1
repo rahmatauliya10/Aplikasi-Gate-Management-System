@@ -8,6 +8,19 @@
 
 Set-StrictMode -Version Latest
 
+$script:VerifiedDockerBinary = $null
+
+function Set-GmsVerifiedDockerBinary {
+    param([Parameter(Mandatory = $true)][string]$BinaryPath)
+    $script:VerifiedDockerBinary = $BinaryPath
+}
+
+function ConvertTo-GmsUriComponent {
+    param([Parameter(Mandatory = $false)][string]$Value = '')
+    if ($null -eq $Value) { return '' }
+    return [System.Uri]::EscapeDataString($Value)
+}
+
 function Invoke-GmsDockerCliRaw {
     param(
         [Parameter(Mandatory = $true)][Alias('Args')][string[]]$DockerArgs,
@@ -17,10 +30,11 @@ function Invoke-GmsDockerCliRaw {
     if ($DockerExecutor) {
         return (& $DockerExecutor ([string[]]$DockerArgs))
     }
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
     if ($SuppressStderr) {
-        return (& docker @DockerArgs 2>$null)
+        return (& $dockerExec @DockerArgs 2>$null)
     }
-    return (& docker @DockerArgs 2>&1)
+    return (& $dockerExec @DockerArgs 2>&1)
 }
 
 function ConvertFrom-GmsEnvValue {
@@ -52,9 +66,22 @@ function Build-GmsServiceEnvironmentMap {
     }
 
     $envOut = [ordered]@{}
+    # P0-03 Strict Least-Privilege Env Allowlist (NEVER copy full .env or postgres superuser secrets to backend/migrator!)
+    $backendAllowlist = @(
+        'PORT', 'NODE_ENV', 'CORS_ORIGIN', 'COOKIE_SECURE', 'SAME_SITE',
+        'UPLOAD_DIR', 'MAX_FILE_SIZE_MB', 'LOCAL_BACKUP_DIR', 'OFFSITE_BACKUP_DIR',
+        'JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET', 'JWT_ACCESS_EXPIRES_IN', 'JWT_REFRESH_EXPIRES_IN',
+        'BACKUP_SIGNATURE_SECRET', 'ENABLE_TEST_SPEC_FIXTURES', 'GMS_TEST_HARNESS',
+        'GMS_DISABLE_PROVISIONAL_OVERDUE', 'DEFAULT_ADMIN_EMAIL', 'DEFAULT_ADMIN_PASSWORD',
+        'GMS_APP_USER', 'GMS_BACKUP_USER'
+    )
+
     if ($ServiceName -eq 'backend') {
-        foreach ($k in $DotEnvMap.Keys) {
-            $envOut[$k] = [string]$DotEnvMap[$k]
+        foreach ($ak in $backendAllowlist) {
+            $val = ConvertFrom-GmsEnvValue -Key $ak -DotEnvMap $DotEnvMap
+            if (-not [string]::IsNullOrEmpty($val)) {
+                $envOut[$ak] = $val
+            }
         }
     }
 
@@ -65,35 +92,53 @@ function Build-GmsServiceEnvironmentMap {
     $ownerPass = ConvertFrom-GmsEnvValue -Key 'GMS_OWNER_PASSWORD' -DotEnvMap $DotEnvMap
     $backupUser = ConvertFrom-GmsEnvValue -Key 'GMS_BACKUP_USER' -DotEnvMap $DotEnvMap -DefaultValue 'gms_backup'
     $backupPass = ConvertFrom-GmsEnvValue -Key 'GMS_BACKUP_PASSWORD' -DotEnvMap $DotEnvMap
-    $pgUserFallback = ConvertFrom-GmsEnvValue -Key 'POSTGRES_USER' -DotEnvMap $DotEnvMap -DefaultValue 'postgres'
-    $pgPassFallback = ConvertFrom-GmsEnvValue -Key 'POSTGRES_PASSWORD' -DotEnvMap $DotEnvMap
+    $pgSuperUser = ConvertFrom-GmsEnvValue -Key 'POSTGRES_USER' -DotEnvMap $DotEnvMap -DefaultValue 'postgres'
 
     if ($ServiceName -eq 'backend') {
-        $u = if ($appPass) { $appUser } else { $pgUserFallback }
-        $p = if ($appPass) { $appPass } else { $pgPassFallback }
-        if ($u -and $p) {
-            $envOut['DATABASE_URL'] = "postgresql://${u}:${p}@postgres:5432/${pgDb}?schema=public"
-        } elseif (-not $AllowMissingSecrets -and -not $envOut.Contains('DATABASE_URL')) {
-            throw "Missing GMS_APP_PASSWORD/POSTGRES_PASSWORD in env for backend DATABASE_URL."
+        if (-not $appPass -or $appUser -eq $pgSuperUser -or $appUser -eq 'postgres') {
+            if (-not $AllowMissingSecrets) {
+                throw "CRITICAL DB SECURITY VIOLATION (P0-03): Explicit least-privilege GMS_APP_PASSWORD (non-superuser '$appUser') is required for backend; superuser fallback to postgres is prohibited."
+            }
+        } else {
+            $encU = ConvertTo-GmsUriComponent -Value $appUser
+            $encP = ConvertTo-GmsUriComponent -Value $appPass
+            $encDb = ConvertTo-GmsUriComponent -Value $pgDb
+            $envOut['DATABASE_URL'] = "postgresql://${encU}:${encP}@postgres:5432/${encDb}?schema=public"
         }
-        $bu = if ($backupPass) { $backupUser } else { $u }
-        $bp = if ($backupPass) { $backupPass } else { $p }
-        if ($bu -and $bp) {
-            $envOut['BACKUP_DATABASE_URL'] = "postgresql://${bu}:${bp}@postgres:5432/${pgDb}?schema=public"
+
+        if (-not $backupPass -or $backupUser -eq $pgSuperUser -or $backupUser -eq 'postgres') {
+            if (-not $AllowMissingSecrets) {
+                throw "CRITICAL DB SECURITY VIOLATION (P0-03): Explicit least-privilege GMS_BACKUP_PASSWORD (non-superuser '$backupUser') is required for backend BACKUP_DATABASE_URL; fallback to superuser is prohibited."
+            }
+        } else {
+            $encBu = ConvertTo-GmsUriComponent -Value $backupUser
+            $encBp = ConvertTo-GmsUriComponent -Value $backupPass
+            $encDb = ConvertTo-GmsUriComponent -Value $pgDb
+            $envOut['BACKUP_DATABASE_URL'] = "postgresql://${encBu}:${encBp}@postgres:5432/${encDb}?schema=public"
         }
     } elseif ($ServiceName -eq 'migrator') {
-        $mu = if ($ownerPass) { $ownerUser } else { $pgUserFallback }
-        $mp = if ($ownerPass) { $ownerPass } else { $pgPassFallback }
-        if ($mu -and $mp) {
-            $envOut['DATABASE_URL'] = "postgresql://${mu}:${mp}@postgres:5432/${pgDb}?schema=public"
-        } elseif (-not $AllowMissingSecrets) {
-            throw "Missing GMS_OWNER_PASSWORD/POSTGRES_PASSWORD in env for migrator DATABASE_URL."
+        if (-not $ownerPass -or $ownerUser -eq $pgSuperUser -or $ownerUser -eq 'postgres') {
+            if (-not $AllowMissingSecrets) {
+                throw "CRITICAL DB SECURITY VIOLATION (P0-03): Explicit least-privilege GMS_OWNER_PASSWORD (non-superuser '$ownerUser') is required for migrator; superuser fallback to postgres is prohibited."
+            }
+        } else {
+            $encMu = ConvertTo-GmsUriComponent -Value $ownerUser
+            $encMp = ConvertTo-GmsUriComponent -Value $ownerPass
+            $encDb = ConvertTo-GmsUriComponent -Value $pgDb
+            $envOut['DATABASE_URL'] = "postgresql://${encMu}:${encMp}@postgres:5432/${encDb}?schema=public"
         }
-        $bu = if ($backupPass) { $backupUser } else { $mu }
-        $bp = if ($backupPass) { $backupPass } else { $mp }
-        if ($bu -and $bp) {
-            $envOut['BACKUP_DATABASE_URL'] = "postgresql://${bu}:${bp}@postgres:5432/${pgDb}?schema=public"
+
+        if (-not $backupPass -or $backupUser -eq $pgSuperUser -or $backupUser -eq 'postgres') {
+            if (-not $AllowMissingSecrets) {
+                throw "CRITICAL DB SECURITY VIOLATION (P0-03): Explicit least-privilege GMS_BACKUP_PASSWORD (non-superuser '$backupUser') is required for migrator BACKUP_DATABASE_URL; fallback to superuser is prohibited."
+            }
+        } else {
+            $encBu = ConvertTo-GmsUriComponent -Value $backupUser
+            $encBp = ConvertTo-GmsUriComponent -Value $backupPass
+            $encDb = ConvertTo-GmsUriComponent -Value $pgDb
+            $envOut['BACKUP_DATABASE_URL'] = "postgresql://${encBu}:${encBp}@postgres:5432/${encDb}?schema=public"
         }
+
         $bkpSecret = ConvertFrom-GmsEnvValue -Key 'BACKUP_SIGNATURE_SECRET' -DotEnvMap $DotEnvMap
         if ($bkpSecret) { $envOut['BACKUP_SIGNATURE_SECRET'] = $bkpSecret }
         $envOut['GMS_APP_USER'] = $appUser
@@ -180,15 +225,84 @@ function Ensure-GmsDockerNetworks {
     return $true
 }
 
+function Assert-GmsContainerOwnership {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string]$ContainerName
+    )
+    $Spec = $Context['Spec']
+    $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
+    $expectedProject = [string]$Spec['projectName']
+
+    $lblRaw = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{json .Config.Labels}}', $ContainerName) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($lblRaw)) {
+        return $false
+    }
+    $lblObj = $lblRaw | ConvertFrom-Json
+    $isGmsManaged = ($lblObj.PSObject.Properties['com.gms.managed'] -and [string]$lblObj.'com.gms.managed' -eq 'true' -and $lblObj.PSObject.Properties['com.gms.project'] -and [string]$lblObj.'com.gms.project' -eq $expectedProject)
+    $isComposeOwned = ($lblObj.PSObject.Properties['com.docker.compose.project'] -and [string]$lblObj.'com.docker.compose.project' -eq $expectedProject)
+    if (-not $isGmsManaged -and -not $isComposeOwned) {
+        throw "CRITICAL OWNERSHIP VIOLATION (P0-09): Existing container '$ContainerName' is not owned by GMS project '$expectedProject' (missing com.gms.project or com.docker.compose.project label). Refusing removal."
+    }
+    return $true
+}
+
+function Assert-GmsDockerCliPreMutationReady {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $false)][switch]$CheckImages
+    )
+    $Spec = $Context['Spec']
+    $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
+
+    # Validate least-privilege service environment generation BEFORE stopping existing stack
+    [void](Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'backend')
+    [void](Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'migrator')
+
+    if ($CheckImages) {
+        $imgsToCheck = @()
+        if ($Context.ContainsKey('BackendImage') -and $Context['BackendImage']) { $imgsToCheck += [string]$Context['BackendImage'] }
+        if ($Context.ContainsKey('FrontendImage') -and $Context['FrontendImage']) { $imgsToCheck += [string]$Context['FrontendImage'] }
+        if ($Context.ContainsKey('MigratorImage') -and $Context['MigratorImage']) { $imgsToCheck += [string]$Context['MigratorImage'] }
+        foreach ($img in $imgsToCheck) {
+            [void](Invoke-GmsDockerCliRaw -Args @('image', 'inspect', $img) -DockerExecutor $DockerExecutor -SuppressStderr)
+            if ($LASTEXITCODE -ne 0) {
+                throw "CRITICAL PRE-MUTATION PREFLIGHT FAILURE: Required image '$img' is not available locally."
+            }
+        }
+    }
+
+    foreach ($svcKey in @('backend', 'frontend')) {
+        if ($Spec['services'].Contains($svcKey)) {
+            $cname = [string]$Spec['services'][$svcKey]['containerName']
+            $exists = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${cname}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($exists)) {
+                [void](Assert-GmsContainerOwnership -Context $Context -ContainerName $cname)
+            }
+        }
+    }
+    return $true
+}
+
 function Assert-GmsDockerCliPreflight {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Context,
-        [Parameter(Mandatory = $false)][switch]$SkipDaemonCheck
+        [Parameter(Mandatory = $false)][switch]$SkipDaemonCheck,
+        [Parameter(Mandatory = $false)][switch]$SkipCredentialCheck
     )
     $Spec = $Context['Spec']
     $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
     if ($null -eq $Spec) {
         throw "DockerCli adapter requires a validated declarative Runtime Specification (Spec)."
+    }
+
+    if ($Context.ContainsKey('VerifiedDockerBinary') -and $Context['VerifiedDockerBinary']) {
+        Set-GmsVerifiedDockerBinary -BinaryPath ([string]$Context['VerifiedDockerBinary'])
+    }
+
+    if (-not $SkipCredentialCheck) {
+        [void](Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'backend')
+        [void](Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'migrator')
     }
 
     if (-not $SkipDaemonCheck) {
@@ -200,12 +314,29 @@ function Assert-GmsDockerCliPreflight {
         [void](Assert-GmsExistingMountsAndVolumes -Spec $Spec -DockerExecutor $DockerExecutor)
         [void](Assert-GmsPostgresProtected -Spec $Spec -DockerExecutor $DockerExecutor)
 
-        # Ensure backend & postgres never publish host port 3001 / 5432
-        foreach ($svcKey in @('backend', 'postgres')) {
+        # Ensure backend, migrator, & postgres NEVER publish host port 3001 / 5432, and frontend has no host port when Nginx owns 8080/443
+        $noHostPortServices = @('backend', 'postgres')
+        if ([bool]$Spec['gateway']['requireNginx']) { $noHostPortServices += 'frontend' }
+        foreach ($svcKey in $noHostPortServices) {
+            if (-not $Spec['services'].Contains($svcKey)) { continue }
             $cname = [string]$Spec['services'][$svcKey]['containerName']
             $portsRaw = (Invoke-GmsDockerCliRaw -Args @('port', $cname) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
             if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($portsRaw)) {
-                throw "CRITICAL SECURITY VIOLATION: Protected internal container '$cname' exposes host ports: $portsRaw"
+                throw "CRITICAL SECURITY VIOLATION: Internal service container '$cname' exposes host ports: $portsRaw"
+            }
+        }
+
+        if ([bool]$Spec['gateway']['requireNginx'] -and $Spec['services'].Contains('nginx-proxy')) {
+            $ngName = [string]$Spec['services']['nginx-proxy']['containerName']
+            $ngExist = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${ngName}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($ngExist)) {
+                $ngPorts = (Invoke-GmsDockerCliRaw -Args @('port', $ngName) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+                $expHttp = [int]$Spec['gateway']['httpPort']
+                if (-not ($ngPorts -match ":$expHttp\b")) {
+                    throw "CRITICAL GATEWAY VIOLATION: Preserved Nginx container '$ngName' is not bound to host HTTP port $expHttp (ports: '$ngPorts')."
+                }
+            } elseif ($Spec['gateway'].Contains('preserveExistingNginx') -and [bool]$Spec['gateway']['preserveExistingNginx']) {
+                throw "CRITICAL GATEWAY VIOLATION: gateway.preserveExistingNginx=true, but existing Nginx container '$ngName' was not found."
             }
         }
     }
@@ -254,6 +385,11 @@ function Stop-GmsDockerCliWriters {
     foreach ($svcKey in @('backend', 'migrator')) {
         if (-not $Spec['services'].Contains($svcKey)) { continue }
         $cname = [string]$Spec['services'][$svcKey]['containerName']
+        $anyIds = @(Get-GmsDockerCliServiceContainerIds -Context $Context -ServiceName $svcKey -IncludeStopped)
+        if ($anyIds.Count -gt 0 -and $svcKey -eq 'backend') {
+            # P0-05: Clear restart policy BEFORE stop so Docker daemon cannot auto-start writer on host reboot during maintenance/migration!
+            [void](Invoke-GmsDockerCliRaw -Args @('update', '--restart=no', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+        }
         $runningIds = @(Get-GmsDockerCliServiceContainerIds -Context $Context -ServiceName $svcKey)
         if ($runningIds.Count -eq 0) { continue }
 
@@ -464,7 +600,8 @@ function Recreate-GmsDockerCliServiceContainer {
         [Parameter(Mandatory = $true)][hashtable]$Context,
         [Parameter(Mandatory = $true)][string]$ServiceName,
         [Parameter(Mandatory = $true)][string]$ImageRef,
-        [Parameter(Mandatory = $false)][string]$EnvFilePath = ''
+        [Parameter(Mandatory = $false)][string]$EnvFilePath = '',
+        [Parameter(Mandatory = $false)][int]$HealthTimeoutSec = 0
     )
     $Spec = $Context['Spec']
     $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
@@ -473,17 +610,9 @@ function Recreate-GmsDockerCliServiceContainer {
     $nets = @($svc['networks'])
     $primaryNetKey = [string]$nets[0]
     $gitSha = if ($Context.ContainsKey('GitSha')) { [string]$Context['GitSha'] } else { '' }
+    $origRestartPolicy = if ($svc.Contains('restartPolicy') -and $svc['restartPolicy']) { [string]$svc['restartPolicy'] } else { 'unless-stopped' }
 
-    # Remove existing instance of this non-database service only
-    $existing = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${cname}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
-    if (-not [string]::IsNullOrWhiteSpace($existing)) {
-        [void](Invoke-GmsDockerCliRaw -Args @('stop', '-t', '15', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
-        $rmOut = Invoke-GmsDockerCliRaw -Args @('rm', '-f', $cname) -DockerExecutor $DockerExecutor
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed removing existing container '$cname' prior to replacement: $($rmOut | Out-String)"
-        }
-    }
-
+    # P0-09: Verify replacement arguments and image BEFORE altering existing container!
     $createArgs = New-GmsDockerContainerArgs `
         -Spec $Spec `
         -ServiceName $ServiceName `
@@ -492,36 +621,75 @@ function Recreate-GmsDockerCliServiceContainer {
         -EnvFilePath $EnvFilePath `
         -GitSha $gitSha
 
-    $createOut = Invoke-GmsDockerCliRaw -Args $createArgs -DockerExecutor $DockerExecutor
+    $imgCheck = Invoke-GmsDockerCliRaw -Args @('image', 'inspect', $ImageRef) -DockerExecutor $DockerExecutor -SuppressStderr
     if ($LASTEXITCODE -ne 0) {
-        throw "docker create failed for service '$ServiceName' ($cname): $($createOut | Out-String)"
+        throw "Replacement aborted before touching '$cname': target image '$ImageRef' not present locally ($($imgCheck | Out-String))."
     }
 
-    # Connect additional networks (e.g., backend -> db-net / proxy-net) with aliases BEFORE starting container
-    for ($i = 1; $i -lt $nets.Count; $i++) {
-        $extraNetKey = [string]$nets[$i]
-        $extraNetName = [string]$Spec['networks'][$extraNetKey]['name']
-        $connArgs = @('network', 'connect')
-        $extraAlias = if ($svc.Contains('networkAliases') -and $svc['networkAliases'] -and $svc['networkAliases'].Contains($extraNetKey)) {
-            [string]$svc['networkAliases'][$extraNetKey]
-        } elseif ($ServiceName -in @('postgres', 'backend', 'frontend', 'nginx-proxy')) {
-            $ServiceName
-        } else { '' }
-        if ($extraAlias) {
-            $connArgs += @('--alias', $extraAlias)
-        }
-        $connArgs += @($extraNetName, $cname)
-        $connOut = Invoke-GmsDockerCliRaw -Args $connArgs -DockerExecutor $DockerExecutor
+    $stagedPrevName = ''
+    $existing = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${cname}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+    if (-not [string]::IsNullOrWhiteSpace($existing)) {
+        [void](Assert-GmsContainerOwnership -Context $Context -ContainerName $cname)
+        $stagedPrevName = "${cname}-prev-$([System.Guid]::NewGuid().ToString('N').Substring(0, 6))"
+        [void](Invoke-GmsDockerCliRaw -Args @('update', '--restart=no', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+        [void](Invoke-GmsDockerCliRaw -Args @('stop', '-t', '15', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+        $renOut = Invoke-GmsDockerCliRaw -Args @('rename', $cname, $stagedPrevName) -DockerExecutor $DockerExecutor
         if ($LASTEXITCODE -ne 0) {
-            throw "docker network connect failed for '$cname' on '$extraNetName': $($connOut | Out-String)"
+            throw "Failed staging fallback rename '$cname' -> '$stagedPrevName': $($renOut | Out-String)"
         }
     }
 
-    $startOut = Invoke-GmsDockerCliRaw -Args @('start', $cname) -DockerExecutor $DockerExecutor
-    if ($LASTEXITCODE -ne 0) {
-        throw "docker start failed for service '$ServiceName' ($cname): $($startOut | Out-String)"
+    $newStartedHealthy = $false
+    try {
+        $createOut = Invoke-GmsDockerCliRaw -Args $createArgs -DockerExecutor $DockerExecutor
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker create failed for service '$ServiceName' ($cname): $($createOut | Out-String)"
+        }
+
+        # Connect additional networks (e.g., backend -> db-net / proxy-net) with aliases BEFORE starting container
+        for ($i = 1; $i -lt $nets.Count; $i++) {
+            $extraNetKey = [string]$nets[$i]
+            $extraNetName = [string]$Spec['networks'][$extraNetKey]['name']
+            $connArgs = @('network', 'connect')
+            $extraAlias = if ($svc.Contains('networkAliases') -and $svc['networkAliases'] -and $svc['networkAliases'].Contains($extraNetKey)) {
+                [string]$svc['networkAliases'][$extraNetKey]
+            } elseif ($ServiceName -in @('postgres', 'backend', 'frontend', 'nginx-proxy')) {
+                $ServiceName
+            } else { '' }
+            if ($extraAlias) {
+                $connArgs += @('--alias', $extraAlias)
+            }
+            $connArgs += @($extraNetName, $cname)
+            $connOut = Invoke-GmsDockerCliRaw -Args $connArgs -DockerExecutor $DockerExecutor
+            if ($LASTEXITCODE -ne 0) {
+                throw "docker network connect failed for '$cname' on '$extraNetName': $($connOut | Out-String)"
+            }
+        }
+
+        $startOut = Invoke-GmsDockerCliRaw -Args @('start', $cname) -DockerExecutor $DockerExecutor
+        if ($LASTEXITCODE -ne 0) {
+            throw "docker start failed for service '$ServiceName' ($cname): $($startOut | Out-String)"
+        }
+
+        if ($HealthTimeoutSec -gt 0) {
+            [void](Wait-GmsDockerCliContainerHealthy -ContainerName $cname -TimeoutSeconds $HealthTimeoutSec -AllowRunningWithoutHealthcheck:($ServiceName -ne 'backend') -DockerExecutor $DockerExecutor)
+        }
+        $newStartedHealthy = $true
+        return $true
+    } finally {
+        if ($stagedPrevName) {
+            if ($newStartedHealthy) {
+                [void](Invoke-GmsDockerCliRaw -Args @('rm', '-f', $stagedPrevName) -DockerExecutor $DockerExecutor -SuppressStderr)
+            } else {
+                # Deterministic rollback to stopped previous container if create/connect/start/health failed!
+                Write-Host "  [WARN] Replacement '$cname' failed; restoring fallback container '$stagedPrevName'..." -ForegroundColor Yellow
+                [void](Invoke-GmsDockerCliRaw -Args @('rm', '-f', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+                [void](Invoke-GmsDockerCliRaw -Args @('rename', $stagedPrevName, $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+                [void](Invoke-GmsDockerCliRaw -Args @('update', "--restart=$origRestartPolicy", $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+                [void](Invoke-GmsDockerCliRaw -Args @('start', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+            }
+        }
     }
-    return $true
 }
 
 function Deploy-GmsDockerCliServices {
@@ -537,8 +705,11 @@ function Deploy-GmsDockerCliServices {
     if ([string]::IsNullOrWhiteSpace($BackendImage) -or [string]::IsNullOrWhiteSpace($FrontendImage)) {
         throw "BackendImage and FrontendImage are required for DockerCli service deployment."
     }
+    $Context['BackendImage'] = $BackendImage
+    $Context['FrontendImage'] = $FrontendImage
 
     [void](Ensure-GmsDockerNetworks -Context $Context)
+    [void](Assert-GmsDockerCliPreMutationReady -Context $Context -CheckImages)
 
     # CRITICAL POSTGRES PROTECTION: Existing running postgres container & volume are NEVER removed/recreated.
     $pgState = Assert-GmsPostgresProtected -Spec $Spec -DockerExecutor $DockerExecutor
@@ -563,32 +734,48 @@ function Deploy-GmsDockerCliServices {
     }
     [void](Wait-GmsDockerCliContainerHealthy -ContainerName $pgName -TimeoutSeconds 90 -AllowRunningWithoutHealthcheck -DockerExecutor $DockerExecutor)
 
-    # Deploy backend (with transient ACL-protected env-file)
+    # Deploy backend (with transient ACL-protected env-file & staged fallback container)
     $beEnvMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'backend'
     $tmpBeEnv = Write-GmsTransientEnvFile -WorkspaceRoot $WorkspaceRoot -EnvMap $beEnvMap
     $beName = [string]$Spec['services']['backend']['containerName']
     try {
-        [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'backend' -ImageRef $BackendImage -EnvFilePath $tmpBeEnv)
+        [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'backend' -ImageRef $BackendImage -EnvFilePath $tmpBeEnv -HealthTimeoutSec 120)
     } finally {
         Remove-Item -LiteralPath $tmpBeEnv -Force -ErrorAction SilentlyContinue
     }
-    [void](Wait-GmsDockerCliContainerHealthy -ContainerName $beName -TimeoutSeconds 120 -DockerExecutor $DockerExecutor)
 
-    # Deploy frontend
-    $feName = [string]$Spec['services']['frontend']['containerName']
-    [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'frontend' -ImageRef $FrontendImage)
-    [void](Wait-GmsDockerCliContainerHealthy -ContainerName $feName -TimeoutSeconds 60 -AllowRunningWithoutHealthcheck -DockerExecutor $DockerExecutor)
+    # Deploy frontend (staged fallback container; zero host port when Nginx owns 8080/443)
+    [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'frontend' -ImageRef $FrontendImage -HealthTimeoutSec 60)
 
-    # Deploy nginx-proxy if gateway requires it
+    # Preserve or deploy nginx-proxy cleanly
     if ([bool]$Spec['gateway']['requireNginx'] -and $Spec['services'].Contains('nginx-proxy')) {
         $ngSpec = $Spec['services']['nginx-proxy']
         $ngName = [string]$ngSpec['containerName']
-        $ngImg = if ($env:NGINX_IMAGE) { [string]$env:NGINX_IMAGE } else { [string]$ngSpec['image'] }
-        [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'nginx-proxy' -ImageRef $ngImg)
-        [void](Wait-GmsDockerCliContainerHealthy -ContainerName $ngName -TimeoutSeconds 60 -AllowRunningWithoutHealthcheck -DockerExecutor $DockerExecutor)
+        $preserveNginx = ($Spec['gateway'].Contains('preserveExistingNginx') -and [bool]$Spec['gateway']['preserveExistingNginx']) -or ($ngSpec.Contains('preserveExisting') -and [bool]$ngSpec['preserveExisting'])
+        $ngId = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${ngName}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+        if ($preserveNginx) {
+            if ([string]::IsNullOrWhiteSpace($ngId)) {
+                throw "CRITICAL GATEWAY VIOLATION (P0-01): preserveExistingNginx=true, but Nginx container '$ngName' does not exist."
+            }
+            $ngStatus = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{.State.Status}}', $ngName) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+            if ($ngStatus -ne 'running') {
+                Write-Host "[GMS DockerCli] Starting preserved existing Nginx container '$ngName'..." -ForegroundColor Cyan
+                $sOut = Invoke-GmsDockerCliRaw -Args @('start', $ngName) -DockerExecutor $DockerExecutor
+                if ($LASTEXITCODE -ne 0) { throw "Failed starting preserved Nginx '$ngName': $($sOut | Out-String)" }
+            }
+            [void](Wait-GmsDockerCliContainerHealthy -ContainerName $ngName -TimeoutSeconds 45 -AllowRunningWithoutHealthcheck -DockerExecutor $DockerExecutor)
+            Write-Host "[GMS DockerCli] Reloading preserved Nginx '$ngName' for updated upstream DNS..." -ForegroundColor Cyan
+            $reloadOut = Invoke-GmsDockerCliRaw -Args @('exec', $ngName, 'nginx', '-s', 'reload') -DockerExecutor $DockerExecutor
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed controlled nginx -s reload on preserved Nginx '$ngName': $($reloadOut | Out-String)"
+            }
+        } else {
+            $ngImg = if ($env:NGINX_IMAGE) { [string]$env:NGINX_IMAGE } else { [string]$ngSpec['image'] }
+            [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'nginx-proxy' -ImageRef $ngImg -HealthTimeoutSec 60)
+        }
     }
 
-    # Verify backend & postgres remain unexposed on host and mounts remain intact
+    # Verify backend & postgres remain unexposed on host and bidirectional mounts remain intact
     [void](Assert-GmsExistingMountsAndVolumes -Spec $Spec -DockerExecutor $DockerExecutor)
     [void](Assert-GmsPostgresProtected -Spec $Spec -RequireRunning -DockerExecutor $DockerExecutor)
     $bePorts = (Invoke-GmsDockerCliRaw -Args @('port', $beName) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
@@ -628,14 +815,14 @@ function Test-GmsDockerCliHealth {
         throw "DockerCli internal backend /api/health probe failed: $($beProbe | Out-String)"
     }
 
-    # Verify Nginx DNS resolution to 'backend' after container replacement!
+    # Verify Nginx DNS resolution & upstream connectivity AFTER container replacement!
     $gatewayMode = [string]$Spec['gateway']['mode']
     if ($RequireNginx -and $Spec['services'].Contains('nginx-proxy')) {
         $ngName = [string]$Spec['services']['nginx-proxy']['containerName']
         [void](Wait-GmsDockerCliContainerHealthy -ContainerName $ngName -TimeoutSeconds 45 -AllowRunningWithoutHealthcheck -DockerExecutor $DockerExecutor)
-        $dnsOut = Invoke-GmsDockerCliRaw -Args @('exec', $ngName, 'sh', '-c', 'getent hosts backend >/dev/null 2>&1 && getent hosts frontend >/dev/null 2>&1') -DockerExecutor $DockerExecutor
+        $dnsOut = Invoke-GmsDockerCliRaw -Args @('exec', $ngName, 'sh', '-c', 'getent hosts backend >/dev/null 2>&1 && getent hosts frontend >/dev/null 2>&1 && wget -qO- http://backend:3001/api/health >/dev/null && wget -qO- http://frontend:80/ >/dev/null') -DockerExecutor $DockerExecutor
         if ($LASTEXITCODE -ne 0) {
-            throw "CRITICAL PROXY DNS ERROR: '$ngName' could not resolve internal aliases 'backend'/'frontend': $($dnsOut | Out-String)"
+            throw "CRITICAL PROXY DNS/UPSTREAM ERROR: '$ngName' failed internal resolution or reachability to backend:3001/frontend:80: $($dnsOut | Out-String)"
         }
     } elseif ($RequireFrontend -and $gatewayMode -eq 'frontend-http-8080') {
         $dnsOut = Invoke-GmsDockerCliRaw -Args @('exec', $feName, 'sh', '-c', 'getent hosts backend >/dev/null 2>&1') -DockerExecutor $DockerExecutor
@@ -655,16 +842,16 @@ function Test-GmsDockerCliHealth {
                 throw "HTTPS gateway probe via nginx-proxy failed: $($tlsOut | Out-String)"
             }
         } else {
-            # Verify HTTP port (default 8080) end-to-end through host listener -> proxy -> frontend/backend
-            $probeUrlApi = "http://127.0.0.1:${httpPort}/api/health"
-            $probeUrlRoot = "http://127.0.0.1:${httpPort}/"
-            try {
-                $rRoot = Invoke-WebRequest -Uri $probeUrlRoot -UseBasicParsing -TimeoutSec 10
-                if ([int]$rRoot.StatusCode -ne 200) { throw "HTTP $probeUrlRoot returned $($rRoot.StatusCode)" }
-                $rApi = Invoke-WebRequest -Uri $probeUrlApi -UseBasicParsing -TimeoutSec 10
-                if ([int]$rApi.StatusCode -ne 200) { throw "HTTP $probeUrlApi returned $($rApi.StatusCode)" }
-            } catch {
-                throw "HTTP gateway port $httpPort probe failed: $($_.Exception.Message)"
+            # Verify HTTP gateway port (default 8080) endpoints (/health if Nginx gateway, /, /api/health)
+            $pathsToCheck = if ($RequireNginx) { @('/health', '/', '/api/health') } else { @('/', '/api/health') }
+            foreach ($p in $pathsToCheck) {
+                $url = "http://127.0.0.1:${httpPort}${p}"
+                try {
+                    $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 10
+                    if ([int]$resp.StatusCode -ne 200) { throw "HTTP $url returned $($resp.StatusCode)" }
+                } catch {
+                    throw "HTTP gateway probe '$url' failed: $($_.Exception.Message)"
+                }
             }
         }
     }
@@ -678,9 +865,13 @@ function Test-GmsDockerCliHealth {
 }
 
 Export-ModuleMember -Function @(
+    'Set-GmsVerifiedDockerBinary',
+    'ConvertTo-GmsUriComponent',
     'Invoke-GmsDockerCliRaw',
     'Build-GmsServiceEnvironmentMap',
     'Ensure-GmsDockerNetworks',
+    'Assert-GmsContainerOwnership',
+    'Assert-GmsDockerCliPreMutationReady',
     'Assert-GmsDockerCliPreflight',
     'Get-GmsDockerCliServiceContainerIds',
     'Stop-GmsDockerCliWriters',

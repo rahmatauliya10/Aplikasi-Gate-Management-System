@@ -605,6 +605,7 @@ jobs:
       - name: Execute Dual-Runtime Spec Parity & Dual-Runtime Adapter Gate (Linux pwsh)
         run: |
           set -Eeuo pipefail
+          gh --version
           node scripts/test-runtime-parity.js
           pwsh -ExecutionPolicy Bypass -File scripts/test-dual-runtime-adapter.ps1
 
@@ -763,30 +764,34 @@ jobs:
 
           echo "Ephemeral CI TLS certificate ready [PASS]"
 
-          echo "BACKEND_IMAGE=gms-backend:ci-prod" >> $GITHUB_ENV
-          echo "FRONTEND_IMAGE=gms-frontend:ci-prod" >> $GITHUB_ENV
-          echo "MIGRATOR_IMAGE=gms-backend-migrator:ci-prod" >> $GITHUB_ENV
-          echo "POSTGRES_USER=postgres" >> $GITHUB_ENV
-          echo "POSTGRES_PASSWORD=testpassword_prod_gate_ci" >> $GITHUB_ENV
-          echo "POSTGRES_DB=gms" >> $GITHUB_ENV
-          echo "GMS_APP_USER=gms_app" >> $GITHUB_ENV
-          echo "GMS_APP_PASSWORD=ci_app_password_min_32_chars_long_123" >> $GITHUB_ENV
-          echo "GMS_OWNER_USER=gms_owner" >> $GITHUB_ENV
-          echo "GMS_OWNER_PASSWORD=ci_owner_password_min_32_chars_long_123" >> $GITHUB_ENV
-          echo "GMS_BACKUP_USER=gms_backup" >> $GITHUB_ENV
-          echo "GMS_BACKUP_PASSWORD=ci_backup_password_min_32_chars_long_123" >> $GITHUB_ENV
-          echo "GMS_RESTORE_USER=restore_operator" >> $GITHUB_ENV
-          echo "GMS_RESTORE_PASSWORD=ci_restore_password_min_32_chars_long_123" >> $GITHUB_ENV
-          echo "JWT_ACCESS_SECRET=test-jwt-access-secret-for-ci-pipeline-min-32-chars-long" >> $GITHUB_ENV
-          echo "JWT_REFRESH_SECRET=test-jwt-refresh-secret-for-ci-pipeline-min-32-chars-long" >> $GITHUB_ENV
-          echo "BACKUP_SIGNATURE_SECRET=test-backup-signature-secret-for-ci-pipeline-min-32-chars-long" >> $GITHUB_ENV
-          echo "CORS_ORIGIN=http://localhost:8080" >> $GITHUB_ENV
-          echo "NAS_MOUNT_PATH=/tmp/nas" >> $GITHUB_ENV
+          {
+            echo "BACKEND_IMAGE=gms-backend:ci-prod"
+            echo "FRONTEND_IMAGE=gms-frontend:ci-prod"
+            echo "MIGRATOR_IMAGE=gms-backend-migrator:ci-prod"
+            echo "POSTGRES_USER=postgres"
+            echo "POSTGRES_PASSWORD=testpassword_prod_gate_ci"
+            echo "POSTGRES_DB=gms"
+            echo "GMS_APP_USER=gms_app"
+            echo "GMS_APP_PASSWORD=ci_app_password_min_32_chars_long_123"
+            echo "GMS_OWNER_USER=gms_owner"
+            echo "GMS_OWNER_PASSWORD=ci_owner_password_min_32_chars_long_123"
+            echo "GMS_BACKUP_USER=gms_backup"
+            echo "GMS_BACKUP_PASSWORD=ci_backup_password_min_32_chars_long_123"
+            echo "GMS_RESTORE_USER=restore_operator"
+            echo "GMS_RESTORE_PASSWORD=ci_restore_password_min_32_chars_long_123"
+            echo "JWT_ACCESS_SECRET=test-jwt-access-secret-for-ci-pipeline-min-32-chars-long"
+            echo "JWT_REFRESH_SECRET=test-jwt-refresh-secret-for-ci-pipeline-min-32-chars-long"
+            echo "BACKUP_SIGNATURE_SECRET=test-backup-signature-secret-for-ci-pipeline-min-32-chars-long"
+            echo "CORS_ORIGIN=http://localhost:8080"
+            echo "NAS_MOUNT_PATH=/tmp/nas"
+          } >> "$GITHUB_ENV"
           cp backend/.env.example backend/.env 2>/dev/null || touch backend/.env
-          echo "JWT_ACCESS_SECRET=test-jwt-access-secret-for-ci-pipeline-min-32-chars-long" >> backend/.env
-          echo "JWT_REFRESH_SECRET=test-jwt-refresh-secret-for-ci-pipeline-min-32-chars-long" >> backend/.env
-          echo "BACKUP_SIGNATURE_SECRET=test-backup-signature-secret-for-ci-pipeline-min-32-chars-long" >> backend/.env
-          echo "BACKUP_DATABASE_URL=postgresql://gms_backup:ci_backup_password_min_32_chars_long_123@postgres:5432/gms?schema=public" >> backend/.env
+          {
+            echo "JWT_ACCESS_SECRET=test-jwt-access-secret-for-ci-pipeline-min-32-chars-long"
+            echo "JWT_REFRESH_SECRET=test-jwt-refresh-secret-for-ci-pipeline-min-32-chars-long"
+            echo "BACKUP_SIGNATURE_SECRET=test-backup-signature-secret-for-ci-pipeline-min-32-chars-long"
+            echo "BACKUP_DATABASE_URL=postgresql://gms_backup:ci_backup_password_min_32_chars_long_123@postgres:5432/gms?schema=public"
+          } >> backend/.env
 
       - name: Gate 1 & 2 - Syntax, Variable Interpolation & Semantic Invariants Verification
         run: |
@@ -831,10 +836,10 @@ jobs:
             --label "com.gms.git-sha=${CI_GIT_SHA}" \
             --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
             -t gms-frontend:ci-prod ./frontend
-          node -e '
+          node - "${CI_GIT_SHA}" "${CI_GIT_SOURCE}" << 'EOF'
             const { execFileSync } = require("child_process");
-            const sha = process.argv[1].toLowerCase();
-            const src = process.argv[2];
+            const sha = process.argv[2].toLowerCase();
+            const src = process.argv[3];
             for (const img of ["gms-backend:ci-prod", "gms-backend-migrator:ci-prod", "gms-frontend:ci-prod"]) {
               const raw = execFileSync("docker", ["inspect", "--format", "{{json .Config.Labels}}", img], { encoding: "utf8" }).trim();
               const labels = JSON.parse(raw || "{}");
@@ -849,7 +854,7 @@ jobs:
               }
               console.log(`Provenance labels verified on ${img}: revision=${sha} source=${src}`);
             }
-          ' "${CI_GIT_SHA}" "${CI_GIT_SOURCE}"
+          EOF
 
       - name: Gate 3 - Exact Production Migrator Rehearsal & Compose Boot Smoke Test
         run: |
@@ -858,6 +863,7 @@ jobs:
           docker compose -f docker-compose.prod.yml up -d postgres
           
           echo "Waiting for postgres to become healthy..."
+          # shellcheck disable=SC2016
           timeout 60 sh -c 'until [ "$(docker inspect -f {{.State.Health.Status}} gate-system-postgres 2>/dev/null)" = "healthy" ]; do sleep 1; done' || (docker logs gate-system-postgres && exit 1)
 
           echo "Step 2: Executing 15-Point Least Privilege & Auth Isolation Gate on Live Stack..."
@@ -877,7 +883,7 @@ jobs:
 
           echo "Step 3: Simulating Production Baseline Database State (18 Applied / 2 Pending Migrations)..."
           # Apply migrations 1 through 18 into live PostgreSQL to reproduce authentic production upgrade scenario
-          MIGRATIONS_1_TO_18=$(ls -1d backend/prisma/migrations/2026* | head -n 18)
+          MIGRATIONS_1_TO_18=$(find backend/prisma/migrations -maxdepth 1 -mindepth 1 -type d -name '2026*' | sort | head -n 18)
           for mig in $MIGRATIONS_1_TO_18; do
             m_name=$(basename "$mig")
             echo "Applying baseline migration $m_name..."
@@ -1010,12 +1016,15 @@ jobs:
           docker compose -f docker-compose.prod.yml up -d --no-build
 
           echo "Waiting for backend to become healthy..."
+          # shellcheck disable=SC2016
           timeout 60 sh -c 'until [ "$(docker inspect -f {{.State.Health.Status}} gate-system-backend 2>/dev/null)" = "healthy" ]; do sleep 2; done' || (docker logs gate-system-backend && exit 1)
           
           echo "Waiting for frontend to become healthy..."
+          # shellcheck disable=SC2016
           timeout 30 sh -c 'until [ "$(docker inspect -f {{.State.Health.Status}} gate-system-frontend 2>/dev/null)" = "healthy" ]; do sleep 1; done' || (docker logs gate-system-frontend && exit 1)
 
           echo "Waiting for nginx-proxy to become healthy..."
+          # shellcheck disable=SC2016
           timeout 45 sh -c 'until [ "$(docker inspect -f {{.State.Health.Status}} gate-system-nginx 2>/dev/null)" = "healthy" ]; do sleep 1; done' || (docker compose -f docker-compose.prod.yml ps && docker logs gate-system-nginx && exit 1)
           
           echo "Step 6A: Testing HTTP health endpoint..."
@@ -1070,13 +1079,17 @@ jobs:
           mkdir -p /tmp/nas deploy/nginx/conf.d deploy/nginx/ssl uploads maintenance backups/local logs
           chmod -R 777 /tmp/nas uploads maintenance backups logs 2>/dev/null || true
           cp backend/.env.example backend/.env 2>/dev/null || touch backend/.env
-          echo "JWT_ACCESS_SECRET=test-jwt-access-secret-for-ci-pipeline-min-32-chars-long" >> backend/.env
-          echo "JWT_REFRESH_SECRET=test-jwt-refresh-secret-for-ci-pipeline-min-32-chars-long" >> backend/.env
-          echo "BACKUP_SIGNATURE_SECRET=test-backup-signature-secret-for-ci-pipeline-min-32-chars-long" >> backend/.env
-          echo "ENABLE_TEST_SPEC_FIXTURES=true" >> backend/.env
-          echo "ENABLE_TEST_SPEC_FIXTURES=true" >> .env
-          echo "GMS_TEST_HARNESS=true" >> backend/.env
-          echo "GMS_TEST_HARNESS=true" >> .env
+          {
+            echo "JWT_ACCESS_SECRET=test-jwt-access-secret-for-ci-pipeline-min-32-chars-long"
+            echo "JWT_REFRESH_SECRET=test-jwt-refresh-secret-for-ci-pipeline-min-32-chars-long"
+            echo "BACKUP_SIGNATURE_SECRET=test-backup-signature-secret-for-ci-pipeline-min-32-chars-long"
+            echo "ENABLE_TEST_SPEC_FIXTURES=true"
+            echo "GMS_TEST_HARNESS=true"
+          } >> backend/.env
+          {
+            echo "ENABLE_TEST_SPEC_FIXTURES=true"
+            echo "GMS_TEST_HARNESS=true"
+          } >> .env
           docker compose -f docker-compose.yml up -d postgres
           sleep 5
           docker compose -f docker-compose.yml run --rm migrator npx prisma migrate deploy
@@ -1276,10 +1289,10 @@ jobs:
             --label "com.gms.git-sha=${CI_GIT_SHA}" \
             --label "org.opencontainers.image.created=${CI_BUILD_DATE}" \
             -t gms-frontend:ci ./frontend
-          node -e '
+          node - "${CI_GIT_SHA}" "${CI_GIT_SOURCE}" << 'EOF'
             const { execFileSync } = require("child_process");
-            const sha = process.argv[1].toLowerCase();
-            const src = process.argv[2];
+            const sha = process.argv[2].toLowerCase();
+            const src = process.argv[3];
             for (const img of ["gms-backend:ci", "gms-backend-migrator:ci", "gms-frontend:ci"]) {
               const raw = execFileSync("docker", ["inspect", "--format", "{{json .Config.Labels}}", img], { encoding: "utf8" }).trim();
               const labels = JSON.parse(raw || "{}");
@@ -1289,7 +1302,7 @@ jobs:
                 throw new Error(`CI image provenance verification failed for ${img}: ${raw}`);
               }
             }
-          ' "${CI_GIT_SHA}" "${CI_GIT_SOURCE}"
+          EOF
 
       - name: Verify Backend Runtime Zero-npm & Non-Root Invariants
         run: |
@@ -1344,7 +1357,7 @@ jobs:
       - name: Scan Backend Migrator Image with Trivy (Blocking Security Gate)
         run: |
           echo "Executing Trivy vulnerability scan against gms-backend-migrator:ci..."
-          echo "### Trivy Scan Results: gms-backend-migrator:ci" >> $GITHUB_STEP_SUMMARY
+          echo "### Trivy Scan Results: gms-backend-migrator:ci" >> "$GITHUB_STEP_SUMMARY"
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \
             -v ${{ github.workspace }}:/workspace \
@@ -1359,7 +1372,7 @@ jobs:
             --ignorefile /workspace/.trivyignore.yaml \
             gms-backend-migrator:ci
 
-          node -e '
+          node << 'EOF'
             const fs = require("fs");
             if (fs.existsSync("trivy-migrator.json")) {
               const data = JSON.parse(fs.readFileSync("trivy-migrator.json", "utf8"));
@@ -1369,7 +1382,7 @@ jobs:
                 }
               }
             }
-          '
+          EOF
 
           docker run --rm \
             -v /var/run/docker.sock:/var/run/docker.sock \

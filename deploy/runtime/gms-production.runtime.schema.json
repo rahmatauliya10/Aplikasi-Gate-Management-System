@@ -29,6 +29,12 @@
     "composeFileReference": {
       "type": "string"
     },
+    "stateRoot": {
+      "type": "string"
+    },
+    "runtimeDirectory": {
+      "type": "string"
+    },
     "envFile": {
       "type": "string",
       "minLength": 1
@@ -40,7 +46,12 @@
       "properties": {
         "mode": {
           "type": "string",
-          "enum": ["nginx-proxy-http-8080", "nginx-proxy-tls-and-8080", "frontend-http-8080"]
+          "enum": [
+            "nginx-proxy-http-8080",
+            "nginx-proxy-existing-http-8080",
+            "nginx-proxy-tls-and-8080",
+            "frontend-http-8080"
+          ]
         },
         "httpPort": {
           "type": "integer",
@@ -51,6 +62,9 @@
           "type": ["integer", "null"]
         },
         "requireNginx": {
+          "type": "boolean"
+        },
+        "preserveExistingNginx": {
           "type": "boolean"
         },
         "internalBackendPort": {
@@ -155,10 +169,12 @@
         "containerName": { "type": "string", "minLength": 1 },
         "image": { "type": "string", "minLength": 1 },
         "networks": { "type": "array", "items": { "const": "db-net" }, "minItems": 1, "maxItems": 1 },
+        "networkAliases": { "type": "object" },
         "ports": { "type": "array", "maxItems": 0 },
         "mounts": { "type": "array", "items": { "$ref": "#/$defs/mountSpec" }, "minItems": 1 },
         "restartPolicy": { "type": "string", "enum": ["unless-stopped", "always"] },
-        "protected": { "type": "boolean", "const": true }
+        "protected": { "type": "boolean", "const": true },
+        "preserveExisting": { "type": "boolean" }
       }
     },
     "migratorService": {
@@ -195,6 +211,8 @@
         "capDrop": { "type": "array", "contains": { "const": "ALL" } },
         "capAdd": { "type": "array", "items": { "type": "string" } },
         "command": { "type": "array", "items": { "type": "string" } },
+        "preserveExisting": { "type": "boolean" },
+        "forbiddenEnvKeys": { "type": "array", "items": { "type": "string" } },
         "resources": {
           "type": "object",
           "required": ["cpus", "memory"],

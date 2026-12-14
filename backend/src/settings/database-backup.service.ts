@@ -22,6 +22,35 @@ import type { JwtPayloadUser } from '../common/decorators/current-user.decorator
 
 const execFileAsync = promisify(execFile);
 
+function safeDecodeUrlComponent(value: string): string {
+  if (!value) {
+    return '';
+  }
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+export function parsePostgresConnectionUrl(dbUrl: string): {
+  host: string;
+  port: string;
+  dbName: string;
+  username: string;
+  password: string;
+} {
+  const parsedUrl = new URL(dbUrl);
+  return {
+    host: parsedUrl.hostname || 'postgres',
+    port: parsedUrl.port || '5432',
+    dbName:
+      safeDecodeUrlComponent(parsedUrl.pathname.replace(/^\//, '')) || 'gms',
+    username: safeDecodeUrlComponent(parsedUrl.username) || 'postgres',
+    password: safeDecodeUrlComponent(parsedUrl.password) || 'postgres',
+  };
+}
+
 export interface BackupManifest {
   backupId: string;
   database: string;
@@ -997,12 +1026,8 @@ export class DatabaseBackupService
     // Attempt Native pg_dump using child_process execFile (shell: false)
     let pgDumpSuccess = false;
     try {
-      const parsedUrl = new URL(dbUrl);
-      const host = parsedUrl.hostname || 'postgres';
-      const port = parsedUrl.port || '5432';
-      const dbName = parsedUrl.pathname.replace(/^\//, '') || 'gms';
-      const username = parsedUrl.username || 'postgres';
-      const password = parsedUrl.password || 'postgres';
+      const { host, port, dbName, username, password } =
+        parsePostgresConnectionUrl(dbUrl);
 
       await execFileAsync(
         'pg_dump',
@@ -1602,12 +1627,8 @@ export class DatabaseBackupService
           'DATABASE_URL environment variable must be set for database restore operations.',
         );
       }
-      const parsedUrl = new URL(dbUrl);
-      const host = parsedUrl.hostname || 'postgres';
-      const port = parsedUrl.port || '5432';
-      const dbName = parsedUrl.pathname.replace(/^\//, '') || 'gms';
-      const username = parsedUrl.username || 'postgres';
-      const password = parsedUrl.password || 'postgres';
+      const { host, port, dbName, username, password } =
+        parsePostgresConnectionUrl(dbUrl);
 
       // Terminate existing connections before restore
       try {
@@ -1707,7 +1728,7 @@ export class DatabaseBackupService
           this.logger.warn(
             'Triggering compensating database rollback to pre-restore snapshot...',
           );
-          const parsedUrl = new URL(process.env.DATABASE_URL!);
+          const rbConn = parsePostgresConnectionUrl(process.env.DATABASE_URL!);
           await execFileAsync(
             'pg_restore',
             [
@@ -1717,17 +1738,17 @@ export class DatabaseBackupService
               '--exit-on-error',
               '--no-owner',
               '--no-acl',
-              '--host=' + (parsedUrl.hostname || 'postgres'),
-              '--port=' + (parsedUrl.port || '5432'),
-              '--username=' + (parsedUrl.username || 'postgres'),
-              '--dbname=' + (parsedUrl.pathname.replace(/^\//, '') || 'gms'),
+              '--host=' + rbConn.host,
+              '--port=' + rbConn.port,
+              '--username=' + rbConn.username,
+              '--dbname=' + rbConn.dbName,
               preRestoreDumpPath,
             ],
             {
               shell: false,
               env: {
                 ...process.env,
-                PGPASSWORD: parsedUrl.password || 'postgres',
+                PGPASSWORD: rbConn.password,
               },
               timeout: 10 * 60 * 1000,
             },
@@ -1986,12 +2007,8 @@ export class DatabaseBackupService
           'DATABASE_URL environment variable must be set for database restore operations.',
         );
       }
-      const parsedUrl = new URL(dbUrl);
-      const host = parsedUrl.hostname || 'postgres';
-      const port = parsedUrl.port || '5432';
-      const dbName = parsedUrl.pathname.replace(/^\//, '') || 'gms';
-      const username = parsedUrl.username || 'postgres';
-      const password = parsedUrl.password || 'postgres';
+      const { host, port, dbName, username, password } =
+        parsePostgresConnectionUrl(dbUrl);
 
       try {
         await this.prisma.$executeRawUnsafe(`
@@ -2131,7 +2148,9 @@ export class DatabaseBackupService
           this.logger.warn(
             'Triggering compensating database rollback for failed portable bundle restore...',
           );
-          const parsedUrl = new URL(process.env.DATABASE_URL!);
+          const bundleRbConn = parsePostgresConnectionUrl(
+            process.env.DATABASE_URL!,
+          );
           await execFileAsync(
             'pg_restore',
             [
@@ -2141,17 +2160,17 @@ export class DatabaseBackupService
               '--exit-on-error',
               '--no-owner',
               '--no-acl',
-              '--host=' + (parsedUrl.hostname || 'postgres'),
-              '--port=' + (parsedUrl.port || '5432'),
-              '--username=' + (parsedUrl.username || 'postgres'),
-              '--dbname=' + (parsedUrl.pathname.replace(/^\//, '') || 'gms'),
+              '--host=' + bundleRbConn.host,
+              '--port=' + bundleRbConn.port,
+              '--username=' + bundleRbConn.username,
+              '--dbname=' + bundleRbConn.dbName,
               preRestoreDumpPath,
             ],
             {
               shell: false,
               env: {
                 ...process.env,
-                PGPASSWORD: parsedUrl.password || 'postgres',
+                PGPASSWORD: bundleRbConn.password,
               },
               timeout: 10 * 60 * 1000,
             },

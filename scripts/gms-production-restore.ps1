@@ -53,6 +53,9 @@ param(
     [string]$UploadsDirectory = "",
 
     [Parameter(Mandatory=$false)]
+    [string]$UploadsVolumeName = "",
+
+    [Parameter(Mandatory=$false)]
     [string]$LogDirectory = "",
 
     [Parameter(Mandatory=$false)]
@@ -77,6 +80,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
+
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force -DisableNameChecking
 
 [string]$ProjectRootDir = (Get-Item (Join-Path $PSScriptRoot "..")).FullName
 [bool]$IsWinPlatform = [System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT
@@ -237,7 +242,7 @@ function Assert-RestoreStorageCapacity {
     if ($DfExecutor) {
         $availKbStr = (& $DfExecutor $Container "/tmp" | Out-String).Trim()
     } else {
-        $availKbStr = (& docker exec $Container sh -c "df -k /tmp | awk 'NR==2 {print \$4}'" 2>$null | Out-String).Trim()
+        $availKbStr = (& docker exec $Container sh -c 'df -kP /tmp | awk ''NR==2 {print $4}''' 2>$null | Out-String).Trim()
     }
     [int64]$availKb = 0
     [bool]$hasAvail = [int64]::TryParse($availKbStr, [ref]$availKb)
@@ -255,6 +260,109 @@ function Assert-RestoreStorageCapacity {
         DumpBytes = $dumpBytes
         AvailBytes = $availBytes
         RequiredBytes = $requiredBytes
+    }
+}
+
+function Resolve-GmsVerifiedVolumeHelperImage {
+    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+    $candImages = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($ContainerName)) {
+        $liveImg = (& docker inspect --format "{{.Config.Image}}" $ContainerName 2>$null | Out-String).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($liveImg)) { $candImages.Add($liveImg) }
+    }
+    foreach ($im in @(
+        'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
+        'ghcr.io/rahmatauliya10/gms-backend@sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243',
+        'ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06',
+        'postgres:15.12-alpine',
+        'postgres:15-alpine',
+        'alpine:latest'
+    )) { $candImages.Add($im) }
+
+    foreach ($cand in $candImages) {
+        $imgId = (& docker image inspect --format "{{.Id}}" $cand 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $imgId -match '^sha256:[a-fA-F0-9]{64}$') {
+            return [PSCustomObject]@{ Ref = $cand; DigestId = $imgId }
+        }
+    }
+    throw "CRITICAL VOLUME HELPER FAILURE: No locally verified immutable helper image found for isolated uploads volume operations (refusing unverified remote pull)."
+}
+
+function Invoke-GmsVolumeVerifiedSync {
+    param(
+        [Parameter(Mandatory=$true)][string]$HelperImageRef,
+        [Parameter(Mandatory=$true)][string]$SourceSpec,
+        [Parameter(Mandatory=$true)][string]$DestSpec,
+        [Parameter(Mandatory=$false)][switch]$ClearDestFirst,
+        [Parameter(Mandatory=$false)][switch]$SimulatePartialDest,
+        [Parameter(Mandatory=$false)][string]$ExpectedOwnerUidGid = "",
+        [Parameter(Mandatory=$false)][string]$OperationLabel = "Volume Sync"
+    )
+    $clearFlag = if ($ClearDestFirst) { "1" } else { "0" }
+    $partialFlag = if ($SimulatePartialDest) { "1" } else { "0" }
+    $syncSh = @'
+set -e
+calc_inv() {
+  d="$1"
+  cd "$d"
+  find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+    sz=$(stat -c '%s' "$f")
+    hash=$(sha256sum "$f" | awk '{print $1}')
+    printf '%s|%s|%s\n' "$f" "$sz" "$hash"
+  done
+}
+calc_dir_bytes() {
+  d="$1"
+  du -sk "$d" | awk '{print $1 * 1024}'
+}
+src_bytes=$(calc_dir_bytes /vol_src)
+avail_kb=$(df -kP /vol_dst | awk 'NR==2 {print $4}')
+avail_bytes=$((avail_kb * 1024))
+if [ "$avail_bytes" -lt "$src_bytes" ]; then
+  echo "DISK_FULL: avail=$avail_bytes required=$src_bytes" >&2
+  exit 28
+fi
+if [ "__CLEAR__" = "1" ]; then
+  find /vol_dst -mindepth 1 -delete
+fi
+if [ -n "$(find /vol_src -mindepth 1 -maxdepth 1)" ]; then
+  cp -a /vol_src/. /vol_dst/
+fi
+if [ -n "__OWNER__" ]; then
+  chown -R "__OWNER__" /vol_dst
+  bad_owner=$(find /vol_dst -mindepth 1 -exec stat -c '%u:%g %n' {} + | awk '$1 != "__OWNER__" {print; exit}')
+  if [ -n "$bad_owner" ]; then
+    echo "OWNERSHIP_MISMATCH: $bad_owner" >&2
+    exit 13
+  fi
+fi
+if [ "__PARTIAL__" = "1" ]; then
+  echo "SIMULATED_PARTIAL_COPY" > /vol_dst/.partial_corruption_marker
+fi
+calc_inv /vol_src > /tmp/src.inv
+calc_inv /vol_dst > /tmp/dst.inv
+if ! cmp -s /tmp/src.inv /tmp/dst.inv; then
+  echo "INVENTORY_MISMATCH_DETECTED" >&2
+  diff -u /tmp/src.inv /tmp/dst.inv >&2 || true
+  exit 12
+fi
+src_count=$(wc -l < /tmp/src.inv | tr -d ' ')
+inv_sha=$(sha256sum /tmp/dst.inv | awk '{print $1}')
+echo "VERIFIED_SYNC files=$src_count bytes=$src_bytes inv_sha256=$inv_sha"
+'@
+    $syncSh = $syncSh.Replace('__CLEAR__', $clearFlag).Replace('__PARTIAL__', $partialFlag).Replace('__OWNER__', $ExpectedOwnerUidGid) -replace "`r`n", "`n"
+    $syncB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($syncSh))
+
+    $out = (& docker run --rm --network none -v "${SourceSpec}:/vol_src:ro" -v "${DestSpec}:/vol_dst" --entrypoint sh $HelperImageRef -c "echo '$syncB64' | base64 -d | sh" 2>&1 | Out-String)
+    $ec = $LASTEXITCODE
+    if ($ec -ne 0 -or $out -notmatch 'VERIFIED_SYNC files=(\d+) bytes=(\d+) inv_sha256=([a-f0-9]{64})') {
+        throw "FAIL-CLOSED VOLUME SYNC ERROR ($OperationLabel, Exit=$ec): $out"
+    }
+    return [PSCustomObject]@{
+        FileCount       = [int]$Matches[1]
+        Bytes           = [int64]$Matches[2]
+        InventorySha256 = [string]$Matches[3]
+        RawOutput       = $out.Trim()
     }
 }
 
@@ -349,11 +457,15 @@ Write-Log "=====================================================================
 
 # Inisialisasi variabel failure-path sebelum try untuk mematuhi Set-StrictMode
 [string]$PreRestoreUploadsDir = ""
+[bool]$PreRestoreUploadsVerified = $false
 [string]$StagingUploadDir = ""
 [string]$PreRestoreDbDump = ""
 [string]$LiveContainerId = ""
 [string]$PromotionPhase = "BEFORE_LIVE_PROMOTION"
 [bool]$RestoreSucceeded = $false
+[bool]$UploadsRollbackSucceeded = $false
+[string]$PreRestoreUploadsDir = ""
+[string]$EffectiveFaultPhaseStored = ""
 [string]$BackupId = ""
 [string]$ActualDumpHash = ""
 [string]$AttArchivePath = ""
@@ -363,25 +475,18 @@ Write-Log "=====================================================================
 [string]$MaintFlagPath = if ($MaintenanceDir) { Join-Path -Path $MaintenanceDir -ChildPath "maintenance.flag" } else { Join-Path -Path $ProjectRootDir -ChildPath "maintenance.flag" }
 [string]$MaintActivePath = if ($MaintenanceDir) { Join-Path -Path $MaintenanceDir -ChildPath "active" } else { Join-Path -Path $ProjectRootDir -ChildPath "maintenance/active" }
 [string]$LockFilePath = Join-Path -Path $MaintDir -ChildPath "recovery.lock"
-[string]$SharedDeployLockPath = Join-Path -Path $MaintDir -ChildPath "deployment.lock"
 [System.IO.FileStream]$script:RecoveryLockStream = $null
-[System.IO.FileStream]$script:StandaloneDeployLockStream = $null
+$script:StandaloneDeployLockHandle = $null
+[string]$PreRestoreUploadsDir = ""
 
 try {
-# Step 0.5: Mutual Exclusion Guard (P1 Operation Lock + Shared Deployment Lock)
+# Step 0.5: Mutual Exclusion Guard (P1 Operation Lock + Persistent Shared Deployment Lock)
 if (-not (Test-Path -Path $MaintDir -PathType Container)) {
     New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
 }
 if (-not $ManagedByOrchestrator) {
-    try {
-        $script:StandaloneDeployLockStream = [System.IO.File]::Open($SharedDeployLockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-        $deployBytes = [System.Text.Encoding]::UTF8.GetBytes("{""operation"":""StandaloneRestore"",""pid"":$PID,""recoveryOperationId"":""$RecoveryOperationId""}`n")
-        $script:StandaloneDeployLockStream.SetLength(0)
-        $script:StandaloneDeployLockStream.Write($deployBytes, 0, $deployBytes.Length)
-        $script:StandaloneDeployLockStream.Flush()
-    } catch {
-        throw "CRITICAL CONCURRENCY VIOLATION: Shared deployment lock at [$SharedDeployLockPath] is actively held by another deploy/rollback/restore operation. Concurrent restore rejected."
-    }
+    $lockRootParent = Split-Path -Path $MaintDir -Parent
+    $script:StandaloneDeployLockHandle = Enter-GmsDeploymentLock -WorkspaceRoot $lockRootParent -Operation 'StandaloneRestore' -RuntimeMode 'Restore'
 }
 try {
     $script:RecoveryLockStream = [System.IO.File]::Open($LockFilePath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
@@ -394,7 +499,11 @@ try {
 }
 
 # Step 1: Resolve Backup Manifest & Artifact Paths
-[string]$LocalBackupDir = Join-Path -Path $ProjectRootDir -ChildPath "backups/local"
+[string]$LocalBackupDir = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
+    Split-Path -Path ([System.IO.Path]::GetFullPath($ManifestPath)) -Parent
+} else {
+    Join-Path -Path $ProjectRootDir -ChildPath "backups/local"
+}
 if (-not (Test-Path -Path $LocalBackupDir -PathType Container)) {
     New-Item -Path $LocalBackupDir -ItemType Directory -Force | Out-Null
 }
@@ -494,9 +603,11 @@ if ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -eq "TRUE") {
     if ($LiveDbName -eq "gms") {
         throw "CRITICAL GOVERNANCE VIOLATION: Target database [$LiveDbName] is the operational database name! Drill must use an isolated fixture database."
     }
-    [string]$realProjectUploads = Join-Path -Path $ProjectRootDir -ChildPath "uploads"
-    if ($UploadDir -eq $realProjectUploads) {
-        throw "CRITICAL GOVERNANCE VIOLATION: Target uploads directory [$UploadDir] points to operational project uploads! Drill must use an isolated fixture uploads directory."
+    if ([string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
+        [string]$realProjectUploads = Join-Path -Path $ProjectRootDir -ChildPath "uploads"
+        if ($UploadDir -eq $realProjectUploads) {
+            throw "CRITICAL GOVERNANCE VIOLATION: Target uploads directory [$UploadDir] points to operational project uploads! Drill must use an isolated fixture uploads directory."
+        }
     }
     [string]$realMaintDir = Join-Path -Path $ProjectRootDir -ChildPath "maintenance"
     [string]$realMaintFlag = Join-Path -Path $ProjectRootDir -ChildPath "maintenance.flag"
@@ -516,7 +627,7 @@ if (-not $RecoveryOperationId) {
 function Update-RecoveryLedger {
     param(
         [Parameter(Mandatory=$true)]
-        [ValidateSet("PREPARED", "RESTORING", "RESTORED", "VERIFIED")]
+        [ValidateSet("PREPARED", "RESTORING", "RESTORED", "UPLOADS_PROMOTING", "VERIFIED")]
         [string]$State,
         [hashtable]$Extra = @{}
     )
@@ -531,7 +642,7 @@ function Update-RecoveryLedger {
         backupId = $BackupId
         status = $State
         updatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        dbRestoreExecuted = ($State -in @("RESTORED", "VERIFIED"))
+        dbRestoreExecuted = ($State -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED"))
     }
     foreach ($k in $Extra.Keys) {
         $obj[$k] = $Extra[$k]
@@ -562,13 +673,13 @@ if (Test-Path -Path $RecLedgerFile) {
     }
 
     if ($recLedger.recoveryOperationId -eq $RecoveryOperationId) {
-        if ($recLedger.status -in @("RESTORED", "VERIFIED") -or $recLedger.dbRestoreExecuted -eq $true) {
+        if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED") -or $recLedger.dbRestoreExecuted -eq $true) {
             throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Recovery operation [$RecoveryOperationId] already executed (status: $($recLedger.status)) at $($recLedger.updatedAt)."
         }
     }
 
-    if ($recLedger.status -eq "RESTORED") {
-        throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state RESTORED but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
+    if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING")) {
+        throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state $($recLedger.status) but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
     }
 }
 
@@ -720,26 +831,51 @@ function Invoke-AtomicPostgresRestore {
     [string]$restoreOutput = ""
     [int]$exitCode = 0
 
+    [bool]$isLiveTargetContext = ($Context -like 'Live Database*')
+    [string]$reconcileSqlB64 = ""
+    [string]$reconcileSqlHostPath = Join-Path -Path $ProjectRootDir -ChildPath "deploy/postgres/reconcile-existing-role-privileges.sql"
+    if ($isLiveTargetContext -and (Test-Path -LiteralPath $reconcileSqlHostPath -PathType Leaf)) {
+        [string]$rawRecSql = Get-Content -LiteralPath $reconcileSqlHostPath -Raw -Encoding UTF8
+        [string]$cleanRecSql = ($rawRecSql -replace '(?m)^\\set\s+ON_ERROR_STOP\s+on\r?\n?', '')
+        $cleanRecSql = $cleanRecSql -replace '(?m)^BEGIN\s*\r?\n', "BEGIN`n  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_user) OR NOT EXISTS (SELECT 1 FROM pg_user WHERE usename = current_user AND usesuper) THEN`n    RAISE NOTICE 'Skipping role reconciliation (roles absent or non-superuser session).';`n    RETURN;`n  END IF;`n"
+        $reconcileSqlB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($cleanRecSql))
+    }
+
     if ($serverVersionNum -ge 170000) {
-        # Native PostgreSQL 17+: transaction_timeout is supported natively
-        Write-Log "  PostgreSQL 17+ detected: Running native atomic pg_restore with --single-transaction --exit-on-error..." -Level "INFO"
-        $execArgs = @("exec")
-        if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
-        $execArgs += @(
-            $Container,
-            "pg_restore",
-            "--username=$User",
-            "--dbname=$DbName",
-            "--clean",
-            "--if-exists",
-            "--single-transaction",
-            "--exit-on-error",
-            "--no-owner",
-            "--no-privileges",
-            $DumpPathInContainer
-        )
-        $restoreOutput = & docker @execArgs 2>&1 | Out-String
-        $exitCode = $LASTEXITCODE
+        if ($isLiveTargetContext) {
+            # Native PostgreSQL 17+ live promotion: atomic schema reset + pg_restore stream + privilege reconciliation in a single transaction
+            Write-Log "  PostgreSQL 17+ detected: Running atomic single-transaction live restore (schema reset + pg_restore stream)..." -Level "INFO"
+            $pg17Script = if ($reconcileSqlB64) {
+                "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`"; echo '$reconcileSqlB64' | base64 -d; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+            } else {
+                "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`"; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+            }
+            $execArgs = @("exec")
+            if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
+            $execArgs += @($Container, "sh", "-c", $pg17Script)
+            $restoreOutput = & docker @execArgs 2>&1 | Out-String
+            $exitCode = $LASTEXITCODE
+        } else {
+            # Native PostgreSQL 17+: transaction_timeout is supported natively
+            Write-Log "  PostgreSQL 17+ detected: Running native atomic pg_restore with --single-transaction --exit-on-error..." -Level "INFO"
+            $execArgs = @("exec")
+            if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
+            $execArgs += @(
+                $Container,
+                "pg_restore",
+                "--username=$User",
+                "--dbname=$DbName",
+                "--clean",
+                "--if-exists",
+                "--single-transaction",
+                "--exit-on-error",
+                "--no-owner",
+                "--no-privileges",
+                $DumpPathInContainer
+            )
+            $restoreOutput = & docker @execArgs 2>&1 | Out-String
+            $exitCode = $LASTEXITCODE
+        }
     } else {
         # PostgreSQL < 17 (e.g. PG15): Two-Phase Validated Generation & Atomic Execution
         # Pre-cleanup: Sweep verified completed artifacts while strictly preserving unreconciled runs for forensics
@@ -770,7 +906,7 @@ function Invoke-AtomicPostgresRestore {
             } | ConvertTo-Json -Compress
             $encodedMeta = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($metaData))
 
-            $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && /^SET[ \t]+transaction_timeout/ { next } { print }'
+            $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && (/^SET[ \t]+transaction_timeout/ || /^\\(un)?restrict([ \t]|$)/) { next } { print }'
             $genScript = "set -e -o pipefail; umask 077; mkdir -m 700 -p `"$tempStageDir`"; echo '$encodedMeta' | base64 -d > `"$tempMetaFile`"; trap 'rm -rf `"$tempStageDir`"' INT TERM; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`" | awk '$awkScript' > `"$tempSqlFile`""
             
             $execGenArgs = @("exec")
@@ -779,6 +915,67 @@ function Invoke-AtomicPostgresRestore {
             
             $genOutput = & docker @execGenArgs 2>&1 | Out-String
             $genExitCode = $LASTEXITCODE
+
+            # Cross-version compatibility: newer gms-backend-migrator pg_dump produces archive header 1.16,
+            # while PG15 pg_restore only reads <= 1.15. Convert .dump -> sanitized plain SQL via newer local pg_restore image!
+            if ($genExitCode -ne 0 -and ($genOutput -match 'unsupported version.*in file header')) {
+                Write-Log "  Detected newer pg_dump custom format (e.g. 1.16) on PostgreSQL $serverVersionNum; converting via newer pg_restore image..." -Level "WARN"
+                $candidateImgs = New-Object System.Collections.Generic.List[string]
+                foreach ($envImg in @($env:MIGRATOR_IMAGE, $env:BACKEND_IMAGE)) {
+                    if (-not [string]::IsNullOrWhiteSpace($envImg)) { $candidateImgs.Add($envImg) }
+                }
+                foreach ($imgRow in @(& docker images --format '{{.ID}}|{{.Repository}}|{{.Tag}}' 2>$null | Where-Object { $_ -and ($_ -match 'gms-backend-migrator|gms-backend') })) {
+                    $imgIdCol = ($imgRow -split '\|')[0].Trim()
+                    if ($imgIdCol) { $candidateImgs.Add($imgIdCol) }
+                }
+                foreach ($tagImg in @('postgres:18-alpine', 'postgres:17-alpine', 'aplikasigatemanagementsystem-migrator:latest')) {
+                    $q = (& docker images -q $tagImg 2>$null | Out-String).Trim()
+                    if ($q) { $candidateImgs.Add($tagImg) }
+                }
+
+                [string]$tmpCompatDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gms_pgcompat_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
+                New-Item -Path $tmpCompatDir -ItemType Directory -Force | Out-Null
+                [string]$hostDump = Join-Path $tmpCompatDir "input.dump"
+                [string]$hostSql = Join-Path $tmpCompatDir "sanitized.sql"
+                [bool]$converted = $false
+                try {
+                    & docker cp "${Container}:${DumpPathInContainer}" $hostDump 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
+                        foreach ($helperImg in ($candidateImgs | Select-Object -Unique)) {
+                            $helperCid = $null
+                            try {
+                                $convCmd = "set -e -o pipefail; pg_restore -f - --clean --if-exists --no-owner --no-privileges /tmp/gms_in.dump | awk '$awkScript' > /tmp/gms_out.sql"
+                                $helperCid = (& docker create --entrypoint sh $helperImg -c $convCmd 2>$null | Out-String).Trim()
+                                if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($helperCid)) { continue }
+                                & docker cp $hostDump "${helperCid}:/tmp/gms_in.dump" 2>$null | Out-Null
+                                if ($LASTEXITCODE -ne 0) { continue }
+                                $convRunOut = & docker start -a $helperCid 2>&1 | Out-String
+                                if ($LASTEXITCODE -eq 0) {
+                                    & docker cp "${helperCid}:/tmp/gms_out.sql" $hostSql 2>$null | Out-Null
+                                    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf)) {
+                                        & docker cp $hostSql "${Container}:${tempSqlFile}" 2>&1 | Out-Null
+                                        if ($LASTEXITCODE -eq 0) {
+                                            $converted = $true
+                                            $genExitCode = 0
+                                            Write-Log "  Converted newer pg_dump format cleanly via helper image [$helperImg]." -Level "SUCCESS"
+                                            break
+                                        }
+                                    }
+                                } else {
+                                    Write-Log "  Helper image [$helperImg] conversion attempt skipped: $($convRunOut.Trim())" -Level "INFO"
+                                }
+                            } finally {
+                                if ($helperCid) { & docker rm -f $helperCid 2>$null | Out-Null }
+                            }
+                        }
+                    }
+                } finally {
+                    Remove-Item -LiteralPath $tmpCompatDir -Recurse -Force -ErrorAction SilentlyContinue
+                }
+                if (-not $converted) {
+                    Write-Log "  Unable to locate newer pg_restore helper image to convert 1.16 dump on PostgreSQL $serverVersionNum." -Level "ERROR"
+                }
+            }
             
             if ($genExitCode -ne 0) {
                 & docker exec $Container sh -c "test -f `"$tempMetaFile`" && sed -i 's/\"status\":\"[A-Z_]*\"/\"status\":\"FAILED\"/g' `"$tempMetaFile`" || true" 2>$null | Out-Null
@@ -800,7 +997,15 @@ function Invoke-AtomicPostgresRestore {
 
             # Phase 2: Execute verified SQL in an atomic single transaction
             Write-Log "  PostgreSQL < 17 detected: Phase 2 - Executing validated SQL in atomic single transaction via psql..." -Level "INFO"
-            $applyScript = "set -e -o pipefail; psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction -f `"$tempSqlFile`""
+            $applyScript = if ($isLiveTargetContext) {
+                if ($reconcileSqlB64) {
+                    "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; cat `"$tempSqlFile`"; echo '$reconcileSqlB64' | base64 -d; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                } else {
+                    "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; cat `"$tempSqlFile`"; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                }
+            } else {
+                "set -e -o pipefail; psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction -f `"$tempSqlFile`""
+            }
             
             $execApplyArgs = @("exec")
             if ($Pass) { $execApplyArgs += @("-e", "PGPASSWORD=$Pass") }
@@ -987,7 +1192,9 @@ function Invoke-AtomicPostgresRestore {
     Write-Log "  FK Orphan integrity check [PASS] (0 orphans)" -Level "SUCCESS"
 
     # Step 5: Isolated Physical Attachment Restoration & Path Reconciliation
-    $StagingUploadDir = Join-Path -Path $ProjectRootDir -ChildPath "uploads_staging_${TimestampSuffix}"
+    [string]$UploadScratchBase = if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) { [System.IO.Path]::GetTempPath() } else { Split-Path -Path ([System.IO.Path]::GetFullPath($UploadDir)) -Parent }
+    if ([string]::IsNullOrWhiteSpace($UploadScratchBase)) { $UploadScratchBase = [System.IO.Path]::GetTempPath() }
+    $StagingUploadDir = Join-Path -Path $UploadScratchBase -ChildPath "uploads_staging_${TimestampSuffix}"
     New-Item -Path $StagingUploadDir -ItemType Directory -Force | Out-Null
     [int]$RestoredPhysicalCount = 0
 
@@ -1117,8 +1324,9 @@ function Invoke-AtomicPostgresRestore {
             throw "HARD FAIL: TARGET DATABASE FINGERPRINT REJECTED! Target database [$LiveDbName] has no GMS_INSTALLATION_UUID configured in AppSetting. Fail-closed: Existing environment restore requires a valid installation UUID. NO DATABASE MUTATION OCCURRED."
         }
         [string]$EffectiveExpectedUuid = $ExpectedInstallationUuid
-        if (-not $EffectiveExpectedUuid -and $ManifestData.installationUuid) {
-            $EffectiveExpectedUuid = [string]$ManifestData.installationUuid
+        $manUuidProp = $ManifestData.PSObject.Properties['installationUuid']
+        if (-not $EffectiveExpectedUuid -and $manUuidProp -and $manUuidProp.Value) {
+            $EffectiveExpectedUuid = [string]$manUuidProp.Value
         }
         if (-not $EffectiveExpectedUuid -and ($ActualEnvId -like "*PROD*" -or $ExpectedEnvironmentId -like "*PROD*")) {
             throw "HARD FAIL: Production restore strictly requires an explicit -ExpectedInstallationUuid (or installationUuid in manifest) to prevent restoring onto an unverified target. Refusing unverified target."
@@ -1143,6 +1351,7 @@ function Invoke-AtomicPostgresRestore {
 
         # STRICT PRODUCTION FAULT INJECTION GUARD (FAIL-CLOSED: ZERO PRODUCTION OVERRIDES)
         [string]$EffectiveFaultPhase = if ($FaultInjectionPhase) { $FaultInjectionPhase } else { $env:GMS_FAULT_INJECTION_PHASE }
+        $EffectiveFaultPhaseStored = [string]$EffectiveFaultPhase
         if (-not [string]::IsNullOrWhiteSpace($EffectiveFaultPhase)) {
             # 1. Unconditional rejection of production database identity (NO CI OR DRILL OVERRIDES)
             if ($ActualEnvId -like "*PROD*" -or $LiveDbName -like "*prod*" -or $LiveContainer -like "*prod*") {
@@ -1174,7 +1383,10 @@ function Invoke-AtomicPostgresRestore {
 
     $PreRestoreDbDump = Join-Path -Path $LocalBackupDir -ChildPath "pre_restore_live_db_${TimestampSuffix}.dump"
     Write-Log "  Creating mandatory pre-restore safety dump of Live Production Database ($LiveDbName)..."
-    & docker exec $LiveContainer pg_dump -U $PgUser -d $LiveDbName -F c -f "/tmp/pre_restore_live_db.dump" 2>&1 | Out-Null
+    $preDumpArgs = @("exec")
+    if ($PgPass) { $preDumpArgs += @("-e", "PGPASSWORD=$PgPass") }
+    $preDumpArgs += @($LiveContainer, "pg_dump", "-U", $PgUser, "-d", $LiveDbName, "-F", "c", "-f", "/tmp/pre_restore_live_db.dump")
+    & docker @preDumpArgs 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
         throw "MANDATORY PRE-RESTORE SNAPSHOT FAILED: pg_dump exited with error code $LASTEXITCODE. Live promotion aborted."
     }
@@ -1187,7 +1399,10 @@ function Invoke-AtomicPostgresRestore {
 
     $PromotionPhase = "DURING_DB_PROMOTION"
     Write-Log "  Live Postgres Container [$LiveContainer] detected. Terminating active client connections..."
-    & docker exec $LiveContainer psql -U $PgUser -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$LiveDbName' AND pid <> pg_backend_pid();" 2>&1 | Out-Null
+    $termArgs = @("exec")
+    if ($PgPass) { $termArgs += @("-e", "PGPASSWORD=$PgPass") }
+    $termArgs += @($LiveContainer, "psql", "-U", $PgUser, "-d", "postgres", "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$LiveDbName' AND pid <> pg_backend_pid();")
+    & docker @termArgs 2>&1 | Out-Null
 
     if ($FaultInjectionPhase -eq "DURING_DB_PROMOTION" -or $env:GMS_FAULT_INJECTION_PHASE -eq "DURING_DB_PROMOTION") {
         throw "INJECTED_FAULT: Simulated live pg_restore execution failure during DB promotion."
@@ -1226,14 +1441,70 @@ function Invoke-AtomicPostgresRestore {
     }
     Write-Log "  Live Database Migration verified ($LiveMigCount finished migrations) [PASS]" -Level "SUCCESS"
 
-    # 7b. Atomic Directory Swap for Attachments
+    # 7b. Fail-Closed Pre-Restore Backup + Verified Volume Replacement / Directory Swap (P0-02 / FIX C)
     $PromotionPhase = "DURING_ATTACHMENT_PROMOTION"
-    $PreRestoreUploadsDir = Join-Path -Path $ProjectRootDir -ChildPath "uploads_pre_restore_${TimestampSuffix}"
-    if (Test-Path -Path $UploadDir) {
-        Rename-Item -Path $UploadDir -NewName (Split-Path $PreRestoreUploadsDir -Leaf)
+    $PreRestoreUploadsDir = Join-Path -Path $UploadScratchBase -ChildPath "uploads_pre_restore_${TimestampSuffix}"
+    if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
+        Write-Log "  Resolving verified immutable helper image for network-isolated uploads volume replacement [$UploadsVolumeName]..."
+        $helperImgInfo = Resolve-GmsVerifiedVolumeHelperImage -ContainerName $LiveContainer
+        Write-Log "  Helper image verified: $($helperImgInfo.Ref) (ID: $($helperImgInfo.DigestId)) [network=none]" -Level "INFO"
+
+        # Phase A: Snapshot target named volume BEFORE mutating /vol_target (NO error swallowing!)
+        if ($EffectiveFaultPhaseStored -eq "UPLOADS_BACKUP_FAILED") {
+            throw "INJECTED_FAULT_PRE_MUTATION: Simulated pre-restore backup copy failure on named volume [$UploadsVolumeName]. Target volume untouched."
+        }
+        if ($EffectiveFaultPhaseStored -eq "UPLOADS_DISK_FULL") {
+            throw "INJECTED_FAULT_PRE_MUTATION: Simulated insufficient disk space during pre-restore snapshot of [$UploadsVolumeName]. Target volume untouched."
+        }
+        New-Item -Path $PreRestoreUploadsDir -ItemType Directory -Force | Out-Null
+        $absPreUploads = [System.IO.Path]::GetFullPath($PreRestoreUploadsDir)
+        $absStgUploads = [System.IO.Path]::GetFullPath($StagingUploadDir)
+        Write-Log "  Phase A: Snapshotting existing named volume [$UploadsVolumeName] into verified pre-restore folder ($absPreUploads)..."
+        $bakVerify = Invoke-GmsVolumeVerifiedSync `
+            -HelperImageRef $helperImgInfo.Ref `
+            -SourceSpec $UploadsVolumeName `
+            -DestSpec $absPreUploads `
+            -SimulatePartialDest:($EffectiveFaultPhaseStored -eq "UPLOADS_PARTIAL_BACKUP") `
+            -OperationLabel "Pre-Restore Uploads Snapshot"
+        $PreRestoreUploadsVerified = $true
+        Write-Log "  Pre-restore uploads snapshot 100% verified (files=$($bakVerify.FileCount), inv_sha256=$($bakVerify.InventorySha256)) [PASS]" -Level "SUCCESS"
+
+        # Record durable volume promotion intent before mutating live uploads volume
+        Update-RecoveryLedger -State "UPLOADS_PROMOTING" -Extra @{
+            preRestoreUploadsDir = $absPreUploads
+            preRestoreUploadsInvSha256 = $bakVerify.InventorySha256
+            targetUploadsVolume = $UploadsVolumeName
+        }
+
+        if ($EffectiveFaultPhaseStored -eq "UPLOADS_CRASH_AFTER_MUTATION") {
+            $PromotionPhase = "CRASHED_DURING_ATTACHMENT_PROMOTION"
+            $null = & docker run --rm --network none -v "${UploadsVolumeName}:/vol_target" --entrypoint sh $helperImgInfo.Ref -c "find /vol_target -mindepth 1 -delete" 2>&1
+            throw "INJECTED_CRASH_AFTER_MUTATION: Simulated hard process interruption after target uploads volume mutation began (maintenance freeze & snapshot retained)."
+        }
+        if ($EffectiveFaultPhaseStored -in @("UPLOADS_RESTORE_FAILED", "UPLOADS_COMPENSATION_ROLLBACK_FAILED")) {
+            $null = & docker run --rm --network none -v "${UploadsVolumeName}:/vol_target" --entrypoint sh $helperImgInfo.Ref -c "find /vol_target -mindepth 1 -delete" 2>&1
+            throw "INJECTED_FAULT: Simulated failure after clearing named volume [$UploadsVolumeName] prior to promotion completion."
+        }
+
+        # Phase B: Replace target volume contents ONLY from reconciled staging directory & verify full SHA-256/ownership inventory
+        Write-Log "  Phase B: Promoting verified attachments into [$UploadsVolumeName] with full checksum & ownership parity verification..."
+        $dstVerify = Invoke-GmsVolumeVerifiedSync `
+            -HelperImageRef $helperImgInfo.Ref `
+            -SourceSpec $absStgUploads `
+            -DestSpec $UploadsVolumeName `
+            -ClearDestFirst `
+            -ExpectedOwnerUidGid "1000:1000" `
+            -SimulatePartialDest:($EffectiveFaultPhaseStored -eq "UPLOADS_PARTIAL_COPY") `
+            -OperationLabel "Staging-to-Live Uploads Promotion"
+        Write-Log "  Named volume [$UploadsVolumeName] replacement verified complete (files=$($dstVerify.FileCount), inv_sha256=$($dstVerify.InventorySha256)) [PASS]" -Level "SUCCESS"
+    } else {
+        if (Test-Path -Path $UploadDir) {
+            Rename-Item -Path $UploadDir -NewName (Split-Path $PreRestoreUploadsDir -Leaf)
+            $PreRestoreUploadsVerified = $true
+        }
+        Rename-Item -Path $StagingUploadDir -NewName (Split-Path $UploadDir -Leaf)
+        Write-Log "  Physical attachments directory atomically swapped [PASS]" -Level "SUCCESS"
     }
-    Rename-Item -Path $StagingUploadDir -NewName (Split-Path $UploadDir -Leaf)
-    Write-Log "  Physical attachments directory atomically swapped [PASS]" -Level "SUCCESS"
 
     if ($FaultInjectionPhase -eq "ATTACHMENT_SWAP" -or $env:GMS_FAULT_INJECTION_PHASE -eq "ATTACHMENT_SWAP") {
         throw "INJECTED_FAULT: Simulated attachment promotion failure for DR drill validation."
@@ -1354,11 +1625,15 @@ function Invoke-AtomicPostgresRestore {
     [string]$resetVal = ""
     try {
         $resetRaw = if ($PgPass) {
-            & docker exec -e "PGPASSWORD=$PgPass" $LiveContainer psql -U $PgUser -d $LiveDbName -v ON_ERROR_STOP=1 -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED'; SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
+            & docker exec -e "PGPASSWORD=$PgPass" $LiveContainer psql -U $PgUser -d $LiveDbName -v ON_ERROR_STOP=1 -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
         } else {
-            & docker exec $LiveContainer psql -U $PgUser -d $LiveDbName -v ON_ERROR_STOP=1 -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED'; SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
+            & docker exec $LiveContainer psql -U $PgUser -d $LiveDbName -v ON_ERROR_STOP=1 -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
         }
-        $resetVal = if ($resetRaw) { ([string]($resetRaw | Out-String)).Trim() } else { "" }
+        if ($LASTEXITCODE -ne 0) {
+            throw "psql exited with code $LASTEXITCODE during postcondition reset: $($resetRaw | Out-String)"
+        }
+        $resetLines = @((($resetRaw | Out-String) -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+        $resetVal = if ($resetLines.Count -gt 0) { [string]$resetLines[-1] } else { "" }
     } catch {
         throw "CRITICAL SECURITY POSTCONDITION EXCEPTION: Failed executing auto-reset query for GMS_RESTORE_ALLOWED: $_"
     }
@@ -1380,7 +1655,7 @@ function Invoke-AtomicPostgresRestore {
         restoreTimestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
         status = $VerdictStatus
         verifiedDumpHash = $ActualDumpHash
-        verifiedAttachmentArchiveHash = if ($AttArchivePath) { (Get-FileHash -Path $AttArchivePath -Algorithm SHA256).Hash.ToLower() } else { null }
+        verifiedAttachmentArchiveHash = if ($AttArchivePath) { (Get-FileHash -Path $AttArchivePath -Algorithm SHA256).Hash.ToLower() } else { $null }
         securityPostconditionsVerified = @{
             restoreGateResetToFalse = ($resetVal -eq "FALSE")
             trafficFrozenInMaintenance = $true
@@ -1450,12 +1725,36 @@ function Invoke-AtomicPostgresRestore {
             }
         }
         if (-not [string]::IsNullOrWhiteSpace($PreRestoreUploadsDir) -and (Test-Path -Path $PreRestoreUploadsDir)) {
-            try {
-                if (Test-Path -Path $UploadDir) { Remove-Item -Path $UploadDir -Recurse -Force -ErrorAction SilentlyContinue }
-                Rename-Item -Path $PreRestoreUploadsDir -NewName (Split-Path $UploadDir -Leaf)
-                Write-Log "  Uploads directory successfully reverted to pre-restore snapshot." -Level "SUCCESS"
-            } catch {
-                Write-Log "  CRITICAL ROLLBACK ERROR: Uploads directory rollback failed: $_" -Level "ERROR"
+            if ($PromotionPhase -eq "CRASHED_DURING_ATTACHMENT_PROMOTION") {
+                Write-Log "  [CRASH SIMULATION] Preserving pre-restore snapshot [$PreRestoreUploadsDir] & maintenance freeze without compensation rollback." -Level "WARN"
+            } elseif (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName) -and -not $PreRestoreUploadsVerified) {
+                Write-Log "  [FAIL-CLOSED PROTECTION] Phase A pre-restore snapshot was incomplete or unverified; named volume [$UploadsVolumeName] was NOT mutated and partial snapshot will NOT be restored over it." -Level "WARN"
+            } else {
+                try {
+                    if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
+                        $rbHelperImg = Resolve-GmsVerifiedVolumeHelperImage -ContainerName $LiveContainer
+                        $absPreUploads = [System.IO.Path]::GetFullPath($PreRestoreUploadsDir)
+                        if ($EffectiveFaultPhaseStored -eq "UPLOADS_COMPENSATION_ROLLBACK_FAILED") {
+                            throw "INJECTED_FAULT: Simulated compensation rollback failure while restoring named volume [$UploadsVolumeName]."
+                        }
+                        $rbVolVerify = Invoke-GmsVolumeVerifiedSync `
+                            -HelperImageRef $rbHelperImg.Ref `
+                            -SourceSpec $absPreUploads `
+                            -DestSpec $UploadsVolumeName `
+                            -ClearDestFirst `
+                            -OperationLabel "Compensating Named-Volume Uploads Rollback"
+                        $UploadsRollbackSucceeded = $true
+                        Write-Log "  Named volume [$UploadsVolumeName] reverted & verified against pre-restore snapshot (files=$($rbVolVerify.FileCount), inv_sha256=$($rbVolVerify.InventorySha256))." -Level "SUCCESS"
+                    } else {
+                        if (Test-Path -Path $UploadDir) { Remove-Item -Path $UploadDir -Recurse -Force -ErrorAction Stop }
+                        Rename-Item -Path $PreRestoreUploadsDir -NewName (Split-Path $UploadDir -Leaf)
+                        $UploadsRollbackSucceeded = $true
+                        Write-Log "  Uploads directory successfully reverted to pre-restore snapshot." -Level "SUCCESS"
+                    }
+                } catch {
+                    $UploadsRollbackSucceeded = $false
+                    Write-Log "  CRITICAL ROLLBACK ERROR: Compensating uploads rollback FAILED: $_ (Maintenance freeze remains ACTIVE; snapshot retained at $PreRestoreUploadsDir)" -Level "ERROR"
+                }
             }
         }
     }
@@ -1467,6 +1766,7 @@ function Invoke-AtomicPostgresRestore {
         restoreTimestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
         status = "FAILED"
         promotionPhase = $PromotionPhase
+        uploadsRollbackSucceeded = $UploadsRollbackSucceeded
         error = $_.ToString()
     }
     $EvidenceJson = $EvidenceObj | ConvertTo-Json -Compress
@@ -1497,11 +1797,12 @@ function Invoke-AtomicPostgresRestore {
     if (-not [string]::IsNullOrWhiteSpace($LiveContainerId)) {
         try {
             $resetRawFinally = if ($PgPass) {
-                & docker exec -e "PGPASSWORD=$PgPass" $LiveContainer psql -U $PgUser -d $LiveDbName -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED'; SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
+                & docker exec -e "PGPASSWORD=$PgPass" $LiveContainer psql -U $PgUser -d $LiveDbName -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
             } else {
-                & docker exec $LiveContainer psql -U $PgUser -d $LiveDbName -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED'; SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
+                & docker exec $LiveContainer psql -U $PgUser -d $LiveDbName -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
             }
-            [string]$resetValFinally = ($resetRawFinally | Out-String).Trim()
+            $resetFinallyLines = @((($resetRawFinally | Out-String) -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+            [string]$resetValFinally = if ($resetFinallyLines.Count -gt 0) { [string]$resetFinallyLines[-1] } else { "" }
             if ($resetValFinally -eq "FALSE") {
                 Write-Log "Safety reset of GMS_RESTORE_ALLOWED to FALSE confirmed in finally block." -Level "INFO"
             }
@@ -1514,6 +1815,13 @@ function Invoke-AtomicPostgresRestore {
         & docker rm -f $StagingContainer 2>&1 | Out-Null
     }
 
+    if (-not [string]::IsNullOrWhiteSpace($StagingUploadDir) -and (Test-Path -Path $StagingUploadDir)) {
+        Remove-Item -Path $StagingUploadDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if ($RestoreSucceeded -and -not [string]::IsNullOrWhiteSpace($UploadsVolumeName) -and -not [string]::IsNullOrWhiteSpace($PreRestoreUploadsDir) -and (Test-Path -Path $PreRestoreUploadsDir)) {
+        Remove-Item -Path $PreRestoreUploadsDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+
     if ($script:RecoveryLockStream -ne $null) {
         try {
             $script:RecoveryLockStream.Close()
@@ -1523,13 +1831,9 @@ function Invoke-AtomicPostgresRestore {
         Remove-Item -Path $LockFilePath -Force -ErrorAction SilentlyContinue
     }
 
-    if ($script:StandaloneDeployLockStream -ne $null) {
-        try {
-            $script:StandaloneDeployLockStream.Close()
-            $script:StandaloneDeployLockStream.Dispose()
-        } catch {}
-        $script:StandaloneDeployLockStream = $null
-        Remove-Item -Path $SharedDeployLockPath -Force -ErrorAction SilentlyContinue
+    if ($script:StandaloneDeployLockHandle -ne $null) {
+        Exit-GmsDeploymentLock -LockHandle $script:StandaloneDeployLockHandle
+        $script:StandaloneDeployLockHandle = $null
     }
 }
 

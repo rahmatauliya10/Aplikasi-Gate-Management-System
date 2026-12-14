@@ -3,6 +3,7 @@ import {
   DatabaseBackupService,
   createSanitizingTransformStream,
   executeStreamingRestorePipeline,
+  parsePostgresConnectionUrl,
   StreamingChildProcessLike,
 } from './database-backup.service';
 import { PrismaService } from '../prisma/prisma.service';
@@ -631,6 +632,45 @@ describe('DatabaseBackupService', () => {
         process.env.BACKUP_DATABASE_URL = origBackupUrl;
       } else {
         delete process.env.BACKUP_DATABASE_URL;
+      }
+    });
+
+    it('should decode percent-encoded reserved characters (@, %, #, :, /, +, =) in database URL credentials for pg_dump and pg_restore (FIX D)', async () => {
+      const rawUser = 'gms_bkp@org';
+      const rawPass = 'P@ss%w#rd:1/2+3=';
+      const encodedUrl = `postgresql://${encodeURIComponent(rawUser)}:${encodeURIComponent(rawPass)}@pg-host:5433/gms_db?schema=public`;
+
+      const parsed = parsePostgresConnectionUrl(encodedUrl);
+      expect(parsed).toEqual({
+        host: 'pg-host',
+        port: '5433',
+        dbName: 'gms_db',
+        username: rawUser,
+        password: rawPass,
+      });
+
+      const origNodeEnv = process.env.NODE_ENV;
+      const origBackupUrl = process.env.BACKUP_DATABASE_URL;
+      process.env.NODE_ENV = 'production';
+      process.env.BACKUP_DATABASE_URL = encodedUrl;
+      try {
+        await service.runAutomatedScheduledBackup(
+          'MANUAL_PRE_UPDATE',
+          mockAdminUser,
+        );
+        const pgDumpCall = mockExecFile.mock.calls.find(
+          (call) => call[0] === 'pg_dump',
+        );
+        expect(pgDumpCall).toBeDefined();
+        expect(pgDumpCall![1]).toContain(`--username=${rawUser}`);
+        expect(pgDumpCall![2].env.PGPASSWORD).toBe(rawPass);
+      } finally {
+        process.env.NODE_ENV = origNodeEnv;
+        if (origBackupUrl !== undefined) {
+          process.env.BACKUP_DATABASE_URL = origBackupUrl;
+        } else {
+          delete process.env.BACKUP_DATABASE_URL;
+        }
       }
     });
   });

@@ -10,6 +10,7 @@ describe('Dual-Runtime Adapter & FMS-SKD Smart App Control Contracts', () => {
   it('should provide all required dual-runtime modules, schemas, entry points, and runbooks', () => {
     const requiredFiles = [
       path.join(scriptsDir, 'Update-GMS.ps1'),
+      path.join(scriptsDir, 'verify-release-integrity.ps1'),
       path.join(runtimeDir, 'Gms.Runtime.Common.psm1'),
       path.join(runtimeDir, 'Gms.Runtime.Compose.psm1'),
       path.join(runtimeDir, 'Gms.Runtime.DockerCli.psm1'),
@@ -69,7 +70,32 @@ describe('Dual-Runtime Adapter & FMS-SKD Smart App Control Contracts', () => {
       path.join(scriptsDir, 'gms-production-restore.ps1'),
       'utf8',
     );
-    expect(restoreContent).toContain('deployment.lock');
+    expect(restoreContent).toContain('Enter-GmsDeploymentLock');
+    expect(restoreContent).toContain('Exit-GmsDeploymentLock');
+    expect(restoreContent).toContain('UploadsVolumeName');
     expect(restoreContent).toContain('ManagedByOrchestrator');
+  });
+
+  it('should enforce cryptographic gh attestation verify fail-closed with zero REST or unverified JSON fallback', () => {
+    const verifierContent = fs.readFileSync(
+      path.join(scriptsDir, 'verify-release-integrity.ps1'),
+      'utf8',
+    );
+    expect(verifierContent).toContain('attestation');
+    expect(verifierContent).toContain('--signer-workflow');
+    expect(verifierContent).toContain('--source-digest');
+    expect(verifierContent).toContain('--deny-self-hosted-runners');
+    expect(verifierContent).toContain('Get-AuthenticodeSignature');
+    expect(verifierContent).toContain('sourceRepositoryDigest');
+    expect(verifierContent).toContain('buildSignerURI');
+    expect(verifierContent).toContain('AllowApprovedCustomTrustedRoot');
+    expect(verifierContent).toContain('ExpectedCustomTrustedRootSha256');
+    expect(verifierContent).toContain(
+      'Auto-trusting bundle-colocated trust roots is strictly prohibited',
+    );
+    expect(verifierContent).not.toMatch(/Invoke-RestMethod/i);
+    expect(verifierContent).not.toMatch(
+      /api\.github\.com\/repos\/.*\/attestations/i,
+    );
   });
 });

@@ -297,6 +297,7 @@ jobs:
           sha256sum artifacts/sbom/frontend-sbom.cdx.json > artifacts/sbom/frontend-sbom.cdx.json.sha256
 
       - name: Generate GitHub Artifact Attestation for Pushed Images
+        id: attest_backend
         uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
         with:
           subject-name: ${{ env.IMAGE_BACKEND }}
@@ -304,6 +305,7 @@ jobs:
           push-to-registry: true
 
       - name: Generate GitHub Artifact Attestation for Migrator Image
+        id: attest_migrator
         uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
         with:
           subject-name: ${{ env.IMAGE_MIGRATOR }}
@@ -311,11 +313,24 @@ jobs:
           push-to-registry: true
 
       - name: Generate GitHub Artifact Attestation for Frontend Image
+        id: attest_frontend
         uses: actions/attest-build-provenance@c074443f1aee8d4aeeae555aebba3282517141b2 # v2.2.3
         with:
           subject-name: ${{ env.IMAGE_FRONTEND }}
           subject-digest: ${{ env.FRONTEND_DIGEST }}
           push-to-registry: true
+
+      - name: Archive Cryptographic Sigstore Attestation Bundles Into Release Proof
+        env:
+          BUNDLE_BACKEND: ${{ steps.attest_backend.outputs.bundle-path }}
+          BUNDLE_MIGRATOR: ${{ steps.attest_migrator.outputs.bundle-path }}
+          BUNDLE_FRONTEND: ${{ steps.attest_frontend.outputs.bundle-path }}
+        run: |
+          set -Eeuo pipefail
+          mkdir -p artifacts/release-proof/attestations
+          cp "$BUNDLE_BACKEND" artifacts/release-proof/attestations/backend.attestation.jsonl
+          cp "$BUNDLE_MIGRATOR" artifacts/release-proof/attestations/migrator.attestation.jsonl
+          cp "$BUNDLE_FRONTEND" artifacts/release-proof/attestations/frontend.attestation.jsonl
 
       - name: Emit Fresh Production Release Manifest & Verify End-to-End Provenance
         env:
@@ -500,6 +515,20 @@ jobs:
             Write-Error "generate-release-checksums.ps1 failed with exit code $LASTEXITCODE"
             exit $LASTEXITCODE
           }
+          & ./scripts/verify-release-integrity.ps1 `
+            -TargetReleaseSha $env:RELEASE_SHA `
+            -WorkspaceRoot (Get-Location).Path `
+            -ChecksumsPath "artifacts/release-proof/RELEASE_CHECKSUMS.sha256" `
+            -ProvenanceManifestPath "artifacts/release-proof/release_manifest_provenance.json" `
+            -ReleaseManifestPath "artifacts/release-proof/release_manifest.json" `
+            -RuntimeSpecPath "deploy/runtime/gms-localbackup.runtime.json" `
+            -AttestationEvidenceDir "artifacts/release-proof/attestations" `
+            -RequireManifest `
+            -VerifyAttestation
+          if ($LASTEXITCODE -ne 0) {
+            Write-Error "verify-release-integrity.ps1 failed cryptographic release & attestation gate (exit $LASTEXITCODE)"
+            exit $LASTEXITCODE
+          }
 
       - name: Promote Stable Pointers Post-Verification & Post-Attestation
         env:
@@ -590,9 +619,8 @@ jobs:
             REF="${pair%%|*}"
             REPO="${pair##*|}"
             for TAG in latest stable; do
-              if docker tag "$REF" "${REPO}:${TAG}" && docker push "${REPO}:${TAG}"; then
-                PROMOTED_LIST+=("${REPO}|${TAG}")
-              else
+              PROMOTED_LIST+=("${REPO}|${TAG}")
+              if ! (docker tag "$REF" "${REPO}:${TAG}" && docker push "${REPO}:${TAG}"); then
                 PROMOTION_OK=false
                 break 2
               fi
