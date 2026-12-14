@@ -807,13 +807,15 @@ function Write-GmsRuntimeLedger {
 
     $effOpId = if ($OperationId) { $OperationId } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['operationId'] -and $prior.operationId) { [string]$prior.operationId } else { [System.Guid]::NewGuid().ToString('N') }
     $effPrevSha = if ($PreviousReleaseSha) { $PreviousReleaseSha } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['previousReleaseSha']) { [string]$prior.previousReleaseSha } else { '' }
+    $effTgtTag = if ($TargetReleaseTag) { $TargetReleaseTag } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['targetReleaseTag']) { [string]$prior.targetReleaseTag } else { '' }
     $effPrevDig = if ($PreviousDigests) { $PreviousDigests } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['previousDigests']) { ConvertFrom-GmsHashtable -InputObject $prior.previousDigests } else { $null }
     $effTgtDig = if ($TargetDigests) { $TargetDigests } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['targetDigests']) { ConvertFrom-GmsHashtable -InputObject $prior.targetDigests } else { $null }
     $effRbMan = if ($RollbackManifestPath) { $RollbackManifestPath } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['rollbackManifestPath']) { [string]$prior.rollbackManifestPath } else { '' }
     $effSnap = if ($SnapshotPath) { $SnapshotPath } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['snapshotPath']) { [string]$prior.snapshotPath } else { '' }
+    $effSpecPath = if (-not [string]::IsNullOrWhiteSpace($RuntimeSpecPath)) { [System.IO.Path]::GetFullPath($RuntimeSpecPath) } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['runtimeSpecPath'] -and $prior.runtimeSpecPath) { [string]$prior.runtimeSpecPath } else { '' }
     $effInstallUuid = if (-not [string]::IsNullOrWhiteSpace($DbInstallationUuid)) { $DbInstallationUuid.Trim() } elseif ($null -ne $prior -and $prior.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$prior.dbInstallationUuid)) { [string]$prior.dbInstallationUuid } else { '' }
 
-    $specSha = Get-GmsFileSha256Safe -FilePath $RuntimeSpecPath
+    $specSha = Get-GmsFileSha256Safe -FilePath $effSpecPath
     if (-not $specSha -and $isPriorIncomplete -and $prior.PSObject.Properties['runtimeSpecSha256']) { $specSha = [string]$prior.runtimeSpecSha256 }
     $rbManSha = Get-GmsFileSha256Safe -FilePath $effRbMan
     if (-not $rbManSha -and $isPriorIncomplete -and $prior.PSObject.Properties['rollbackManifestSha256']) { $rbManSha = [string]$prior.rollbackManifestSha256 }
@@ -829,10 +831,11 @@ function Write-GmsRuntimeLedger {
         pid                    = $PID
         stateRoot              = [System.IO.Path]::GetFullPath($WorkspaceRoot)
         previousReleaseSha     = $effPrevSha
-        targetReleaseTag       = $TargetReleaseTag
+        targetReleaseTag       = $effTgtTag
         previousDigests        = $effPrevDig
         targetDigests          = $effTgtDig
         runtimeMode            = $RuntimeMode
+        runtimeSpecPath        = $effSpecPath
         runtimeSpecSha256      = $specSha
         rollbackManifestPath   = $effRbMan
         rollbackManifestSha256 = $rbManSha
@@ -897,6 +900,136 @@ function Get-GmsRuntimeLedger {
         return (Get-Content -LiteralPath $ledgerPath -Raw -Encoding UTF8 | ConvertFrom-Json)
     } catch {
         throw "CRITICAL LEDGER CORRUPTION: Unable to parse runtime ledger '$ledgerPath': $($_.Exception.Message)"
+    }
+}
+
+function Assert-GmsRecoveryLedgerBinding {
+    param(
+        [Parameter(Mandatory = $true)]$Ledger,
+        [Parameter(Mandatory = $true)][string]$RuntimeSpecPath,
+        [Parameter(Mandatory = $false)][string]$OperatorPreviousReleaseTag = '',
+        [Parameter(Mandatory = $false)][string]$OperatorPreviousBackendDigest = '',
+        [Parameter(Mandatory = $false)][string]$OperatorPreviousFrontendDigest = '',
+        [Parameter(Mandatory = $false)][string]$OperatorPreviousMigratorDigest = '',
+        [Parameter(Mandatory = $false)][string]$OperatorRollbackManifestPath = '',
+        [Parameter(Mandatory = $false)][string]$OperatorExpectedInstallationUuid = ''
+    )
+    if ($null -eq $Ledger) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Runtime recovery ledger is missing."
+    }
+    $ledgerOpId = if ($Ledger.PSObject.Properties['operationId']) { [string]$Ledger.operationId } else { '' }
+    if ([string]::IsNullOrWhiteSpace($ledgerOpId)) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Recovery ledger is missing mandatory 'operationId'."
+    }
+
+    # 1. Runtime specification checksum MUST exist on ledger and match active runtime spec on disk
+    $ledgerSpecHash = if ($Ledger.PSObject.Properties['runtimeSpecSha256']) { [string]$Ledger.runtimeSpecSha256 } else { '' }
+    if ([string]::IsNullOrWhiteSpace($ledgerSpecHash) -or $ledgerSpecHash -notmatch '^[a-fA-F0-9]{64}$') {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Recovery ledger missing valid 'runtimeSpecSha256' checksum."
+    }
+    if ([string]::IsNullOrWhiteSpace($RuntimeSpecPath) -or -not (Test-Path -LiteralPath $RuntimeSpecPath -PathType Leaf)) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Runtime specification '$RuntimeSpecPath' missing during recovery."
+    }
+    $actualSpecHash = Get-GmsFileSha256Safe -FilePath $RuntimeSpecPath
+    if ($actualSpecHash -ne $ledgerSpecHash.ToLowerInvariant()) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Runtime specification SHA-256 mismatch against ledger (Ledger='$ledgerSpecHash', Actual='$actualSpecHash' at '$RuntimeSpecPath')."
+    }
+
+    # 2. Previous release SHA MUST exist on ledger, cannot be mutable stable/latest, and operator override cannot diverge
+    $ledgerPrevSha = if ($Ledger.PSObject.Properties['previousReleaseSha']) { [string]$Ledger.previousReleaseSha } else { '' }
+    if ([string]::IsNullOrWhiteSpace($ledgerPrevSha) -or $ledgerPrevSha -in @('stable', 'latest')) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Recovery ledger previousReleaseSha ('$ledgerPrevSha') is missing or uses prohibited mutable tag."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OperatorPreviousReleaseTag)) {
+        if ($OperatorPreviousReleaseTag -in @('stable', 'latest')) {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Mutable fallback tag '$OperatorPreviousReleaseTag' is strictly forbidden during recovery."
+        }
+        if ($OperatorPreviousReleaseTag -ne $ledgerPrevSha) {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Operator -PreviousReleaseTag '$OperatorPreviousReleaseTag' mismatches durable ledger previousReleaseSha '$ledgerPrevSha'."
+        }
+    }
+
+    # 3. Previous immutable digests MUST exist in ledger and reject any mismatched operator override
+    $resolvedDigs = @{}
+    foreach ($svc in @('backend', 'frontend', 'migrator')) {
+        $lDig = if ($Ledger.PSObject.Properties['previousDigests'] -and $Ledger.previousDigests -and $Ledger.previousDigests.PSObject.Properties[$svc]) { [string]$Ledger.previousDigests.$svc } else { '' }
+        if ([string]::IsNullOrWhiteSpace($lDig) -or $lDig -notmatch '^sha256:[a-fA-F0-9]{64}$') {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Recovery ledger missing valid immutable previousDigests.$svc ('$lDig')."
+        }
+        $resolvedDigs[$svc] = $lDig
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OperatorPreviousBackendDigest) -and $OperatorPreviousBackendDigest -ne $resolvedDigs['backend']) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Operator -PreviousBackendDigest '$OperatorPreviousBackendDigest' mismatches ledger '$($resolvedDigs['backend'])'."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OperatorPreviousFrontendDigest) -and $OperatorPreviousFrontendDigest -ne $resolvedDigs['frontend']) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Operator -PreviousFrontendDigest '$OperatorPreviousFrontendDigest' mismatches ledger '$($resolvedDigs['frontend'])'."
+    }
+    if (-not [string]::IsNullOrWhiteSpace($OperatorPreviousMigratorDigest) -and $OperatorPreviousMigratorDigest -ne $resolvedDigs['migrator']) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Operator -PreviousMigratorDigest '$OperatorPreviousMigratorDigest' mismatches ledger '$($resolvedDigs['migrator'])'."
+    }
+
+    # 4. Rollback snapshot integrity check when snapshot recorded on ledger
+    $ledgerSnapPath = if ($Ledger.PSObject.Properties['snapshotPath']) { [string]$Ledger.snapshotPath } else { '' }
+    $ledgerSnapSha = if ($Ledger.PSObject.Properties['snapshotSha256']) { [string]$Ledger.snapshotSha256 } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($ledgerSnapPath)) {
+        if ([string]::IsNullOrWhiteSpace($ledgerSnapSha) -or $ledgerSnapSha -notmatch '^[a-fA-F0-9]{64}$') {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Recovery ledger snapshotPath '$ledgerSnapPath' is missing valid snapshotSha256."
+        }
+        if (-not (Test-Path -LiteralPath $ledgerSnapPath -PathType Leaf)) {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Rollback snapshot '$ledgerSnapPath' referenced by ledger is missing on disk."
+        }
+        $actualSnapSha = Get-GmsFileSha256Safe -FilePath $ledgerSnapPath
+        if ($actualSnapSha -ne $ledgerSnapSha.ToLowerInvariant()) {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Rollback snapshot SHA-256 mismatch (Ledger='$ledgerSnapSha', Actual='$actualSnapSha')."
+        }
+    }
+
+    # 5. DB Installation UUID mismatch rejection
+    $ledgerUuid = if ($Ledger.PSObject.Properties['dbInstallationUuid']) { [string]$Ledger.dbInstallationUuid } else { '' }
+    if (-not [string]::IsNullOrWhiteSpace($OperatorExpectedInstallationUuid) -and -not [string]::IsNullOrWhiteSpace($ledgerUuid) -and ($OperatorExpectedInstallationUuid -ne $ledgerUuid)) {
+        throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Operator -ExpectedInstallationUuid '$OperatorExpectedInstallationUuid' mismatches ledger dbInstallationUuid '$ledgerUuid'."
+    }
+
+    # 6. Post-migration rollback manifest checksum + path binding
+    $resolvedRbManifest = if ($Ledger.PSObject.Properties['rollbackManifestPath']) { [string]$Ledger.rollbackManifestPath } else { '' }
+    $ledgerRbSha = if ($Ledger.PSObject.Properties['rollbackManifestSha256']) { [string]$Ledger.rollbackManifestSha256 } else { '' }
+    $migStarted = ($Ledger.PSObject.Properties['migrationStarted'] -and [bool]$Ledger.migrationStarted)
+    if ($migStarted) {
+        if ([string]::IsNullOrWhiteSpace($resolvedRbManifest) -or -not (Test-Path -LiteralPath $resolvedRbManifest -PathType Leaf)) {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): migrationStarted=true, but backup rollback manifest '$resolvedRbManifest' is missing! Maintenance freeze preserved and writers remain stopped."
+        }
+        if (-not [string]::IsNullOrWhiteSpace($OperatorRollbackManifestPath)) {
+            $normOpMan = [System.IO.Path]::GetFullPath($OperatorRollbackManifestPath)
+            $normLedMan = [System.IO.Path]::GetFullPath($resolvedRbManifest)
+            if ($normOpMan -ne $normLedMan) {
+                throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Operator -RollbackManifestPath '$normOpMan' mismatches durable ledger rollbackManifestPath '$normLedMan'."
+            }
+        }
+        if ([string]::IsNullOrWhiteSpace($ledgerRbSha) -or $ledgerRbSha -notmatch '^[a-fA-F0-9]{64}$') {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): migrationStarted=true, but rollbackManifestSha256 is missing/invalid in recovery ledger (fail-closed against unverified manifest)."
+        }
+        try {
+            [void](Get-Content -LiteralPath $resolvedRbManifest -Raw -Encoding UTF8 | ConvertFrom-Json)
+        } catch {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Rollback manifest '$resolvedRbManifest' is unreadable/corrupt: $($_.Exception.Message)."
+        }
+        $actualRbSha = Get-GmsFileSha256Safe -FilePath $resolvedRbManifest
+        if ($actualRbSha -ne $ledgerRbSha.ToLowerInvariant()) {
+            throw "CRITICAL RECOVERY HARD STOP (P0-04 / FIX G): Rollback manifest SHA-256 mismatch (Expected='$ledgerRbSha', Actual='$actualRbSha'). Maintenance freeze preserved."
+        }
+    }
+
+    return [PSCustomObject]@{
+        OperationId            = $ledgerOpId
+        PreviousReleaseSha     = $ledgerPrevSha
+        PreviousBackendDigest  = $resolvedDigs['backend']
+        PreviousFrontendDigest = $resolvedDigs['frontend']
+        PreviousMigratorDigest = $resolvedDigs['migrator']
+        RollbackManifestPath   = $resolvedRbManifest
+        DbInstallationUuid     = $ledgerUuid
+        RuntimeSpecSha256      = $ledgerSpecHash
+        MigrationStarted       = [bool]$migStarted
+        MutationStarted        = ($Ledger.PSObject.Properties['mutationStarted'] -and [bool]$Ledger.mutationStarted)
     }
 }
 
@@ -1312,6 +1445,7 @@ Export-ModuleMember -Function @(
     'Test-GmsActiveOperationFreeze',
     'Write-GmsRuntimeLedger',
     'Get-GmsRuntimeLedger',
+    'Assert-GmsRecoveryLedgerBinding',
     'Clear-GmsRuntimeLedger',
     'Set-GmsActiveReleasePointer',
     'Protect-GmsRestrictedFileAcl',

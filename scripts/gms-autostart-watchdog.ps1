@@ -31,6 +31,12 @@ param(
     [string]$StateRoot = "",
 
     [Parameter(Mandatory=$false)]
+    [string]$ActiveReleasePointerPath = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$ActiveReleaseManifestPath = "",
+
+    [Parameter(Mandatory=$false)]
     [switch]$VerifyOnlyFromOrchestrator,
 
     [Parameter(Mandatory=$false)]
@@ -267,11 +273,19 @@ try {
 
         if (-not $VerifyOnlyFromOrchestrator) {
             Write-SanitizedLog -Message "Checking stopped GMS Production containers in DockerCli cold-boot recovery mode..." -Level "INFO"
-            $releaseManifestPath = Join-Path $EffectiveStateRoot "deploy\releases\stable.json"
+            $releaseManifestPath = if (-not [string]::IsNullOrWhiteSpace($ActiveReleaseManifestPath)) {
+                [System.IO.Path]::GetFullPath($ActiveReleaseManifestPath)
+            } else {
+                Join-Path $EffectiveStateRoot "deploy\releases\stable.json"
+            }
             if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
                 $releaseManifestPath = Join-Path $EffectiveStateRoot "deploy\release_manifest.json"
             }
-            $activePointerPath = Join-Path $EffectiveStateRoot "state\active-release.json"
+            $activePointerPath = if (-not [string]::IsNullOrWhiteSpace($ActiveReleasePointerPath)) {
+                [System.IO.Path]::GetFullPath($ActiveReleasePointerPath)
+            } else {
+                Join-Path $EffectiveStateRoot "state\active-release.json"
+            }
 
             $pgIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres' -IncludeStopped)
             $pgRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres')

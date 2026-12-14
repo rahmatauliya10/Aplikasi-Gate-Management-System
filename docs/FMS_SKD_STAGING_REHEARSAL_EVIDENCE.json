@@ -1,6 +1,6 @@
 {
-  "rehearsalId": "e489e4",
-  "executedAtUtc": "2026-12-14T02:39:23.9953648Z",
+  "rehearsalId": "40d7e1",
+  "executedAtUtc": "2026-12-14T08:59:41.8337539Z",
   "runtimeMode": "DockerCli",
   "hostEnvironment": {
     "osCaption": "Microsoft Windows 11 Pro",
@@ -26,16 +26,16 @@
     "targetMigrator": "ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06"
   },
   "isolationScope": {
-    "projectName": "gms_fmsskd_stg_e489e4",
+    "projectName": "gms_fmsskd_stg_40d7e1",
     "httpPort": 18080,
     "volumes": [
-      "gms_fmsskd_stg_e489e4_pgdata",
-      "gms_fmsskd_stg_e489e4_audit_logs",
-      "gms_fmsskd_stg_e489e4_uploads",
-      "gms_fmsskd_stg_e489e4_backups_local",
-      "gms_fmsskd_stg_e489e4_backups_nas"
+      "gms_fmsskd_stg_40d7e1_pgdata",
+      "gms_fmsskd_stg_40d7e1_audit_logs",
+      "gms_fmsskd_stg_40d7e1_uploads",
+      "gms_fmsskd_stg_40d7e1_backups_local",
+      "gms_fmsskd_stg_40d7e1_backups_nas"
     ],
-    "splitMigMount": "C:\\Users\\PLANT03\\AppData\\Local\\Temp\\gms_fmsskd_stg_e489e4\\backups\\local",
+    "splitMigMount": "C:\\Users\\PLANT03\\AppData\\Local\\Temp\\gms_fmsskd_stg_40d7e1\\backups\\local",
     "prodUntouched": true
   },
   "stages": {
@@ -45,12 +45,12 @@
       "nginxImage": "nginx@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a616aa470620e5b46",
       "backendImage": "ghcr.io/rahmatauliya10/gms-backend@sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c",
       "leastPrivilegeCheck": true,
-      "preservedPostgresId": "1f55c858a5525d8d53120ca3adf3dfdf4078d4e98c6e6df992860be035aa426c",
-      "preservedNginxId": "6c4e72161c7d03ba3540092f5198dbdbd4ef17ae93704c5292a1fff7a92219ee"
+      "preservedPostgresId": "8b0b9bfe929102dc72fd0bb504c82f53892c61c795878d4039566e88e7d6aee1",
+      "preservedNginxId": "6c003f5e5ea749b8b290f3faa16156b5e4a41aeb02324873f57a9bb8327ec2b9"
     },
     "preflightAndPlan": {
       "passed": true,
-      "durationMs": 16429,
+      "durationMs": 25680,
       "containerMutated": false,
       "httpDowntimeMs": 0
     },
@@ -62,37 +62,50 @@
     },
     "forwardDeploymentAndE2E": {
       "passed": true,
-      "totalDurationMs": 80787,
-      "measuredHttpDownMs": 36262,
-      "httpProbeFailures": 14,
-      "totalHttpProbes": 58,
+      "totalDurationMs": 109273,
+      "measuredHttpDownMs": 43251,
+      "httpProbeFailures": 15,
+      "totalHttpProbes": 80,
       "postgresPreserved": true,
       "nginxPreserved": true,
       "internalPortsOnly": true,
       "activeReleaseGitSha": "f56a1dd69571b7ee7adbeccc26b56161acb623d7",
       "smokeVerdict": "PASSED",
-      "signedPredeployBackup": "BKP-2026-12-14T02-41-14-656Z",
+      "signedPredeployBackup": "BKP-2026-12-14T09-02-39-744Z",
       "leastPrivilegeAfterMig": true,
       "fullStackGbbGspGbjE2E": true,
       "snapshotSanitized": true
     },
     "orchestratorRollbackTo8050dc6": {
       "passed": true,
-      "totalDurationMs": 97457,
-      "measuredHttpDownMs": 61441,
-      "httpProbeFailures": 21,
+      "totalDurationMs": 152097,
+      "measuredHttpDownMs": 95620,
+      "httpProbeFailures": 33,
       "forwardSchemaUndone": true,
       "baselineDataIntact": true,
       "uploadsVolRestored": true,
       "postgresPreserved": true,
       "nginxPreserved": true
     },
+    "automaticFailureTriggeredRollbacks": {
+      "passed": true,
+      "failedMigrationAutoRollback": true,
+      "failedBackendStartupRollback": true,
+      "failedAuthSmokeAutoRollback": true
+    },
     "watchdogAndInterruptedRecovery": {
       "interruptedMissingManifestHardStop": true,
       "watchdogBlockedDuringFreeze": true,
       "watchdogColdBootRecovered": true,
-      "coldBootRecoveryMs": 17771,
+      "watchdogMissingContainerRecovered": true,
+      "coldBootRecoveryMs": 30227,
       "postRecoveryHttpStatus": 200
+    },
+    "fiveImageArchiveRestoreDrill": {
+      "passed": true,
+      "archiveBytes": 434181120,
+      "imagesCount": 5,
+      "allDigestsVerified": true
     }
   },
   "overallPassed": true

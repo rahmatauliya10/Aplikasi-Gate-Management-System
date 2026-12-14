@@ -26,7 +26,7 @@ try {
     Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue | Out-Null
 } catch {}
 
-$Action = New-ScheduledTaskAction -Execute $PsExe -Argument "-ExecutionPolicy Bypass -File `"$ScriptPath`""
+$Action = New-ScheduledTaskAction -Execute $PsExe -Argument "-NoLogo -NoProfile -NonInteractive -File `"$ScriptPath`""
 $Trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes $IntervalMinutes) -RepetitionDuration ([TimeSpan]::MaxValue)
 $Principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
 $Settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew

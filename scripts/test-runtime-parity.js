@@ -161,6 +161,13 @@ assert.strictEqual(localSpec.gateway.preserveExistingNginx, true);
 assert.strictEqual(localSpec.services.frontend.ports.length, 0, 'frontend must NOT publish host port when Nginx owns 8080');
 assert(localSpec.services['nginx-proxy'], 'localbackup spec must include preserved nginx-proxy service');
 assert(localSpec.volumes.uploads && localSpec.volumes.audit_logs && localSpec.volumes.backups_nas && localSpec.volumes.pgdata, 'localbackup spec must include all 5 protected volumes');
-console.log('[PASS] gms-localbackup.runtime.json split mount, 5 protected volumes & existing Nginx HTTP-8080 gateway checks passed.');
+// Verify exact FMS-SKD production mount paths (FIX A)
+assert.strictEqual(localSpec.volumes.postgres_init_roles.source, 'D:\\GMS-Production\\postgres-init\\01-init-least-privilege-roles.sh');
+assert.strictEqual(localSpec.volumes.nginx_main_conf.source, 'D:\\GMS-Production\\nginx-http-port80-20260908\\nginx.conf');
+assert.strictEqual(localSpec.volumes.nginx_http_conf.source, 'D:\\GMS-Production\\nginx-http-port80-20260908\\conf.d');
+assert.strictEqual(localSpec.volumes.nginx_ssl.source, 'D:\\GMS-Production\\nginx-http-port80-20260908\\ssl');
+assert.strictEqual(localSpec.volumes.maintenance.source, 'D:\\GMS-Release-8050dc6\\maintenance');
+assert.strictEqual(localSpec.volumes.backups_local_migrator.source, 'D:\\GMS-Release-8050dc6\\backups\\local');
+console.log('[PASS] gms-localbackup.runtime.json split mount, exact FMS-SKD mount paths, 5 protected volumes & existing Nginx HTTP-8080 gateway checks passed.');
 
 console.log('ALL RUNTIME PARITY & SCHEMA CHECKS PASSED.');

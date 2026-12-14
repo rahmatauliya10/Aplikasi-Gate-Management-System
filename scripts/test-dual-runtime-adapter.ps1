@@ -165,6 +165,17 @@ try {
         Assert-TestCondition -Name "3c. Linux DockerCli adapter selection succeeds" -Condition ($selLin.Mode -eq 'DockerCli')
     }
 
+    # Provide a non-mutating POSIX docker CLI shim ONLY when running unit checks inside a bare Dockerless Linux container
+    $oldTestPath = $env:PATH
+    if ((-not (Test-GmsIsWindows)) -and (-not (Get-Command docker -ErrorAction SilentlyContinue))) {
+        $shimDir = Join-Path $TempRoot "linux-docker-shim"
+        New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+        $shimFile = Join-Path $shimDir "docker"
+        Set-Content -LiteralPath $shimFile -Value "#!/bin/sh`necho 'Docker version 29.0.0-test-shim'`nexit 0" -Encoding ASCII
+        & chmod +x $shimFile
+        $env:PATH = "${shimDir}:$($env:PATH)"
+    }
+
     # 4. Persistent-Inode Shared Lock, Concurrent Rejection & Watchdog Ownership Guard (P0-05)
     $lockRoot = Join-Path $TempRoot "lock-state"
     New-Item -Path $lockRoot -ItemType Directory -Force | Out-Null
@@ -213,13 +224,21 @@ try {
     $reacquire = Enter-GmsDeploymentLock -WorkspaceRoot $lockRoot -Operation 'PostCheck' -RuntimeMode 'DockerCli'
     Exit-GmsDeploymentLock -LockHandle $reacquire
 
-    # 5. Monotonic Durable Ledger & P0-04 Recover Hard Stops
+    # 5. Monotonic Durable Ledger & P0-04 / FIX G Recover Hard Stops
     $ledgerRoot = Join-Path $TempRoot "ledger-state"
     $opId = "op-monotonic-test"
     $fakeRbManifest = Join-Path $TempRoot "fake-bkp-manifest.json"
     Set-Content -LiteralPath $fakeRbManifest -Value '{"backupId":"BKP-TEST-1"}' -Encoding UTF8
+    $fakeSnap = Join-Path $TempRoot "fake-snapshot.json"
+    Set-Content -LiteralPath $fakeSnap -Value '{"services":{}}' -Encoding UTF8
+    $prodSpec = Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json"
+    $prevDigests5 = @{
+        backend  = ('sha256:' + ('1' * 64))
+        frontend = ('sha256:' + ('2' * 64))
+        migrator = ('sha256:' + ('3' * 64))
+    }
 
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $ledgerRoot -Operation 'Deploy' -Phase 'MIGRATION_STARTED' -OperationId $opId -PreviousReleaseSha '8050dc63c1ac0396f872a5ed9632d64198ecb0cc' -TargetReleaseTag ('b' * 40) -RuntimeMode 'DockerCli' -RollbackManifestPath $fakeRbManifest -MutationStarted $true -MigrationStarted $true)
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $ledgerRoot -Operation 'Deploy' -Phase 'MIGRATION_STARTED' -OperationId $opId -PreviousReleaseSha '8050dc63c1ac0396f872a5ed9632d64198ecb0cc' -TargetReleaseTag ('b' * 40) -RuntimeMode 'DockerCli' -RuntimeSpecPath $prodSpec -PreviousDigests $prevDigests5 -SnapshotPath $fakeSnap -RollbackManifestPath $fakeRbManifest -MutationStarted $true -MigrationStarted $true)
     # Attempt accidental overwrite resetting MigrationStarted=$false during unfinished rollback -> MUST STAY $true!
     [void](Write-GmsRuntimeLedger -WorkspaceRoot $ledgerRoot -Operation 'Rollback' -Phase 'ROLLBACK_STARTED' -TargetReleaseTag '8050dc6' -RuntimeMode 'DockerCli' -MutationStarted $false -MigrationStarted $false)
     $loadedLedger = Get-GmsRuntimeLedger -WorkspaceRoot $ledgerRoot
@@ -257,6 +276,73 @@ try {
         $recMissingExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEap }
     Assert-TestCondition -Name "5d. [P0-04] Update-GMS -Action Recover HARD STOPS when migrationStarted=true and manifest missing (no fallback to pre-migration)" -Condition ($recMissingExit -ne 0 -and (($recMissingOut | Out-String) -match "CRITICAL RECOVERY HARD STOP"))
+
+    # FIX G: Strict recovery ledger binding rejections
+    $gRoot = Join-Path $TempRoot "fixg-ledger-state"
+    New-Item -ItemType Directory -Path (Join-Path $gRoot "maintenance") -Force | Out-Null
+    $gRbManifest = Join-Path $TempRoot "fixg-bkp-manifest.json"
+    Set-Content -LiteralPath $gRbManifest -Value '{"backupId":"BKP-FIXG-1"}' -Encoding UTF8
+    $gRbManifestSha = (Get-FileHash -LiteralPath $gRbManifest -Algorithm SHA256).Hash.ToLowerInvariant()
+    $gSnap = Join-Path $TempRoot "fixg-snap.json"
+    Set-Content -LiteralPath $gSnap -Value '{"services":{}}' -Encoding UTF8
+    $gSpecSha = (Get-FileHash -LiteralPath $prodSpec -Algorithm SHA256).Hash.ToLowerInvariant()
+    $gValidLedgerJson = ([ordered]@{
+        operationId            = "op-fixg-test"
+        operation              = "Deploy"
+        phase                  = "MIGRATION_STARTED"
+        runtimeMode            = "DockerCli"
+        previousReleaseSha     = "8050dc63c1ac0396f872a5ed9632d64198ecb0cc"
+        targetReleaseTag       = ("c" * 40)
+        runtimeSpecPath        = $prodSpec
+        runtimeSpecSha256      = $gSpecSha
+        previousDigests        = $prevDigests5
+        snapshotPath           = $gSnap
+        snapshotSha256         = ((Get-FileHash -LiteralPath $gSnap -Algorithm SHA256).Hash.ToLowerInvariant())
+        rollbackManifestPath   = $gRbManifest
+        rollbackManifestSha256 = $gRbManifestSha
+        dbInstallationUuid     = "11111111-1111-4111-8111-111111111111"
+        mutationStarted        = $true
+        migrationStarted       = $true
+    }) | ConvertTo-Json -Depth 10
+
+    # 5f: Missing runtimeSpecSha256
+    $l5f = $gValidLedgerJson | ConvertFrom-Json
+    [void]$l5f.PSObject.Properties.Remove('runtimeSpecSha256')
+    $threw5f = $false
+    try { [void](Assert-GmsRecoveryLedgerBinding -Ledger $l5f -RuntimeSpecPath $prodSpec) } catch { $threw5f = ($_.Exception.Message -match 'runtimeSpecSha256') }
+    Assert-TestCondition -Name "5f. [FIX G] Assert-GmsRecoveryLedgerBinding rejects missing runtimeSpecSha256" -Condition $threw5f
+
+    # 5g: RuntimeSpecPath hash mismatch via Update-GMS -Action Recover
+    Set-Content -LiteralPath (Join-Path $gRoot "maintenance\runtime-ledger.json") -Value $gValidLedgerJson -Encoding UTF8
+    $altSpecPath = Join-Path $TempRoot "alt-spec.runtime.json"
+    $altSpecRaw = (Get-Content -LiteralPath $prodSpec -Raw) + "`n"
+    Set-Content -LiteralPath $altSpecPath -Value $altSpecRaw -Encoding UTF8
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out5g = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath $altSpecPath -EnvFilePath $envLedger -StateRoot $gRoot 2>&1
+        $exit5g = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    Assert-TestCondition -Name "5g. [FIX G] Update-GMS -Action Recover rejects mismatched RuntimeSpecPath SHA-256" -Condition ($exit5g -ne 0 -and ((($out5g | Out-String) -replace '\s+', ' ') -match 'Runtime specification SHA-256')) -Detail "Exit=$exit5g Out=$($out5g | Out-String)"
+
+    # 5h: Operator PreviousBackendDigest mismatch
+    $l5h = $gValidLedgerJson | ConvertFrom-Json
+    $threw5h = $false
+    try { [void](Assert-GmsRecoveryLedgerBinding -Ledger $l5h -RuntimeSpecPath $prodSpec -OperatorPreviousBackendDigest ('sha256:' + ('f' * 64))) } catch { $threw5h = ($_.Exception.Message -match 'PreviousBackendDigest.*mismatches ledger') }
+    Assert-TestCondition -Name "5h. [FIX G] Assert-GmsRecoveryLedgerBinding rejects mismatched operator PreviousBackendDigest" -Condition $threw5h
+
+    # 5i: Mutable/missing previousReleaseSha ("stable")
+    $l5i = $gValidLedgerJson | ConvertFrom-Json
+    $l5i.previousReleaseSha = 'stable'
+    $threw5i = $false
+    try { [void](Assert-GmsRecoveryLedgerBinding -Ledger $l5i -RuntimeSpecPath $prodSpec) } catch { $threw5i = ($_.Exception.Message -match 'previousReleaseSha|mutable') }
+    Assert-TestCondition -Name "5i. [FIX G] Assert-GmsRecoveryLedgerBinding rejects mutable previousReleaseSha ('stable')" -Condition $threw5i
+
+    # 5j: Missing rollbackManifestSha256 when migrationStarted=true
+    $l5j = $gValidLedgerJson | ConvertFrom-Json
+    [void]$l5j.PSObject.Properties.Remove('rollbackManifestSha256')
+    $threw5j = $false
+    try { [void](Assert-GmsRecoveryLedgerBinding -Ledger $l5j -RuntimeSpecPath $prodSpec) } catch { $threw5j = ($_.Exception.Message -match 'rollbackManifestSha256') }
+    Assert-TestCondition -Name "5j. [FIX G] Assert-GmsRecoveryLedgerBinding rejects missing rollbackManifestSha256 when migrationStarted=true" -Condition $threw5j
 
     # Corrupt ledger -> Hard Stop
     $corruptRoot = Join-Path $TempRoot "corrupt-ledger-state"
@@ -678,6 +764,184 @@ server {
             $wdExit = $LASTEXITCODE
             $wdText = ($wdLiveOut | Out-String).Trim()
             Assert-TestCondition -Name "9e. [P0-05] Watchdog DockerCli cold-boot recovers stopped backend cleanly with preserved Nginx" -Condition ($wdExit -eq 0 -and $wdText -match 'DockerCli Watchdog verification PASSED') -Detail "Exit=$wdExit Out=$wdText"
+
+            # 9f-9m: FIX C Live Named-Volume Uploads Restore & Fault Injection Drill (isolated non-prod container & volume)
+            Write-Host "  Running FIX C Named-Volume Uploads Fault Injection Drill..." -ForegroundColor Cyan
+            $uPrefix = "gmsuplodrill" + ([guid]::NewGuid().ToString("N").Substring(0, 6))
+            $uPg = "${uPrefix}_pg"
+            $uNet = "${uPrefix}_net"
+            $uVol = "${uPrefix}_uploads"
+            $uUuid = [guid]::NewGuid().ToString()
+            $uRoot = Join-Path $TempRoot "fixc-uplo-drill"
+            $uBkp = Join-Path $uRoot "backups"
+            $uMaint = Join-Path $uRoot "maint"
+            $uLog = Join-Path $uRoot "logs"
+            New-Item -ItemType Directory -Path $uBkp, $uMaint, $uLog -Force | Out-Null
+            $uMigImg = "ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:8f94daa9e591edd2a49063320830cc777ca633871a6baf7ea63b63238a1415cb"
+            $uMigPresent = (& docker images -q $uMigImg 2>$null | Out-String).Trim()
+            if (-not $uMigPresent) {
+                Write-Host "  [SKIP] FIX C Live Named-Volume drill skipped (legacy migrator image not cached locally)." -ForegroundColor Yellow
+            } else {
+                $oldDrillEnv = $env:GMS_ISOLATED_DRILL_ENVIRONMENT
+                $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
+                try {
+                    & docker network create $uNet | Out-Null
+                    & docker volume create $uVol | Out-Null
+                    & docker run -d --name $uPg --network $uNet -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=drillpw -e POSTGRES_DB=gms_uplo_drill -p 127.0.0.1:15499:5432 "postgres:15.12-alpine" | Out-Null
+                    for ($uw = 0; $uw -lt 20; $uw++) {
+                        & docker exec $uPg pg_isready -U postgres -d gms_uplo_drill 2>$null | Out-Null
+                        if ($LASTEXITCODE -eq 0) { break }
+                        Start-Sleep -Seconds 1
+                    }
+                    & docker run --rm --network $uNet -e "DATABASE_URL=postgresql://postgres:drillpw@${uPg}:5432/gms_uplo_drill?schema=public" $uMigImg sh -c "npx prisma migrate deploy" | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "FIX C drill failed baseline prisma migrate deploy" }
+                    "INSERT INTO `"AppSetting`" (id, key, value, `"updatedAt`") VALUES (gen_random_uuid()::text, 'GMS_ENVIRONMENT_ID', 'GMS-STAGING-UPLOADS-DRILL', NOW()), (gen_random_uuid()::text, 'GMS_INSTALLATION_UUID', '$uUuid', NOW()), (gen_random_uuid()::text, 'GMS_RESTORE_ALLOWED', 'TRUE', NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, `"updatedAt`" = NOW();" | & docker exec -i -e PGPASSWORD=drillpw $uPg psql -U postgres -d gms_uplo_drill -v ON_ERROR_STOP=1 | Out-Null
+                    if ($LASTEXITCODE -ne 0) { throw "FIX C drill failed AppSetting insert" }
+
+                    $uDumpName = "drill_backup.dump"
+                    $uDumpHost = Join-Path $uBkp $uDumpName
+                    & docker exec -e PGPASSWORD=drillpw $uPg pg_dump -Fc -U postgres -d gms_uplo_drill -f /tmp/drill.dump | Out-Null
+                    & docker cp "${uPg}:/tmp/drill.dump" $uDumpHost | Out-Null
+                    & docker exec $uPg rm -f /tmp/drill.dump | Out-Null
+                    $uDumpSha = (Get-FileHash -LiteralPath $uDumpHost -Algorithm SHA256).Hash.ToLowerInvariant()
+
+                    $uRestoredContent = "FIX_C_RESTORED_PROOF_" + $uUuid
+                    $uRestoredBytes = [System.Text.Encoding]::UTF8.GetBytes($uRestoredContent)
+                    $uShaAlg = [System.Security.Cryptography.SHA256]::Create()
+                    $uFileSha = ([System.BitConverter]::ToString($uShaAlg.ComputeHash($uRestoredBytes)) -replace '-', '').ToLowerInvariant()
+                    $uShaAlg.Dispose()
+                    $uAttName = "drill_attachments.json"
+                    $uAttHost = Join-Path $uBkp $uAttName
+                    $uAttPayload = [ordered]@{
+                        files = @(
+                            [ordered]@{
+                                relativePath  = "gate/restored-proof.txt"
+                                checksum      = $uFileSha
+                                base64Content = [Convert]::ToBase64String($uRestoredBytes)
+                            }
+                        )
+                    }
+                    Set-Content -LiteralPath $uAttHost -Value ($uAttPayload | ConvertTo-Json -Depth 6) -Encoding UTF8
+                    $uAttSha = (Get-FileHash -LiteralPath $uAttHost -Algorithm SHA256).Hash.ToLowerInvariant()
+
+                    $uManHost = Join-Path $uBkp "drill_manifest.json"
+                    $uManObj = [ordered]@{
+                        backupId     = "BKP-FIXC-DRILL-1"
+                        createdAt    = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+                        artifacts    = [ordered]@{
+                            dump               = $uDumpName
+                            attachmentsArchive = $uAttName
+                        }
+                        checksums    = [ordered]@{
+                            dump               = $uDumpSha
+                            attachmentsArchive = $uAttSha
+                        }
+                        recordCounts = [ordered]@{
+                            users                      = 0
+                            userWarehouseAccess        = 0
+                            transactions               = 0
+                            transactionStatusHistory   = 0
+                            weighbridgeRecords         = 0
+                            warehouseProcesses         = 0
+                            qcVehicleChecks            = 0
+                            incomingMaterialChecks     = 0
+                            attachments                = 0
+                            fraudChecks                = 0
+                            activityLogs               = 0
+                            appSettings                = 3
+                            announcements              = 0
+                            systemIssues               = 0
+                            transactionCorrections     = 0
+                            transactionCorrectionItems = 0
+                        }
+                    }
+                    Set-Content -LiteralPath $uManHost -Value ($uManObj | ConvertTo-Json -Depth 6) -Encoding UTF8
+
+                    $helperSeedCmd = {
+                        param([string]$volName, [string]$markerText)
+                        $null = & docker run --rm --network none -v "${volName}:/vol" --entrypoint sh "postgres:15.12-alpine" -c "find /vol -mindepth 1 -delete && mkdir -p /vol/orig && printf '%s' '$markerText' > /vol/orig/sentinel.txt && chown -R 1000:1000 /vol" 2>&1
+                    }
+                    $readVolFileCmd = {
+                        param([string]$volName, [string]$relPath)
+                        return (& docker run --rm --network none -v "${volName}:/vol" --entrypoint cat "postgres:15.12-alpine" "/vol/$relPath" 2>$null | Out-String).Trim()
+                    }
+                    $runRestoreDrillScenario = {
+                        param([string]$phase)
+                        Remove-Item -LiteralPath (Join-Path $uMaint "recovery-state.json") -Force -ErrorAction SilentlyContinue
+                        Get-ChildItem -LiteralPath $uLog -Filter "restore_evidence*.json" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+                        "UPDATE `"AppSetting`" SET value = 'TRUE' WHERE key = 'GMS_RESTORE_ALLOWED';" | & docker exec -i -e PGPASSWORD=drillpw $uPg psql -U postgres -d gms_uplo_drill -v ON_ERROR_STOP=1 | Out-Null
+                        Start-Sleep -Seconds 2
+                        $rArgs = @(
+                            "-NoProfile", "-File", (Join-Path $PSScriptRoot "gms-production-restore.ps1"),
+                            "-ManifestPath", $uManHost,
+                            "-StagingPort", "15599",
+                            "-LiveDbName", "gms_uplo_drill",
+                            "-StagingDbName", "gms_uplo_stg",
+                            "-PgUser", "postgres",
+                            "-PgPass", "drillpw",
+                            "-PgHost", "127.0.0.1",
+                            "-LiveContainer", $uPg,
+                            "-ExpectedEnvironmentId", "GMS-STAGING-UPLOADS-DRILL",
+                            "-ExpectedInstallationUuid", $uUuid,
+                            "-MaintenanceDir", $uMaint,
+                            "-UploadsVolumeName", $uVol,
+                            "-LogDirectory", $uLog,
+                            "-Force"
+                        )
+                        if ($phase) { $rArgs += @("-FaultInjectionPhase", $phase) }
+                        $oldE = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+                        try {
+                            $rOut = & pwsh @rArgs 2>&1
+                            $rCode = $LASTEXITCODE
+                        } finally { $ErrorActionPreference = $oldE }
+                        $evPath = Join-Path $uLog "restore_evidence.json"
+                        $evObj = if (Test-Path -LiteralPath $evPath) { Get-Content -LiteralPath $evPath -Raw | ConvertFrom-Json } else { $null }
+                        return @{ ExitCode = $rCode; Output = ($rOut | Out-String); Evidence = $evObj }
+                    }
+
+                    # Drill scenarios
+                    & $helperSeedCmd $uVol "ORIGINAL_SENTINEL_V1"
+                    $r9f1 = & $runRestoreDrillScenario "UPLOADS_BACKUP_FAILED"
+                    $s9f1 = & $readVolFileCmd $uVol "orig/sentinel.txt"
+                    Assert-TestCondition -Name "9f. [FIX C] UPLOADS_BACKUP_FAILED leaves named volume original sentinel untouched" -Condition ($r9f1.ExitCode -ne 0 -and $s9f1 -eq "ORIGINAL_SENTINEL_V1" -and $r9f1.Output -match "UPLOADS_BACKUP_FAILED|snapshot|pre-restore") -Detail "Sentinel=$s9f1 Exit=$($r9f1.ExitCode) Out=$($r9f1.Output)"
+
+                    $r9f2 = & $runRestoreDrillScenario "UPLOADS_DISK_FULL"
+                    $s9f2 = & $readVolFileCmd $uVol "orig/sentinel.txt"
+                    Assert-TestCondition -Name "9g. [FIX C] UPLOADS_DISK_FULL aborts before named volume mutation & preserves original sentinel" -Condition ($r9f2.ExitCode -ne 0 -and $s9f2 -eq "ORIGINAL_SENTINEL_V1" -and $r9f2.Output -match "UPLOADS_DISK_FULL|disk space") -Detail "Sentinel=$s9f2 Exit=$($r9f2.ExitCode) Out=$($r9f2.Output)"
+
+                    $r9f3 = & $runRestoreDrillScenario "UPLOADS_PARTIAL_BACKUP"
+                    $s9f3 = & $readVolFileCmd $uVol "orig/sentinel.txt"
+                    Assert-TestCondition -Name "9h. [FIX C] UPLOADS_PARTIAL_BACKUP detects Phase A mismatch before touching target volume" -Condition ($r9f3.ExitCode -ne 0 -and $s9f3 -eq "ORIGINAL_SENTINEL_V1" -and $r9f3.Output -match "INVENTORY_MISMATCH|FAIL-CLOSED VOLUME SYNC") -Detail "Sentinel=$s9f3 Exit=$($r9f3.ExitCode) Out=$($r9f3.Output)"
+
+                    $r9f4 = & $runRestoreDrillScenario "UPLOADS_PARTIAL_COPY"
+                    $s9f4 = & $readVolFileCmd $uVol "orig/sentinel.txt"
+                    Assert-TestCondition -Name "9i. [FIX C] UPLOADS_PARTIAL_COPY triggers verified compensation rollback restoring original sentinel" -Condition ($r9f4.ExitCode -ne 0 -and $s9f4 -eq "ORIGINAL_SENTINEL_V1" -and $r9f4.Evidence -and ($r9f4.Evidence.uploadsRollbackSucceeded -eq $true)) -Detail "Sentinel=$s9f4 Exit=$($r9f4.ExitCode) Out=$($r9f4.Output)"
+
+                    $r9f5 = & $runRestoreDrillScenario "UPLOADS_RESTORE_FAILED"
+                    $s9f5 = & $readVolFileCmd $uVol "orig/sentinel.txt"
+                    Assert-TestCondition -Name "9j. [FIX C] UPLOADS_RESTORE_FAILED triggers compensation rollback restoring original sentinel" -Condition ($r9f5.ExitCode -ne 0 -and $s9f5 -eq "ORIGINAL_SENTINEL_V1" -and $r9f5.Evidence -and ($r9f5.Evidence.uploadsRollbackSucceeded -eq $true)) -Detail "Sentinel=$s9f5 Exit=$($r9f5.ExitCode) Out=$($r9f5.Output)"
+
+                    $r9f6 = & $runRestoreDrillScenario "UPLOADS_CRASH_AFTER_MUTATION"
+                    $crashLedger = if (Test-Path -LiteralPath (Join-Path $uMaint "recovery-state.json")) { Get-Content -LiteralPath (Join-Path $uMaint "recovery-state.json") -Raw | ConvertFrom-Json } else { $null }
+                    Assert-TestCondition -Name "9k. [FIX C] UPLOADS_CRASH_AFTER_MUTATION keeps maintenance freeze active & preserves preRestoreUploadsDir" -Condition ($r9f6.ExitCode -ne 0 -and (Test-Path -LiteralPath (Join-Path $uMaint "active")) -and $crashLedger -and ($crashLedger.status -eq "UPLOADS_PROMOTING") -and ($crashLedger.preRestoreUploadsDir) -and (Test-Path -LiteralPath $crashLedger.preRestoreUploadsDir)) -Detail "Exit=$($r9f6.ExitCode) LedgerStatus=$(if($crashLedger){$crashLedger.status}else{'NULL'}) Out=$($r9f6.Output)"
+
+                    & $helperSeedCmd $uVol "ORIGINAL_SENTINEL_V1"
+                    $r9f7 = & $runRestoreDrillScenario "UPLOADS_COMPENSATION_ROLLBACK_FAILED"
+                    Assert-TestCondition -Name "9l. [FIX C] UPLOADS_COMPENSATION_ROLLBACK_FAILED fails closed (uploadsRollbackSucceeded=false, status=FAILED)" -Condition ($r9f7.ExitCode -ne 0 -and $r9f7.Evidence -and ($r9f7.Evidence.status -eq "FAILED") -and ($r9f7.Evidence.uploadsRollbackSucceeded -eq $false) -and (Test-Path -LiteralPath (Join-Path $uMaint "active")) -and ($r9f7.Output -match 'UPLOADS_COMPENSATION_ROLLBACK_FAILED|Simulated compensation rollback failure')) -Detail "Exit=$($r9f7.ExitCode) Out=$($r9f7.Output)"
+
+                    & $helperSeedCmd $uVol "ORIGINAL_SENTINEL_V1"
+                    $r9f8 = & $runRestoreDrillScenario ""
+                    $s9f8Text = & $readVolFileCmd $uVol "gate/restored-proof.txt"
+                    $uOwner = (& docker run --rm --network none -v "${uVol}:/vol" --entrypoint stat "postgres:15.12-alpine" -c '%u:%g' /vol/gate/restored-proof.txt 2>$null | Out-String).Trim()
+                    $uOldExists = & $readVolFileCmd $uVol "orig/sentinel.txt"
+                    Assert-TestCondition -Name "9m. [FIX C] Named-volume uploads happy-path restore verifies content, removes old files, and sets 1000:1000 ownership" -Condition ($r9f8.ExitCode -eq 0 -and $s9f8Text -eq $uRestoredContent -and [string]::IsNullOrWhiteSpace($uOldExists) -and $uOwner -eq "1000:1000") -Detail "Exit=$($r9f8.ExitCode) Owner=$uOwner"
+                } finally {
+                    if ($null -eq $oldDrillEnv) { Remove-Item Env:GMS_ISOLATED_DRILL_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:GMS_ISOLATED_DRILL_ENVIRONMENT = $oldDrillEnv }
+                    & docker rm -f $uPg 2>$null | Out-Null
+                    & docker network rm $uNet 2>$null | Out-Null
+                    & docker volume rm $uVol 2>$null | Out-Null
+                }
+            }
         } finally {
             foreach ($cn in @("${livePrefix}-nginx", "${livePrefix}-fe", "${livePrefix}-be", "${livePrefix}-mig", "${livePrefix}-pg")) {
                 & docker rm -f $cn 2>$null | Out-Null
@@ -691,11 +955,169 @@ server {
         }
     }
 
+    # 10. FIX B (Mandatory Release Integrity) & FIX E (Scheduled Task Consistency) Regression Tests
+    $fixBRoot = Join-Path $TempRoot "fixb-isolated-repo"
+    New-Item -ItemType Directory -Path (Join-Path $fixBRoot "scripts\runtime") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $fixBRoot "deploy\runtime") -Force | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $fixBRoot "artifacts\release-proof") -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Update-GMS.ps1") -Destination (Join-Path $fixBRoot "scripts\Update-GMS.ps1") -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -Destination (Join-Path $fixBRoot "scripts\verify-release-integrity.ps1") -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Destination (Join-Path $fixBRoot "scripts\runtime\Gms.Runtime.Common.psm1") -Force
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -Destination (Join-Path $fixBRoot "deploy\runtime\gms-localbackup.runtime.json") -Force
+    Copy-Item -LiteralPath (Join-Path $RepoRoot "deploy\runtime\gms-production.runtime.schema.json") -Destination (Join-Path $fixBRoot "deploy\runtime\gms-production.runtime.schema.json") -Force
+
+    $fixBTargetSha = 'a' * 40
+    $fixBBeDigest = 'sha256:' + ('1' * 64)
+    $fixBFeDigest = 'sha256:' + ('2' * 64)
+    $fixBMigDigest = 'sha256:' + ('3' * 64)
+    $fixBManifestPath = Join-Path $fixBRoot "artifacts\release-proof\release-manifest.json"
+    $fixBSpecPath = Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json"
+    $fixBSpecSha = (Get-FileHash -LiteralPath $fixBSpecPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $fixBEnv = Join-Path $fixBRoot "prod.env"
+    Set-Content -LiteralPath $fixBEnv -Value "POSTGRES_USER=postgres`nPOSTGRES_PASSWORD=pgpw`nGMS_APP_PASSWORD=apppw`nGMS_OWNER_PASSWORD=ownpw`nGMS_BACKUP_PASSWORD=bkppw" -Encoding UTF8
+
+    $migEntries = @()
+    foreach ($mf in (Get-ChildItem -LiteralPath (Join-Path $RepoRoot "backend\prisma\migrations") -Filter "migration.sql" -Recurse | Sort-Object FullName)) {
+        $migEntries += [ordered]@{
+            migration_name = $mf.Directory.Name
+            checksum       = (Get-FileHash -LiteralPath $mf.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        }
+    }
+    $fixBManifestObj = [ordered]@{
+        manifestType              = "PRODUCTION_RELEASE"
+        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
+        gitSha                    = $fixBTargetSha
+        sourceSha                 = $fixBTargetSha
+        ciPassedSha               = $fixBTargetSha
+        buildSha                  = $fixBTargetSha
+        releaseSha                = $fixBTargetSha
+        manifestSha               = $fixBTargetSha
+        imageRevisionSha          = $fixBTargetSha
+        backend                   = [ordered]@{ repository = "ghcr.io/rahmatauliya10/gms-backend"; digest = $fixBBeDigest; image = "ghcr.io/rahmatauliya10/gms-backend@$fixBBeDigest" }
+        frontend                  = [ordered]@{ repository = "ghcr.io/rahmatauliya10/gms-frontend"; digest = $fixBFeDigest; image = "ghcr.io/rahmatauliya10/gms-frontend@$fixBFeDigest" }
+        migrator                  = [ordered]@{ repository = "ghcr.io/rahmatauliya10/gms-backend-migrator"; digest = $fixBMigDigest; image = "ghcr.io/rahmatauliya10/gms-backend-migrator@$fixBMigDigest" }
+        migrationInventory        = $migEntries
+    }
+    Set-Content -LiteralPath $fixBManifestPath -Value ($fixBManifestObj | ConvertTo-Json -Depth 8) -Encoding UTF8
+
+    # 8d: Deploy without RELEASE_CHECKSUMS.sha256 AND without -VerifyReleaseChecksums MUST abort unconditionally
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out8d = & $psExe -NoProfile -File (Join-Path $fixBRoot "scripts\Update-GMS.ps1") -Action Deploy -RuntimeMode DockerCli -TargetReleaseTag $fixBTargetSha -TargetManifestPath $fixBManifestPath -RuntimeSpecPath (Join-Path $fixBRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $fixBEnv -StateRoot $fixBRoot 2>&1
+        $exit8d = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    Assert-TestCondition -Name "8d. [FIX B] Update-GMS -Action Deploy fails closed when RELEASE_CHECKSUMS.sha256 is missing (no -VerifyReleaseChecksums switch)" -Condition ($exit8d -ne 0 -and (($out8d | Out-String) -match 'RELEASE_CHECKSUMS|ChecksumsPath|missing'))
+
+    # Generate complete checksums & provenance matrix from actual repo into isolated fixBProof
+    $fixBProof = Join-Path $TempRoot "fixb-proof"
+    New-Item -ItemType Directory -Path $fixBProof -Force | Out-Null
+    & $psExe -NoProfile -File (Join-Path $PSScriptRoot "generate-release-checksums.ps1") -GitCommitSha $fixBTargetSha -ArtifactsDir $fixBProof | Out-Null
+    $chkPath = Join-Path $fixBProof "RELEASE_CHECKSUMS.sha256"
+    $provPath = Join-Path $fixBProof "release_manifest_provenance.json"
+    Copy-Item -LiteralPath $chkPath -Destination (Join-Path $fixBRoot "artifacts\release-proof\RELEASE_CHECKSUMS.sha256") -Force
+
+    # 8e: Deploy fails closed when release_manifest_provenance.json is missing
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out8e = & $psExe -NoProfile -File (Join-Path $fixBRoot "scripts\Update-GMS.ps1") -Action Deploy -RuntimeMode DockerCli -TargetReleaseTag $fixBTargetSha -TargetManifestPath $fixBManifestPath -RuntimeSpecPath (Join-Path $fixBRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $fixBEnv -StateRoot $fixBRoot 2>&1
+        $exit8e = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    Assert-TestCondition -Name "8e. [FIX B] Update-GMS -Action Deploy fails closed when release_manifest_provenance.json is missing" -Condition ($exit8e -ne 0 -and (($out8e | Out-String) -match 'release_manifest_provenance|ProvenanceManifestPath|missing'))
+
+    $attDir = Join-Path $fixBProof "attestations"
+    New-Item -ItemType Directory -Path $attDir -Force | Out-Null
+    foreach ($pair in @(
+        @{ name = "backend.json"; digest = $fixBBeDigest; image = "ghcr.io/rahmatauliya10/gms-backend" },
+        @{ name = "frontend.json"; digest = $fixBFeDigest; image = "ghcr.io/rahmatauliya10/gms-frontend" },
+        @{ name = "migrator.json"; digest = $fixBMigDigest; image = "ghcr.io/rahmatauliya10/gms-backend-migrator" }
+    )) {
+        $hex = ($pair.digest -split ':')[1]
+        $stmtObj = [ordered]@{
+            _type         = "https://in-toto.io/Statement/v1"
+            subject       = @(@{ name = $pair.image; digest = @{ sha256 = $hex } })
+            predicateType = "https://slsa.dev/provenance/v1"
+            predicate     = [ordered]@{
+                buildDefinition = [ordered]@{
+                    externalParameters = [ordered]@{
+                        workflow = [ordered]@{
+                            repository = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System"
+                            ref        = "refs/heads/master"
+                        }
+                    }
+                    resolvedDependencies = @(@{ digest = @{ gitCommit = $fixBTargetSha } })
+                }
+            }
+        }
+        $payloadB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($stmtObj | ConvertTo-Json -Depth 12 -Compress)))
+        $bundleWrap = [ordered]@{
+            verificationResult = [ordered]@{
+                verifiedTimestamps = @(@{ type = "Tlog"; timestamp = "2026-12-14T00:00:00Z" })
+            }
+            bundle = [ordered]@{
+                dsseEnvelope = [ordered]@{ payload = $payloadB64 }
+            }
+        }
+        Set-Content -LiteralPath (Join-Path $attDir $pair.name) -Value ($bundleWrap | ConvertTo-Json -Depth 12) -Encoding UTF8
+    }
+
+    # 8f: Incomplete manifest (missing migrationInventory) MUST fail verification
+    $badManPath = Join-Path $fixBRoot "bad-manifest.json"
+    $badManObj = [ordered]@{}
+    foreach ($k in $fixBManifestObj.Keys) { if ($k -ne 'migrationInventory') { $badManObj[$k] = $fixBManifestObj[$k] } }
+    Set-Content -LiteralPath $badManPath -Value ($badManObj | ConvertTo-Json -Depth 8) -Encoding UTF8
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out8f = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $badManPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir 2>&1
+        $exit8f = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    Assert-TestCondition -Name "8f. [FIX B] verify-release-integrity rejects manifest missing migrationInventory" -Condition ($exit8f -ne 0 -and (($out8f | Out-String) -match 'migrationInventory')) -Detail "Exit=$exit8f Out=$($out8f | Out-String)"
+
+    # 8g: External RuntimeSpecPath SHA mismatch MUST fail verification
+    $extSpecPath = Join-Path $TempRoot "external-spec.json"
+    Copy-Item -LiteralPath $fixBSpecPath -Destination $extSpecPath -Force
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out8g = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $extSpecPath -ExpectedRuntimeSpecSha256 ('0' * 64) -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir 2>&1
+        $exit8g = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    Assert-TestCondition -Name "8g. [FIX B] verify-release-integrity rejects external RuntimeSpecPath SHA-256 mismatch" -Condition ($exit8g -ne 0 -and ((($out8g | Out-String) -replace '\s+', ' ') -match 'ExpectedRuntimeSpecSha256')) -Detail "Exit=$exit8g Out=$($out8g | Out-String)"
+
+    # 8h: Tampered attestation digest in offline evidence MUST fail verification
+    $badAttDir = Join-Path $TempRoot "bad-att-dir"
+    Copy-Item -LiteralPath $attDir -Destination $badAttDir -Recurse -Force
+    $badStmt = [ordered]@{
+        _type = "https://in-toto.io/Statement/v1"
+        subject = @(@{ name = "ghcr.io/rahmatauliya10/gms-backend"; digest = @{ sha256 = ("9" * 64) } })
+        predicateType = "https://slsa.dev/provenance/v1"
+        predicate = [ordered]@{ buildDefinition = [ordered]@{ externalParameters = [ordered]@{ workflow = [ordered]@{ repository = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System" } }; resolvedDependencies = @(@{ digest = @{ gitCommit = $fixBTargetSha } }) } }
+    }
+    $badB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($badStmt | ConvertTo-Json -Depth 12 -Compress)))
+    Set-Content -LiteralPath (Join-Path $badAttDir "backend.json") -Value (([ordered]@{ verificationResult = @{ verifiedTimestamps = @(@{ type = "Tlog" }) }; bundle = @{ dsseEnvelope = @{ payload = $badB64 } } }) | ConvertTo-Json -Depth 8) -Encoding UTF8
+    $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    try {
+        $out8h = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $badAttDir 2>&1
+        $exit8h = $LASTEXITCODE
+    } finally { $ErrorActionPreference = $oldEap }
+    Assert-TestCondition -Name "8h. [FIX B] verify-release-integrity rejects attestation with mismatched subject digest" -Condition ($exit8h -ne 0 -and (($out8h | Out-String) -match 'attestation|digest|subject|mismatch')) -Detail "Exit=$exit8h Out=$($out8h | Out-String)"
+
+    # 8i: FIX E Scheduled task consistency (-BuildActionOnly: explicit EnvFilePath, RuntimeSpecPath, StateRoot, ActiveReleasePointerPath, NO ExecutionPolicy Bypass)
+    if (Test-GmsIsWindows) {
+        $taskEnvPath = Join-Path $TempRoot "task-prod.env"
+        Set-Content -LiteralPath $taskEnvPath -Value "POSTGRES_USER=postgres" -Encoding UTF8
+        $taskPtrPath = Join-Path $TempRoot "active-release.json"
+        $taskPlan = & (Join-Path $PSScriptRoot "register-gms-autostart-task.ps1") -BuildActionOnly -RuntimeMode DockerCli -EnvFilePath $taskEnvPath -StateRoot $ledgerRoot -RuntimeSpecPath $prodSpec -ActiveReleasePointerPath $taskPtrPath
+        $argStr = [string]$taskPlan.Arguments
+        Assert-TestCondition -Name "8i. [FIX E] register-gms-autostart-task emits EnvFilePath, RuntimeSpecPath, StateRoot, ActiveReleasePointerPath with NO ExecutionPolicy Bypass" -Condition ($taskPlan -and (-not $taskPlan.UsesExecutionPolicyBypass) -and ($argStr -notmatch '(?i)ExecutionPolicy\s+Bypass') -and ($argStr -match '-EnvFilePath') -and ($argStr -match '-RuntimeSpecPath') -and ($argStr -match '-StateRoot') -and ($argStr -match '-ActiveReleasePointerPath'))
+    } else {
+        Write-Host "  [SKIP] 8i. Windows Scheduled Task parameter verification skipped on non-Windows host" -ForegroundColor Yellow
+    }
+
     Write-Host "`nSummary: Passed=$($script:PassCount), Failed=$($script:FailCount)" -ForegroundColor Cyan
     if ($script:FailCount -gt 0) {
         exit 1
     }
     exit 0
 } finally {
+    $env:PATH = $oldTestPath
     Remove-Item -LiteralPath $TempRoot -Recurse -Force -ErrorAction SilentlyContinue
 }

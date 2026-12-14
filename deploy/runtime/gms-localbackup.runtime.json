@@ -37,7 +37,7 @@
     },
     "postgres_init_roles": {
       "type": "bind",
-      "source": "D:\\GMS-Release-8050dc6\\deploy\\postgres\\01-init-least-privilege-roles.sh",
+      "source": "D:\\GMS-Production\\postgres-init\\01-init-least-privilege-roles.sh",
       "external": true,
       "protected": true
     },
@@ -79,20 +79,20 @@
     },
     "nginx_main_conf": {
       "type": "bind",
-      "source": "./deploy/nginx/nginx.conf",
-      "external": false,
-      "protected": false
+      "source": "D:\\GMS-Production\\nginx-http-port80-20260908\\nginx.conf",
+      "external": true,
+      "protected": true
     },
     "nginx_http_conf": {
       "type": "bind",
-      "source": "D:\\GMS-Production\\nginx-http-port80-20260908",
+      "source": "D:\\GMS-Production\\nginx-http-port80-20260908\\conf.d",
       "external": true,
       "protected": true
     },
     "nginx_ssl": {
       "type": "bind",
-      "source": "./deploy/nginx/ssl",
-      "external": false,
+      "source": "D:\\GMS-Production\\nginx-http-port80-20260908\\ssl",
+      "external": true,
       "protected": true
     }
   },

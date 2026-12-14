@@ -351,30 +351,44 @@ $StgSpecObj = [ordered]@{
     }
 }
 Set-Content -LiteralPath $StgSpecPath -Value ($StgSpecObj | ConvertTo-Json -Depth 10) -Encoding UTF8
+$StgSpecSha256 = (Get-FileHash -LiteralPath $StgSpecPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
-# Generate authentic target release manifest & provenance checksums for f56a1dd6...
-$TargetManifestPath = Join-Path $StgRoot "deploy\releases\${TargetSha}.json"
+# Generate authentic target release manifest (matching release.yml PRODUCTION_RELEASE contract) & provenance checksums for f56a1dd6...
+$StgReleaseProofDir = Join-Path $StgRoot "artifacts\release-proof"
+$TargetManifestPath = Join-Path $StgReleaseProofDir "release_manifest.json"
 $LegacyManifestPath = Join-Path $StgRoot "deploy\releases\${LegacySha}.json"
 
+$migDirRepo = Join-Path $RepoRoot "backend\prisma\migrations"
+$stgMigDirs = @(Get-ChildItem -LiteralPath $migDirRepo -Directory | Where-Object { $_.Name -match '^\d{14}_' } | Sort-Object Name)
+$stgMigNames = @($stgMigDirs | ForEach-Object { $_.Name })
+$stgMigInv = @($stgMigDirs | ForEach-Object {
+    $sqlPath = Join-Path $_.FullName "migration.sql"
+    $sqlHash = if (Test-Path -LiteralPath $sqlPath -PathType Leaf) { (Get-FileHash -LiteralPath $sqlPath -Algorithm SHA256).Hash.ToLowerInvariant() } else { "" }
+    [ordered]@{ migration_name = $_.Name; checksum = $sqlHash }
+})
+
 $TargetManifestObj = [ordered]@{
-    manifestType     = "PRODUCTION_RELEASE"
-    release          = $TargetSha
-    gitSha           = $TargetSha
-    sourceSha        = $TargetSha
-    ciPassedSha      = $TargetSha
-    buildSha         = $TargetSha
-    releaseSha       = $TargetSha
-    manifestSha      = $TargetSha
-    timestamp        = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-    provenance       = [ordered]@{
+    manifestType              = "PRODUCTION_RELEASE"
+    deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
+    release                   = $TargetSha
+    gitSha                    = $TargetSha
+    sourceSha                 = $TargetSha
+    ciPassedSha               = $TargetSha
+    buildSha                  = $TargetSha
+    releaseSha                = $TargetSha
+    manifestSha               = $TargetSha
+    timestamp                 = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+    provenance                = [ordered]@{
         sourceShaEqualsTestedSha = $true
         testedShaEqualsBuiltSha  = $true
         builtShaEqualsReleaseSha = $true
     }
-    backend          = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend"; digest = $TargetBeDig }
-    frontend         = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-frontend"; digest = $TargetFeDig }
-    migrator         = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend-migrator"; digest = $TargetMigDig }
-    previousRelease  = [ordered]@{
+    migrations                = $stgMigNames
+    migrationInventory        = $stgMigInv
+    backend                   = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend"; digest = $TargetBeDig }
+    frontend                  = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-frontend"; digest = $TargetFeDig }
+    migrator                  = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend-migrator"; digest = $TargetMigDig }
+    previousRelease           = [ordered]@{
         tag      = $LegacySha
         backend  = [ordered]@{ digest = $LegacyBeDig }
         frontend = [ordered]@{ digest = $LegacyFeDig }
@@ -391,6 +405,37 @@ $global:LASTEXITCODE = 0
 if (-not (Test-Path -LiteralPath $ChecksumsPath -PathType Leaf) -or -not (Test-Path -LiteralPath $ProvenanceJsonPath -PathType Leaf)) {
     throw "Failed generating staging release checksums matrix ($ChecksumsPath)"
 }
+
+# Materialize an authentic non-.git release bundle workspace under $StgRoot (mirroring D:\GMS-Releases\<sha>\)
+# so deploy-with-rollback.ps1 resolves $env:GMS_RELEASE_COMMIT_SHA ($TargetSha) rather than dev branch HEAD.
+$StgReleaseWorkspace = Join-Path $StgRoot "release_workspace"
+New-Item -Path (Join-Path $StgReleaseWorkspace "artifacts\release-proof") -ItemType Directory -Force | Out-Null
+foreach ($line in (Get-Content -LiteralPath $ChecksumsPath -Encoding UTF8)) {
+    if ($line -match '^\s*[a-fA-F0-9]{64}\s+\*?(.+?)\s*$') {
+        $relP = $Matches[1].Replace('/', [System.IO.Path]::DirectorySeparatorChar)
+        $srcF = Join-Path $RepoRoot $relP
+        $dstF = Join-Path $StgReleaseWorkspace $relP
+        $dstD = Split-Path -Path $dstF -Parent
+        if (-not (Test-Path -LiteralPath $dstD -PathType Container)) {
+            New-Item -Path $dstD -ItemType Directory -Force | Out-Null
+        }
+        Copy-Item -LiteralPath $srcF -Destination $dstF -Force
+    }
+}
+foreach ($extraDir in @("scripts", "deploy", "backend\scripts")) {
+    $srcD = Join-Path $RepoRoot $extraDir
+    if (Test-Path -LiteralPath $srcD -PathType Container) {
+        $dstD = Join-Path $StgReleaseWorkspace $extraDir
+        if (-not (Test-Path -LiteralPath $dstD -PathType Container)) {
+            New-Item -Path $dstD -ItemType Directory -Force | Out-Null
+        }
+        Copy-Item -Path (Join-Path $srcD "*") -Destination $dstD -Recurse -Force
+    }
+}
+Copy-Item -LiteralPath $ChecksumsPath -Destination (Join-Path $StgReleaseWorkspace "artifacts\release-proof\RELEASE_CHECKSUMS.sha256") -Force
+Copy-Item -LiteralPath $ProvenanceJsonPath -Destination (Join-Path $StgReleaseWorkspace "artifacts\release-proof\release_manifest_provenance.json") -Force
+$StgUpdateEntry = Join-Path $StgReleaseWorkspace "scripts\Update-GMS.ps1"
+$StgWatchdogEntry = Join-Path $StgReleaseWorkspace "scripts\gms-autostart-watchdog.ps1"
 
 function Start-HttpAvailabilityProbeJob {
     param([string]$Url)
@@ -482,6 +527,7 @@ $ProbeSentinel = Join-Path $env:TEMP "${StgPrefix}_stop_probe"
 Remove-Item -LiteralPath $ProbeSentinel -Force -ErrorAction SilentlyContinue
 
 $origCwd = (Get-Location).Path
+$EvidenceOutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($EvidenceOutputPath)
 $prevRelShaEnv = $env:GMS_RELEASE_COMMIT_SHA
 $prevSmokeToken = $env:SMOKE_ACCESS_TOKEN
 $prevApiUrl = $env:PROD_API_URL
@@ -645,15 +691,19 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
 
     # --- Stage A: Update-GMS.ps1 Preflight & Plan ---
     Write-Host "[Stage A] Executing Update-GMS.ps1 -Action Preflight & -Action Plan..." -ForegroundColor Cyan
+    $env:GMS_RELEASE_COMMIT_SHA = $TargetSha
     $swPreflight = [System.Diagnostics.Stopwatch]::StartNew()
-    $pfOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") `
-        -Action Preflight -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
-        -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Preflight failed: $($pfOut | Out-String)" }
-    $planOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") `
-        -Action Plan -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
-        -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "Plan failed: $($planOut | Out-String)" }
+    Push-Location $StgRoot
+    try {
+        $pfOut = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Preflight -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+            -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Preflight failed: $($pfOut | Out-String)" }
+        $planOut = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Plan -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+            -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "Plan failed: $($planOut | Out-String)" }
+    } finally { Pop-Location }
     $swPreflight.Stop()
     $evidence['stages']['preflightAndPlan'] = [ordered]@{
         passed           = $true
@@ -675,10 +725,10 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
     $env:CORS_ORIGIN = "http://127.0.0.1:$StagingHttpPort"
     $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $badDeployOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") `
-            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $badEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+        $badDeployOut = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $badEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -VerifyReleaseChecksums `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $badDeployExit = $LASTEXITCODE
@@ -702,10 +752,10 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
 
     Push-Location $StgRoot
     try {
-        $fwdOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") `
-            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+        $fwdOut = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -VerifyReleaseChecksums `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $fwdExit = $LASTEXITCODE
@@ -808,7 +858,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
 
     Push-Location $StgRoot
     try {
-        $rbOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") `
+        $rbOut = & pwsh -NoProfile -File $StgUpdateEntry `
             -Action Rollback -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -RollbackManifestPath $CapturedPredeployManifest `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
@@ -841,18 +891,164 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         nginxPreserved      = ($ngIdBaseline -eq $ngIdAfterRb)
     }
 
-    # --- Stage E: Interrupted Ledger Hard-Stop, Concurrent Lock Rejection & Cold-Boot Recovery ---
-    Write-Host "[Stage E] Testing interrupted ledger hard-stop, concurrent lock rejection & Watchdog cold-boot recovery..." -ForegroundColor Yellow
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $StgRoot -Operation 'Deploy' -Phase 'MIGRATION_STARTED' -OperationId 'stg-int-op' -TargetReleaseTag $TargetSha -RuntimeMode 'DockerCli' -RollbackManifestPath (Join-Path $StgRoot "backups\local\MISSING_MANIFEST.json") -MutationStarted $true -MigrationStarted $true)
+    # --- Stage E-AutoRollback (FIX F): Real Failure-Triggered Automatic Rollbacks via Deploy Orchestrator ---
+    Write-Host "[Stage F1] Failure Injection: Real Prisma Migration Failure -> Automatic Coordinated Rollback..." -ForegroundColor Magenta
+    & docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -v ON_ERROR_STOP=1 -U postgres -d gms -c "UPDATE ""AppSetting"" SET value = 'TRUE' WHERE key = 'GMS_RESTORE_ALLOWED';" | Out-Null
+    $f1StopFile = Join-Path $env:TEMP "${StgPrefix}_f1_stop"
+    Remove-Item -LiteralPath $f1StopFile -Force -ErrorAction SilentlyContinue
+    $f1LedgerPath = Join-Path $StgRoot "maintenance\runtime-ledger.json"
+    $f1InjectorJob = Start-Job -ScriptBlock {
+        param([string]$LedgerPath, [string]$PgContainer, [string]$PgPass, [string]$StopFile)
+        $deadline = (Get-Date).AddMinutes(20)
+        while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $StopFile)) {
+            if (Test-Path -LiteralPath $LedgerPath -PathType Leaf) {
+                try {
+                    $lObj = Get-Content -LiteralPath $LedgerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($lObj -and [string]$lObj.phase -eq 'PREDEPLOY_BACKUP') {
+                        & docker exec -e "PGPASSWORD=$PgPass" $PgContainer psql -v ON_ERROR_STOP=1 -U postgres -d gms -c 'CREATE TABLE "ProductCatalog" (broken_col TEXT PRIMARY KEY);' *> $null
+                        break
+                    }
+                } catch {}
+            }
+            Start-Sleep -Milliseconds 50
+        }
+    } -ArgumentList $f1LedgerPath, $pgContainer, $PgPass, $f1StopFile
+    $oldEapF1 = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    Push-Location $StgRoot
+    try {
+        $f1Out = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+            -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
+            -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
+        $f1Exit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = $oldEapF1
+        Set-Content -LiteralPath $f1StopFile -Value "stop" -Encoding ASCII
+        Wait-Job -Job $f1InjectorJob -Timeout 10 | Out-Null
+        Remove-Job -Job $f1InjectorJob -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $f1StopFile -Force -ErrorAction SilentlyContinue
+    }
+    $f1Ledger = Get-GmsRuntimeLedger -WorkspaceRoot $StgRoot
+    $f1Http = try { [int](Invoke-WebRequest -Uri "http://127.0.0.1:$StagingHttpPort/api/health" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { 0 }
+    $f1MigCount = [int](& docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -t -A -U postgres -d gms -c 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;' | Out-String).Trim()
+    $f1TblRestoredOut = (& docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -t -A -U postgres -d gms -c 'SELECT COALESCE(to_regclass(''public."ProductCatalog"'')::text, ''NONE'');' | Out-String).Trim()
+    $f1Text = $f1Out | Out-String
+    [bool]$f1Passed = ($f1Exit -eq 1 -and ($f1Text -match 'Prisma database migration deployment failed') -and ($f1Text -match 'RESTORE_DONE') -and ($f1Text -match 'GMS RECOVERY ORCHESTRATOR - COMPLETED') -and $f1Ledger.phase -eq 'ROLLBACK_COMPLETED' -and $f1Http -eq 200 -and $f1MigCount -eq 20 -and $f1TblRestoredOut -eq 'NONE')
+    if (-not $f1Passed) {
+        & docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -v ON_ERROR_STOP=1 -U postgres -d gms -c 'DROP TABLE IF EXISTS "ProductCatalog";' | Out-Null
+        throw "FIX F1 failed migration auto-rollback failed (Exit=$f1Exit, Phase=$($f1Ledger.phase), Http=$f1Http, Mig=$f1MigCount, Tbl=$f1TblRestoredOut): $f1Text"
+    }
+
+    Write-Host "[Stage F2] Failure Injection: Post-Migration Backend Healthcheck Failure -> Automatic Coordinated Rollback..." -ForegroundColor Magenta
+    & docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -v ON_ERROR_STOP=1 -U postgres -d gms -c "UPDATE ""AppSetting"" SET value = 'TRUE' WHERE key = 'GMS_RESTORE_ALLOWED';" | Out-Null
+    $targetBeImgIdF2 = (& docker inspect --format '{{.Id}}' "ghcr.io/rahmatauliya10/gms-backend@$TargetBeDig" | Out-String).Trim()
+    $f2StopFile = Join-Path $env:TEMP "${StgPrefix}_f2_stop"
+    Remove-Item -LiteralPath $f2StopFile -Force -ErrorAction SilentlyContinue
+    $f2KillerJob = Start-Job -ScriptBlock {
+        param([string]$BeContainer, [string]$TargetImageId, [string]$StopFile)
+        $deadline = (Get-Date).AddMinutes(20)
+        while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $StopFile)) {
+            $raw = (& docker inspect --format '{{.Image}}|{{.State.Status}}' $BeContainer 2>$null | Out-String).Trim()
+            if ($raw -match '^([^|]+)\|running$' -and $Matches[1].Trim() -eq $TargetImageId) {
+                & docker stop -t 1 $BeContainer *> $null
+                break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    } -ArgumentList $baseBackend, $targetBeImgIdF2, $f2StopFile
+    $oldEapF2 = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    Push-Location $StgRoot
+    try {
+        $f2Out = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+            -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
+            -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
+        $f2Exit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = $oldEapF2
+        Set-Content -LiteralPath $f2StopFile -Value "stop" -Encoding ASCII
+        Wait-Job -Job $f2KillerJob -Timeout 10 | Out-Null
+        Remove-Job -Job $f2KillerJob -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $f2StopFile -Force -ErrorAction SilentlyContinue
+    }
+    $f2Ledger = Get-GmsRuntimeLedger -WorkspaceRoot $StgRoot
+    $f2Http = try { [int](Invoke-WebRequest -Uri "http://127.0.0.1:$StagingHttpPort/api/health" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { 0 }
+    $f2MigCount = [int](& docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -t -A -U postgres -d gms -c 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;' | Out-String).Trim()
+    $f2Text = $f2Out | Out-String
+    [bool]$f2Passed = ($f2Exit -eq 1 -and ($f2Text -match 'RESTORE_DONE') -and ($f2Text -match 'GMS RECOVERY ORCHESTRATOR - COMPLETED') -and $f2Ledger.phase -eq 'ROLLBACK_COMPLETED' -and $f2Http -eq 200 -and $f2MigCount -eq 20)
+    if (-not $f2Passed) { throw "FIX F2 failed backend startup auto-rollback failed (Exit=$f2Exit, Phase=$($f2Ledger.phase), Http=$f2Http, Mig=$f2MigCount): $f2Text" }
+
+    Write-Host "[Stage F3] Failure Injection: Post-Migration Authenticated Smoke Failure -> Automatic Coordinated Rollback..." -ForegroundColor Magenta
+    & docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -v ON_ERROR_STOP=1 -U postgres -d gms -c "UPDATE ""AppSetting"" SET value = 'TRUE' WHERE key = 'GMS_RESTORE_ALLOWED';" | Out-Null
+    $f3StopFile = Join-Path $env:TEMP "${StgPrefix}_f3_stop"
+    Remove-Item -LiteralPath $f3StopFile -Force -ErrorAction SilentlyContinue
+    $f3LedgerPath = Join-Path $StgRoot "maintenance\runtime-ledger.json"
+    $f3SmokeInjectorJob = Start-Job -ScriptBlock {
+        param([string]$LedgerPath, [string]$PgContainer, [string]$PgPass, [string]$StopFile)
+        $deadline = (Get-Date).AddMinutes(20)
+        while ((Get-Date) -lt $deadline -and -not (Test-Path -LiteralPath $StopFile)) {
+            if (Test-Path -LiteralPath $LedgerPath -PathType Leaf) {
+                try {
+                    $lObj = Get-Content -LiteralPath $LedgerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($lObj -and [string]$lObj.phase -eq 'CONTAINERS_SWITCHED') {
+                        & docker exec -e "PGPASSWORD=$PgPass" $PgContainer psql -v ON_ERROR_STOP=1 -U postgres -d gms -c 'UPDATE "User" SET "tokenVersion" = "tokenVersion" + 1 WHERE username = ''admin'';' *> $null
+                        break
+                    }
+                } catch {}
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    } -ArgumentList $f3LedgerPath, $pgContainer, $PgPass, $f3StopFile
+    $oldEapF3 = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    Push-Location $StgRoot
+    try {
+        $f3Out = & pwsh -NoProfile -File $StgUpdateEntry `
+            -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
+            -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
+            -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
+        $f3Exit = $LASTEXITCODE
+    } finally {
+        Pop-Location
+        $ErrorActionPreference = $oldEapF3
+        Set-Content -LiteralPath $f3StopFile -Value "stop" -Encoding ASCII
+        Wait-Job -Job $f3SmokeInjectorJob -Timeout 10 | Out-Null
+        Remove-Job -Job $f3SmokeInjectorJob -Force -ErrorAction SilentlyContinue
+        Remove-Item -LiteralPath $f3StopFile -Force -ErrorAction SilentlyContinue
+    }
+    $f3Ledger = Get-GmsRuntimeLedger -WorkspaceRoot $StgRoot
+    $f3Http = try { [int](Invoke-WebRequest -Uri "http://127.0.0.1:$StagingHttpPort/api/health" -UseBasicParsing -TimeoutSec 5).StatusCode } catch { 0 }
+    $f3MigCount = [int](& docker exec -e "PGPASSWORD=$PgPass" $pgContainer psql -t -A -U postgres -d gms -c 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;' | Out-String).Trim()
+    $f3Text = $f3Out | Out-String
+    [bool]$f3Passed = ($f3Exit -eq 1 -and ($f3Text -match 'Normal Deployment smoke verification FAILED') -and ($f3Text -match 'RESTORE_DONE') -and ($f3Text -match 'GMS RECOVERY ORCHESTRATOR - COMPLETED') -and $f3Ledger.phase -eq 'ROLLBACK_COMPLETED' -and $f3Http -eq 200 -and $f3MigCount -eq 20)
+    if (-not $f3Passed) { throw "FIX F3 failed smoke auto-rollback failed (Exit=$f3Exit, Phase=$($f3Ledger.phase), Http=$f3Http, Mig=$f3MigCount): $f3Text" }
+
+    $evidence['stages']['automaticFailureTriggeredRollbacks'] = [ordered]@{
+        passed                        = ($f1Passed -and $f2Passed -and $f3Passed)
+        failedMigrationAutoRollback   = $f1Passed
+        failedBackendStartupRollback  = $f2Passed
+        failedAuthSmokeAutoRollback   = $f3Passed
+    }
+
+    # --- Stage E: Interrupted Ledger Hard-Stop, Concurrent Lock Rejection, Stopped & Missing Container Recovery ---
+    Write-Host "[Stage E] Testing interrupted ledger hard-stop, watchdog lock guard, stopped & missing container recovery..." -ForegroundColor Yellow
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $StgRoot -Operation 'Deploy' -Phase 'MIGRATION_STARTED' -OperationId 'stg-int-op' -PreviousReleaseSha $LegacySha -TargetReleaseTag $TargetSha -PreviousDigests @{ backend = $LegacyBeDig; frontend = $LegacyFeDig; migrator = $LegacyMigDig } -RuntimeMode 'DockerCli' -RuntimeSpecPath $StgSpecPath -RollbackManifestPath (Join-Path $StgRoot "backups\local\MISSING_MANIFEST.json") -MutationStarted $true -MigrationStarted $true)
     $oldEapRec = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $recOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot 2>&1
+        $recOut = & pwsh -NoProfile -File $StgUpdateEntry -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot 2>&1
         $recExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEapRec }
     $interruptedHardStop = ($recExit -ne 0 -and (($recOut | Out-String) -match 'CRITICAL RECOVERY HARD STOP'))
 
     Set-Content -LiteralPath (Join-Path $StgRoot "maintenance\active") -Value "MAINTENANCE_ACTIVE_DEPLOY" -Encoding UTF8
-    $wdBlockedOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1") `
+    $wdBlockedOut = & pwsh -NoProfile -File $StgWatchdogEntry `
         -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot 2>&1
     $wdBlockedExit = $LASTEXITCODE
 
@@ -862,18 +1058,54 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
     & docker stop $baseBackend | Out-Null
 
     $swRec = [System.Diagnostics.Stopwatch]::StartNew()
-    $wdRecOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1") `
+    $wdRecOut = & pwsh -NoProfile -File $StgWatchdogEntry `
         -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot 2>&1
     $wdRecExit = $LASTEXITCODE
     $swRec.Stop()
 
+    # Delete backend container completely & verify Watchdog recreates missing container from immutable active-release.json!
+    & docker rm -f $baseBackend | Out-Null
+    $wdMissingOut = & pwsh -NoProfile -File $StgWatchdogEntry `
+        -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot 2>&1
+    $wdMissingExit = $LASTEXITCODE
+    $missingRecBeId = (& docker inspect --format '{{.Id}}' $baseBackend 2>$null | Out-String).Trim()
     $finalHttp = Invoke-WebRequest -Uri "http://127.0.0.1:$StagingHttpPort/api/health" -UseBasicParsing -TimeoutSec 5
+
+    # --- Stage G (FIX F): Full 5-Image Docker Archive Save / Load Restore Drill ---
+    Write-Host "[Stage G] Executing full 5-image archive docker save + docker load verification..." -ForegroundColor Cyan
+    $archiveTar = Join-Path $StgRoot "gms-five-images.tar"
+    $fiveImages = @(
+        $PostgresImg,
+        $NginxImg,
+        "ghcr.io/rahmatauliya10/gms-backend@$TargetBeDig",
+        "ghcr.io/rahmatauliya10/gms-frontend@$TargetFeDig",
+        "ghcr.io/rahmatauliya10/gms-backend-migrator@$TargetMigDig"
+    )
+    & docker save -o $archiveTar @fiveImages 2>&1 | Out-Null
+    [bool]$saveOk = ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $archiveTar -PathType Leaf))
+    [int64]$archiveBytes = if ($saveOk) { (Get-Item -LiteralPath $archiveTar).Length } else { 0 }
+    & docker load -i $archiveTar 2>&1 | Out-Null
+    [bool]$loadOk = ($LASTEXITCODE -eq 0)
+    [bool]$all5InspectOk = $true
+    foreach ($im5 in $fiveImages) {
+        $null = (& docker image inspect --format '{{.Id}}' $im5 2>$null | Out-String)
+        if ($LASTEXITCODE -ne 0) { $all5InspectOk = $false }
+    }
+    Remove-Item -LiteralPath $archiveTar -Force -ErrorAction SilentlyContinue
+
     $evidence['stages']['watchdogAndInterruptedRecovery'] = [ordered]@{
         interruptedMissingManifestHardStop = $interruptedHardStop
         watchdogBlockedDuringFreeze        = ($wdBlockedExit -eq 3 -and (($wdBlockedOut | Out-String) -match 'WATCHDOG WRITER STARTUP BLOCKED'))
         watchdogColdBootRecovered          = ($wdRecExit -eq 0)
+        watchdogMissingContainerRecovered  = ($wdMissingExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($missingRecBeId))
         coldBootRecoveryMs                 = [int]$swRec.ElapsedMilliseconds
         postRecoveryHttpStatus             = [int]$finalHttp.StatusCode
+    }
+    $evidence['stages']['fiveImageArchiveRestoreDrill'] = [ordered]@{
+        passed       = ($saveOk -and $archiveBytes -gt 0 -and $loadOk -and $all5InspectOk)
+        archiveBytes = $archiveBytes
+        imagesCount  = $fiveImages.Count
+        allDigestsVerified = $all5InspectOk
     }
 
     $LiveProdPgAfter = (& docker ps -a -q -f "name=^/gate-system-postgres$" 2>$null | Out-String).Trim()
@@ -885,9 +1117,12 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         $evidence['stages']['preMutationFailClosedGuard']['passed'] -and
         $evidence['stages']['forwardDeploymentAndE2E']['passed'] -and
         $evidence['stages']['orchestratorRollbackTo8050dc6']['passed'] -and
+        $evidence['stages']['automaticFailureTriggeredRollbacks']['passed'] -and
         $evidence['stages']['watchdogAndInterruptedRecovery']['interruptedMissingManifestHardStop'] -and
         $evidence['stages']['watchdogAndInterruptedRecovery']['watchdogBlockedDuringFreeze'] -and
         $evidence['stages']['watchdogAndInterruptedRecovery']['watchdogColdBootRecovered'] -and
+        $evidence['stages']['watchdogAndInterruptedRecovery']['watchdogMissingContainerRecovered'] -and
+        $evidence['stages']['fiveImageArchiveRestoreDrill']['passed'] -and
         $evidence['isolationScope']['prodUntouched']
     )
 

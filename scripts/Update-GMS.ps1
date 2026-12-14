@@ -81,6 +81,12 @@ param(
     [string]$ProvenanceManifestPath = "",
 
     [Parameter(Mandatory = $false)]
+    [string]$ExpectedRuntimeSpecSha256 = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$AttestationEvidenceDir = "",
+
+    [Parameter(Mandatory = $false)]
     [switch]$VerifyReleaseChecksums,
 
     [Parameter(Mandatory = $false)]
@@ -100,12 +106,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 $WorkspaceRoot = (Resolve-Path "$PSScriptRoot\..").Path
-$CommonModule = Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1"
-$CliModule = Join-Path $PSScriptRoot "runtime\Gms.Runtime.DockerCli.psm1"
-Import-Module $CommonModule -Force -DisableNameChecking
-Import-Module $CliModule -Force -DisableNameChecking
-
-if ($SkipBinarySignatureCheck -and (Test-GmsIsWindows)) {
+$isWindowsHost = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+if ($SkipBinarySignatureCheck -and $isWindowsHost) {
     throw "CRITICAL SECURITY VIOLATION (P0-08): -SkipBinarySignatureCheck is strictly prohibited in Update-GMS.ps1 on Windows hosts."
 }
 
@@ -120,6 +122,46 @@ $EffectiveEnvFile = if (-not [string]::IsNullOrWhiteSpace($EnvFilePath)) {
 } else {
     Join-Path $WorkspaceRoot "backend\.env"
 }
+
+# MANDATORY independent release integrity & attestation gate BEFORE importing unverified runtime modules (P0-08 / FIX B)
+$defaultChecksums = if ($ChecksumsPath) { $ChecksumsPath } else { Join-Path $WorkspaceRoot "artifacts\release-proof\RELEASE_CHECKSUMS.sha256" }
+$defaultProvJson = if ($ProvenanceManifestPath) { $ProvenanceManifestPath } else { Join-Path $WorkspaceRoot "artifacts\release-proof\release_manifest_provenance.json" }
+if ($Action -eq "Deploy" -or $VerifyReleaseChecksums) {
+    $verifierScript = Join-Path $PSScriptRoot "verify-release-integrity.ps1"
+    if (-not [System.IO.File]::Exists($verifierScript)) {
+        throw "CRITICAL INTEGRITY FAILURE (P0-08): Independent release verifier missing at '$verifierScript'."
+    }
+    $verifySha = if ($TargetReleaseTag) { $TargetReleaseTag } else { "" }
+    if (-not ($verifySha -match '^[a-fA-F0-9]{40}$')) {
+        throw "CRITICAL INTEGRITY FAILURE (P0-08): Production Deploy/-VerifyReleaseChecksums requires full 40-character -TargetReleaseTag SHA."
+    }
+    $verifyParams = @{
+        TargetReleaseSha       = $verifySha
+        WorkspaceRoot          = $WorkspaceRoot
+        ChecksumsPath          = $defaultChecksums
+        ProvenanceManifestPath = $defaultProvJson
+        RuntimeSpecPath        = $EffectiveSpec
+    }
+    if ($Action -eq "Deploy") {
+        $verifyParams['RequireManifest'] = $true
+        $verifyParams['VerifyAttestation'] = $true
+    }
+    if ($TargetManifestPath) { $verifyParams['ReleaseManifestPath'] = $TargetManifestPath }
+    if ($BackendDigest) { $verifyParams['BackendDigest'] = $BackendDigest }
+    if ($FrontendDigest) { $verifyParams['FrontendDigest'] = $FrontendDigest }
+    if ($MigratorDigest) { $verifyParams['MigratorDigest'] = $MigratorDigest }
+    if ($ExpectedRuntimeSpecSha256) { $verifyParams['ExpectedRuntimeSpecSha256'] = $ExpectedRuntimeSpecSha256 }
+    if ($AttestationEvidenceDir) { $verifyParams['AttestationEvidenceDir'] = $AttestationEvidenceDir }
+    & $verifierScript @verifyParams
+    if ($LASTEXITCODE -ne 0) {
+        throw "Independent release integrity verification failed (Exit=$LASTEXITCODE)."
+    }
+}
+
+$CommonModule = Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1"
+$CliModule = Join-Path $PSScriptRoot "runtime\Gms.Runtime.DockerCli.psm1"
+Import-Module $CommonModule -Force -DisableNameChecking
+Import-Module $CliModule -Force -DisableNameChecking
 
 # Pre-read spec stateRoot when -StateRoot is not explicitly overridden (P0-06)
 $specPreviewObj = $null
@@ -153,31 +195,6 @@ $allowUnresolved = ($Action -in @('Preflight', 'Plan') -and $RuntimeMode -eq 'Co
 $validatedSpec = Import-GmsRuntimeSpecification -SpecPath $EffectiveSpec -WorkspaceRoot $EffectiveStateRoot -EnvMap $dotEnv -AllowUnresolvedOptionalVars:$allowUnresolved
 if ($validatedSpec['projectName'] -ne $ProjectName) {
     throw "CRITICAL CONFIG MISMATCH: Runtime spec projectName '$($validatedSpec['projectName'])' does not match -ProjectName '$ProjectName'."
-}
-
-# Independent release integrity verification (P0-08)
-$defaultChecksums = if ($ChecksumsPath) { $ChecksumsPath } else { Join-Path $WorkspaceRoot "artifacts\release-proof\RELEASE_CHECKSUMS.sha256" }
-$defaultProvJson = if ($ProvenanceManifestPath) { $ProvenanceManifestPath } else { Join-Path $WorkspaceRoot "artifacts\release-proof\release_manifest_provenance.json" }
-if ($VerifyReleaseChecksums -or ($Action -eq "Deploy" -and (Test-Path -LiteralPath $defaultChecksums -PathType Leaf) -and (Test-Path -LiteralPath $defaultProvJson -PathType Leaf))) {
-    $verifierScript = Join-Path $PSScriptRoot "verify-release-integrity.ps1"
-    $verifySha = if ($TargetReleaseTag) { $TargetReleaseTag } else { "" }
-    if (-not ($verifySha -match '^[a-fA-F0-9]{40}$')) {
-        throw "CRITICAL INTEGRITY FAILURE (P0-08): -VerifyReleaseChecksums requires full 40-character -TargetReleaseTag SHA."
-    }
-    $verifyParams = @{
-        TargetReleaseSha       = $verifySha
-        WorkspaceRoot          = $WorkspaceRoot
-        ChecksumsPath          = $defaultChecksums
-        ProvenanceManifestPath = $defaultProvJson
-    }
-    if ($TargetManifestPath) { $verifyParams['ReleaseManifestPath'] = $TargetManifestPath }
-    if ($BackendDigest) { $verifyParams['BackendDigest'] = $BackendDigest }
-    if ($FrontendDigest) { $verifyParams['FrontendDigest'] = $FrontendDigest }
-    if ($MigratorDigest) { $verifyParams['MigratorDigest'] = $MigratorDigest }
-    & $verifierScript @verifyParams
-    if ($LASTEXITCODE -ne 0) {
-        throw "Independent release integrity verification failed (Exit=$LASTEXITCODE)."
-    }
 }
 
 $DeployScript = Join-Path $PSScriptRoot "deploy-with-rollback.ps1"
@@ -219,6 +236,25 @@ switch ($Action) {
         }
     }
     "Rollback" {
+        $rbLedger = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
+        if ($rbLedger -and ($rbLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', ''))) {
+            $opPrevTag = if ($PSBoundParameters.ContainsKey('PreviousReleaseTag')) { $PreviousReleaseTag } else { '' }
+            $boundRb = Assert-GmsRecoveryLedgerBinding `
+                -Ledger $rbLedger `
+                -RuntimeSpecPath $EffectiveSpec `
+                -OperatorPreviousReleaseTag $opPrevTag `
+                -OperatorPreviousBackendDigest $PreviousBackendDigest `
+                -OperatorPreviousFrontendDigest $PreviousFrontendDigest `
+                -OperatorPreviousMigratorDigest $PreviousMigratorDigest `
+                -OperatorRollbackManifestPath $RollbackManifestPath `
+                -OperatorExpectedInstallationUuid $ExpectedInstallationUuid
+            $deployParams['PreviousReleaseTag'] = $boundRb.PreviousReleaseSha
+            $deployParams['PreviousBackendDigest'] = $boundRb.PreviousBackendDigest
+            $deployParams['PreviousFrontendDigest'] = $boundRb.PreviousFrontendDigest
+            $deployParams['PreviousMigratorDigest'] = $boundRb.PreviousMigratorDigest
+            if ($boundRb.RollbackManifestPath) { $deployParams['RollbackManifestPath'] = $boundRb.RollbackManifestPath }
+            if ($boundRb.DbInstallationUuid) { $deployParams['ExpectedInstallationUuid'] = $boundRb.DbInstallationUuid }
+        }
         $deployParams['RollbackOnly'] = $true
     }
     "Recover" {
@@ -240,60 +276,37 @@ switch ($Action) {
             exit 0
         }
 
-        $recBackendDig = if ($PreviousBackendDigest) { $PreviousBackendDigest } elseif ($ledger.PSObject.Properties['previousDigests'] -and $ledger.previousDigests -and $ledger.previousDigests.backend) { [string]$ledger.previousDigests.backend } else { '' }
-        $recFrontendDig = if ($PreviousFrontendDigest) { $PreviousFrontendDigest } elseif ($ledger.PSObject.Properties['previousDigests'] -and $ledger.previousDigests -and $ledger.previousDigests.frontend) { [string]$ledger.previousDigests.frontend } else { '' }
-        $recMigratorDig = if ($PreviousMigratorDigest) { $PreviousMigratorDigest } elseif ($ledger.PSObject.Properties['previousDigests'] -and $ledger.previousDigests -and $ledger.previousDigests.migrator) { [string]$ledger.previousDigests.migrator } else { '' }
-        $recPrevSha = if ($PreviousReleaseTag -and $PreviousReleaseTag -ne 'stable') { $PreviousReleaseTag } elseif ($ledger.PSObject.Properties['previousReleaseSha'] -and $ledger.previousReleaseSha) { [string]$ledger.previousReleaseSha } else { '' }
+        $opPrevTag = if ($PSBoundParameters.ContainsKey('PreviousReleaseTag')) { $PreviousReleaseTag } else { '' }
+        $bound = Assert-GmsRecoveryLedgerBinding `
+            -Ledger $ledger `
+            -RuntimeSpecPath $EffectiveSpec `
+            -OperatorPreviousReleaseTag $opPrevTag `
+            -OperatorPreviousBackendDigest $PreviousBackendDigest `
+            -OperatorPreviousFrontendDigest $PreviousFrontendDigest `
+            -OperatorPreviousMigratorDigest $PreviousMigratorDigest `
+            -OperatorRollbackManifestPath $RollbackManifestPath `
+            -OperatorExpectedInstallationUuid $ExpectedInstallationUuid
 
-        if ([bool]$ledger.migrationStarted) {
-            # P0-04 HARD INVARIANT: migrationStarted=true MUST NEVER enter pre-migration recovery, EVEN IF rollback manifest is missing or corrupt!
-            $rbManPath = if ($RollbackManifestPath) { $RollbackManifestPath } elseif ($ledger.PSObject.Properties['rollbackManifestPath']) { [string]$ledger.rollbackManifestPath } else { '' }
-            if ([string]::IsNullOrWhiteSpace($rbManPath) -or -not (Test-Path -LiteralPath $rbManPath -PathType Leaf)) {
-                throw "CRITICAL RECOVERY HARD STOP (P0-04): migrationStarted=true, but backup rollback manifest '$rbManPath' is missing! Maintenance freeze preserved and writers remain stopped."
-            }
-            try {
-                [void](Get-Content -LiteralPath $rbManPath -Raw -Encoding UTF8 | ConvertFrom-Json)
-            } catch {
-                throw "CRITICAL RECOVERY HARD STOP (P0-04): Rollback manifest '$rbManPath' is unreadable/corrupt: $($_.Exception.Message). Maintenance freeze preserved."
-            }
-            if ($ledger.PSObject.Properties['rollbackManifestSha256'] -and -not [string]::IsNullOrWhiteSpace([string]$ledger.rollbackManifestSha256)) {
-                $actualRbSha = Get-GmsFileSha256Safe -FilePath $rbManPath
-                if ($actualRbSha -ne [string]$ledger.rollbackManifestSha256) {
-                    throw "CRITICAL RECOVERY HARD STOP (P0-04): Rollback manifest SHA-256 mismatch (Expected='$($ledger.rollbackManifestSha256)', Actual='$actualRbSha'). Maintenance freeze preserved."
-                }
-            }
-            if (-not $recBackendDig -or -not $recFrontendDig -or -not $recMigratorDig -or
-                $recBackendDig -notmatch '^sha256:[a-fA-F0-9]{64}$' -or
-                $recFrontendDig -notmatch '^sha256:[a-fA-F0-9]{64}$' -or
-                $recMigratorDig -notmatch '^sha256:[a-fA-F0-9]{64}$') {
-                throw "CRITICAL RECOVERY HARD STOP (P0-04): Post-migration recovery requires explicit immutable 64-hex digests for previous backend, frontend, and migrator (mutable tag fallback forbidden)."
-            }
-            $deployParams['RollbackManifestPath'] = $rbManPath
-            $deployParams['PreviousBackendDigest'] = $recBackendDig
-            $deployParams['PreviousFrontendDigest'] = $recFrontendDig
-            $deployParams['PreviousMigratorDigest'] = $recMigratorDig
-            if (-not $ExpectedInstallationUuid -and $ledger.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$ledger.dbInstallationUuid)) {
-                $deployParams['ExpectedInstallationUuid'] = [string]$ledger.dbInstallationUuid
-            }
-            if ($recPrevSha) { $deployParams['PreviousReleaseTag'] = $recPrevSha }
+        if ($bound.MigrationStarted) {
+            $deployParams['RollbackManifestPath'] = $bound.RollbackManifestPath
+            $deployParams['PreviousBackendDigest'] = $bound.PreviousBackendDigest
+            $deployParams['PreviousFrontendDigest'] = $bound.PreviousFrontendDigest
+            $deployParams['PreviousMigratorDigest'] = $bound.PreviousMigratorDigest
+            if ($bound.DbInstallationUuid) { $deployParams['ExpectedInstallationUuid'] = $bound.DbInstallationUuid }
+            $deployParams['PreviousReleaseTag'] = $bound.PreviousReleaseSha
             $deployParams['RollbackOnly'] = $true
             $deployParams['RecoverInterrupted'] = $true
-        } elseif ($ledger.PSObject.Properties['mutationStarted'] -and -not [bool]$ledger.mutationStarted) {
+        } elseif (-not $bound.MutationStarted) {
             # Pre-mutation interruption: no container/DB change started; confirm preflight and exit cleanly without destructive rollback
             Write-Host "[GMS Recovery] Pre-mutation interruption verified (mutationStarted=false, migrationStarted=false). Validating stack state without destructive rollback..." -ForegroundColor Green
             $deployParams['PreflightOnly'] = $true
         } else {
             # Pre-migration mutation occurred (e.g., writers stopped before migrationStarted): enforce explicit schema-compatible rollback
-            if (-not $recBackendDig -or -not $recFrontendDig -or -not $recMigratorDig) {
-                throw "CRITICAL RECOVERY HARD STOP (P0-04): Pre-migration interrupted rollback requires explicit immutable previous digests (mutable fallback prohibited)."
-            }
-            $deployParams['PreviousBackendDigest'] = $recBackendDig
-            $deployParams['PreviousFrontendDigest'] = $recFrontendDig
-            $deployParams['PreviousMigratorDigest'] = $recMigratorDig
-            if (-not $ExpectedInstallationUuid -and $ledger.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$ledger.dbInstallationUuid)) {
-                $deployParams['ExpectedInstallationUuid'] = [string]$ledger.dbInstallationUuid
-            }
-            if ($recPrevSha) { $deployParams['PreviousReleaseTag'] = $recPrevSha }
+            $deployParams['PreviousBackendDigest'] = $bound.PreviousBackendDigest
+            $deployParams['PreviousFrontendDigest'] = $bound.PreviousFrontendDigest
+            $deployParams['PreviousMigratorDigest'] = $bound.PreviousMigratorDigest
+            if ($bound.DbInstallationUuid) { $deployParams['ExpectedInstallationUuid'] = $bound.DbInstallationUuid }
+            $deployParams['PreviousReleaseTag'] = $bound.PreviousReleaseSha
             $deployParams['RollbackOnly'] = $true
             $deployParams['NoSchemaChangeVerified'] = $true
             $deployParams['RecoverInterrupted'] = $true

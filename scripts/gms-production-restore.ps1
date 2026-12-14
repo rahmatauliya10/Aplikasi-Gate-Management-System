@@ -263,6 +263,109 @@ function Assert-RestoreStorageCapacity {
     }
 }
 
+function Resolve-GmsVerifiedVolumeHelperImage {
+    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+    $candImages = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($ContainerName)) {
+        $liveImg = (& docker inspect --format "{{.Config.Image}}" $ContainerName 2>$null | Out-String).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($liveImg)) { $candImages.Add($liveImg) }
+    }
+    foreach ($im in @(
+        'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
+        'ghcr.io/rahmatauliya10/gms-backend@sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243',
+        'ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06',
+        'postgres:15.12-alpine',
+        'postgres:15-alpine',
+        'alpine:latest'
+    )) { $candImages.Add($im) }
+
+    foreach ($cand in $candImages) {
+        $imgId = (& docker image inspect --format "{{.Id}}" $cand 2>$null | Out-String).Trim()
+        if ($LASTEXITCODE -eq 0 -and $imgId -match '^sha256:[a-fA-F0-9]{64}$') {
+            return [PSCustomObject]@{ Ref = $cand; DigestId = $imgId }
+        }
+    }
+    throw "CRITICAL VOLUME HELPER FAILURE: No locally verified immutable helper image found for isolated uploads volume operations (refusing unverified remote pull)."
+}
+
+function Invoke-GmsVolumeVerifiedSync {
+    param(
+        [Parameter(Mandatory=$true)][string]$HelperImageRef,
+        [Parameter(Mandatory=$true)][string]$SourceSpec,
+        [Parameter(Mandatory=$true)][string]$DestSpec,
+        [Parameter(Mandatory=$false)][switch]$ClearDestFirst,
+        [Parameter(Mandatory=$false)][switch]$SimulatePartialDest,
+        [Parameter(Mandatory=$false)][string]$ExpectedOwnerUidGid = "",
+        [Parameter(Mandatory=$false)][string]$OperationLabel = "Volume Sync"
+    )
+    $clearFlag = if ($ClearDestFirst) { "1" } else { "0" }
+    $partialFlag = if ($SimulatePartialDest) { "1" } else { "0" }
+    $syncSh = @'
+set -e
+calc_inv() {
+  d="$1"
+  cd "$d"
+  find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+    sz=$(stat -c '%s' "$f")
+    hash=$(sha256sum "$f" | awk '{print $1}')
+    printf '%s|%s|%s\n' "$f" "$sz" "$hash"
+  done
+}
+calc_dir_bytes() {
+  d="$1"
+  du -sk "$d" | awk '{print $1 * 1024}'
+}
+src_bytes=$(calc_dir_bytes /vol_src)
+avail_kb=$(df -kP /vol_dst | awk 'NR==2 {print $4}')
+avail_bytes=$((avail_kb * 1024))
+if [ "$avail_bytes" -lt "$src_bytes" ]; then
+  echo "DISK_FULL: avail=$avail_bytes required=$src_bytes" >&2
+  exit 28
+fi
+if [ "__CLEAR__" = "1" ]; then
+  find /vol_dst -mindepth 1 -delete
+fi
+if [ -n "$(find /vol_src -mindepth 1 -maxdepth 1)" ]; then
+  cp -a /vol_src/. /vol_dst/
+fi
+if [ -n "__OWNER__" ]; then
+  chown -R "__OWNER__" /vol_dst
+  bad_owner=$(find /vol_dst -mindepth 1 -exec stat -c '%u:%g %n' {} + | awk '$1 != "__OWNER__" {print; exit}')
+  if [ -n "$bad_owner" ]; then
+    echo "OWNERSHIP_MISMATCH: $bad_owner" >&2
+    exit 13
+  fi
+fi
+if [ "__PARTIAL__" = "1" ]; then
+  echo "SIMULATED_PARTIAL_COPY" > /vol_dst/.partial_corruption_marker
+fi
+calc_inv /vol_src > /tmp/src.inv
+calc_inv /vol_dst > /tmp/dst.inv
+if ! cmp -s /tmp/src.inv /tmp/dst.inv; then
+  echo "INVENTORY_MISMATCH_DETECTED" >&2
+  diff -u /tmp/src.inv /tmp/dst.inv >&2 || true
+  exit 12
+fi
+src_count=$(wc -l < /tmp/src.inv | tr -d ' ')
+inv_sha=$(sha256sum /tmp/dst.inv | awk '{print $1}')
+echo "VERIFIED_SYNC files=$src_count bytes=$src_bytes inv_sha256=$inv_sha"
+'@
+    $syncSh = $syncSh.Replace('__CLEAR__', $clearFlag).Replace('__PARTIAL__', $partialFlag).Replace('__OWNER__', $ExpectedOwnerUidGid) -replace "`r`n", "`n"
+    $syncB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($syncSh))
+
+    $out = (& docker run --rm --network none -v "${SourceSpec}:/vol_src:ro" -v "${DestSpec}:/vol_dst" --entrypoint sh $HelperImageRef -c "echo '$syncB64' | base64 -d | sh" 2>&1 | Out-String)
+    $ec = $LASTEXITCODE
+    if ($ec -ne 0 -or $out -notmatch 'VERIFIED_SYNC files=(\d+) bytes=(\d+) inv_sha256=([a-f0-9]{64})') {
+        throw "FAIL-CLOSED VOLUME SYNC ERROR ($OperationLabel, Exit=$ec): $out"
+    }
+    return [PSCustomObject]@{
+        FileCount       = [int]$Matches[1]
+        Bytes           = [int64]$Matches[2]
+        InventorySha256 = [string]$Matches[3]
+        RawOutput       = $out.Trim()
+    }
+}
+
 function Exec-LiveDbQueryInternal {
     param(
         [Parameter(Mandatory=$true)][string]$Container,
@@ -354,11 +457,15 @@ Write-Log "=====================================================================
 
 # Inisialisasi variabel failure-path sebelum try untuk mematuhi Set-StrictMode
 [string]$PreRestoreUploadsDir = ""
+[bool]$PreRestoreUploadsVerified = $false
 [string]$StagingUploadDir = ""
 [string]$PreRestoreDbDump = ""
 [string]$LiveContainerId = ""
 [string]$PromotionPhase = "BEFORE_LIVE_PROMOTION"
 [bool]$RestoreSucceeded = $false
+[bool]$UploadsRollbackSucceeded = $false
+[string]$PreRestoreUploadsDir = ""
+[string]$EffectiveFaultPhaseStored = ""
 [string]$BackupId = ""
 [string]$ActualDumpHash = ""
 [string]$AttArchivePath = ""
@@ -496,9 +603,11 @@ if ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -eq "TRUE") {
     if ($LiveDbName -eq "gms") {
         throw "CRITICAL GOVERNANCE VIOLATION: Target database [$LiveDbName] is the operational database name! Drill must use an isolated fixture database."
     }
-    [string]$realProjectUploads = Join-Path -Path $ProjectRootDir -ChildPath "uploads"
-    if ($UploadDir -eq $realProjectUploads) {
-        throw "CRITICAL GOVERNANCE VIOLATION: Target uploads directory [$UploadDir] points to operational project uploads! Drill must use an isolated fixture uploads directory."
+    if ([string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
+        [string]$realProjectUploads = Join-Path -Path $ProjectRootDir -ChildPath "uploads"
+        if ($UploadDir -eq $realProjectUploads) {
+            throw "CRITICAL GOVERNANCE VIOLATION: Target uploads directory [$UploadDir] points to operational project uploads! Drill must use an isolated fixture uploads directory."
+        }
     }
     [string]$realMaintDir = Join-Path -Path $ProjectRootDir -ChildPath "maintenance"
     [string]$realMaintFlag = Join-Path -Path $ProjectRootDir -ChildPath "maintenance.flag"
@@ -518,7 +627,7 @@ if (-not $RecoveryOperationId) {
 function Update-RecoveryLedger {
     param(
         [Parameter(Mandatory=$true)]
-        [ValidateSet("PREPARED", "RESTORING", "RESTORED", "VERIFIED")]
+        [ValidateSet("PREPARED", "RESTORING", "RESTORED", "UPLOADS_PROMOTING", "VERIFIED")]
         [string]$State,
         [hashtable]$Extra = @{}
     )
@@ -533,7 +642,7 @@ function Update-RecoveryLedger {
         backupId = $BackupId
         status = $State
         updatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        dbRestoreExecuted = ($State -in @("RESTORED", "VERIFIED"))
+        dbRestoreExecuted = ($State -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED"))
     }
     foreach ($k in $Extra.Keys) {
         $obj[$k] = $Extra[$k]
@@ -564,13 +673,13 @@ if (Test-Path -Path $RecLedgerFile) {
     }
 
     if ($recLedger.recoveryOperationId -eq $RecoveryOperationId) {
-        if ($recLedger.status -in @("RESTORED", "VERIFIED") -or $recLedger.dbRestoreExecuted -eq $true) {
+        if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED") -or $recLedger.dbRestoreExecuted -eq $true) {
             throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Recovery operation [$RecoveryOperationId] already executed (status: $($recLedger.status)) at $($recLedger.updatedAt)."
         }
     }
 
-    if ($recLedger.status -eq "RESTORED") {
-        throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state RESTORED but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
+    if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING")) {
+        throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state $($recLedger.status) but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
     }
 }
 
@@ -1242,6 +1351,7 @@ function Invoke-AtomicPostgresRestore {
 
         # STRICT PRODUCTION FAULT INJECTION GUARD (FAIL-CLOSED: ZERO PRODUCTION OVERRIDES)
         [string]$EffectiveFaultPhase = if ($FaultInjectionPhase) { $FaultInjectionPhase } else { $env:GMS_FAULT_INJECTION_PHASE }
+        $EffectiveFaultPhaseStored = [string]$EffectiveFaultPhase
         if (-not [string]::IsNullOrWhiteSpace($EffectiveFaultPhase)) {
             # 1. Unconditional rejection of production database identity (NO CI OR DRILL OVERRIDES)
             if ($ActualEnvId -like "*PROD*" -or $LiveDbName -like "*prod*" -or $LiveContainer -like "*prod*") {
@@ -1331,35 +1441,66 @@ function Invoke-AtomicPostgresRestore {
     }
     Write-Log "  Live Database Migration verified ($LiveMigCount finished migrations) [PASS]" -Level "SUCCESS"
 
-    # 7b. Atomic Directory or Named Volume Swap for Attachments (P0-02)
+    # 7b. Fail-Closed Pre-Restore Backup + Verified Volume Replacement / Directory Swap (P0-02 / FIX C)
     $PromotionPhase = "DURING_ATTACHMENT_PROMOTION"
     $PreRestoreUploadsDir = Join-Path -Path $UploadScratchBase -ChildPath "uploads_pre_restore_${TimestampSuffix}"
     if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
-        Write-Log "  Promoting physical attachments atomically into Docker named volume [$UploadsVolumeName]..."
-        $utilImg = ""
-        $livePgImg = (& docker inspect --format "{{.Config.Image}}" $LiveContainer 2>$null | Out-String).Trim()
-        $candImages = @()
-        if (-not [string]::IsNullOrWhiteSpace($livePgImg)) { $candImages += $livePgImg }
-        $candImages += @('postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f', 'postgres:15.12-alpine', 'postgres:15-alpine', 'node:22-alpine', 'alpine:latest', 'nginx:1.27.4-alpine')
-        foreach ($candImg in $candImages) {
-            $iq = (& docker images -q $candImg 2>$null | Out-String).Trim()
-            if (-not [string]::IsNullOrWhiteSpace($iq)) { $utilImg = $candImg; break }
+        Write-Log "  Resolving verified immutable helper image for network-isolated uploads volume replacement [$UploadsVolumeName]..."
+        $helperImgInfo = Resolve-GmsVerifiedVolumeHelperImage -ContainerName $LiveContainer
+        Write-Log "  Helper image verified: $($helperImgInfo.Ref) (ID: $($helperImgInfo.DigestId)) [network=none]" -Level "INFO"
+
+        # Phase A: Snapshot target named volume BEFORE mutating /vol_target (NO error swallowing!)
+        if ($EffectiveFaultPhaseStored -eq "UPLOADS_BACKUP_FAILED") {
+            throw "INJECTED_FAULT_PRE_MUTATION: Simulated pre-restore backup copy failure on named volume [$UploadsVolumeName]. Target volume untouched."
         }
-        if (-not $utilImg) { $utilImg = 'postgres:15-alpine' }
+        if ($EffectiveFaultPhaseStored -eq "UPLOADS_DISK_FULL") {
+            throw "INJECTED_FAULT_PRE_MUTATION: Simulated insufficient disk space during pre-restore snapshot of [$UploadsVolumeName]. Target volume untouched."
+        }
         New-Item -Path $PreRestoreUploadsDir -ItemType Directory -Force | Out-Null
         $absPreUploads = [System.IO.Path]::GetFullPath($PreRestoreUploadsDir)
         $absStgUploads = [System.IO.Path]::GetFullPath($StagingUploadDir)
-        # Snapshot existing named volume contents to pre-restore staging folder first
-        & docker run --rm -v "${UploadsVolumeName}:/vol_target" -v "${absPreUploads}:/vol_bak" $utilImg sh -c "cp -a /vol_target/. /vol_bak/ 2>/dev/null || true" 2>&1 | Out-Null
-        # Clear named volume contents and populate strictly from reconciled staging archive
-        $volCopyOut = (& docker run --rm -v "${UploadsVolumeName}:/vol_target" -v "${absStgUploads}:/vol_stage:ro" $utilImg sh -c "find /vol_target -mindepth 1 -delete && cp -a /vol_stage/. /vol_target/" 2>&1 | Out-String)
-        if ($LASTEXITCODE -ne 0) {
-            throw "Failed promoting physical attachments into named volume [$UploadsVolumeName]: $volCopyOut"
+        Write-Log "  Phase A: Snapshotting existing named volume [$UploadsVolumeName] into verified pre-restore folder ($absPreUploads)..."
+        $bakVerify = Invoke-GmsVolumeVerifiedSync `
+            -HelperImageRef $helperImgInfo.Ref `
+            -SourceSpec $UploadsVolumeName `
+            -DestSpec $absPreUploads `
+            -SimulatePartialDest:($EffectiveFaultPhaseStored -eq "UPLOADS_PARTIAL_BACKUP") `
+            -OperationLabel "Pre-Restore Uploads Snapshot"
+        $PreRestoreUploadsVerified = $true
+        Write-Log "  Pre-restore uploads snapshot 100% verified (files=$($bakVerify.FileCount), inv_sha256=$($bakVerify.InventorySha256)) [PASS]" -Level "SUCCESS"
+
+        # Record durable volume promotion intent before mutating live uploads volume
+        Update-RecoveryLedger -State "UPLOADS_PROMOTING" -Extra @{
+            preRestoreUploadsDir = $absPreUploads
+            preRestoreUploadsInvSha256 = $bakVerify.InventorySha256
+            targetUploadsVolume = $UploadsVolumeName
         }
-        Write-Log "  Named volume [$UploadsVolumeName] physical attachments promoted cleanly [PASS]" -Level "SUCCESS"
+
+        if ($EffectiveFaultPhaseStored -eq "UPLOADS_CRASH_AFTER_MUTATION") {
+            $PromotionPhase = "CRASHED_DURING_ATTACHMENT_PROMOTION"
+            $null = & docker run --rm --network none -v "${UploadsVolumeName}:/vol_target" --entrypoint sh $helperImgInfo.Ref -c "find /vol_target -mindepth 1 -delete" 2>&1
+            throw "INJECTED_CRASH_AFTER_MUTATION: Simulated hard process interruption after target uploads volume mutation began (maintenance freeze & snapshot retained)."
+        }
+        if ($EffectiveFaultPhaseStored -in @("UPLOADS_RESTORE_FAILED", "UPLOADS_COMPENSATION_ROLLBACK_FAILED")) {
+            $null = & docker run --rm --network none -v "${UploadsVolumeName}:/vol_target" --entrypoint sh $helperImgInfo.Ref -c "find /vol_target -mindepth 1 -delete" 2>&1
+            throw "INJECTED_FAULT: Simulated failure after clearing named volume [$UploadsVolumeName] prior to promotion completion."
+        }
+
+        # Phase B: Replace target volume contents ONLY from reconciled staging directory & verify full SHA-256/ownership inventory
+        Write-Log "  Phase B: Promoting verified attachments into [$UploadsVolumeName] with full checksum & ownership parity verification..."
+        $dstVerify = Invoke-GmsVolumeVerifiedSync `
+            -HelperImageRef $helperImgInfo.Ref `
+            -SourceSpec $absStgUploads `
+            -DestSpec $UploadsVolumeName `
+            -ClearDestFirst `
+            -ExpectedOwnerUidGid "1000:1000" `
+            -SimulatePartialDest:($EffectiveFaultPhaseStored -eq "UPLOADS_PARTIAL_COPY") `
+            -OperationLabel "Staging-to-Live Uploads Promotion"
+        Write-Log "  Named volume [$UploadsVolumeName] replacement verified complete (files=$($dstVerify.FileCount), inv_sha256=$($dstVerify.InventorySha256)) [PASS]" -Level "SUCCESS"
     } else {
         if (Test-Path -Path $UploadDir) {
             Rename-Item -Path $UploadDir -NewName (Split-Path $PreRestoreUploadsDir -Leaf)
+            $PreRestoreUploadsVerified = $true
         }
         Rename-Item -Path $StagingUploadDir -NewName (Split-Path $UploadDir -Leaf)
         Write-Log "  Physical attachments directory atomically swapped [PASS]" -Level "SUCCESS"
@@ -1584,28 +1725,36 @@ function Invoke-AtomicPostgresRestore {
             }
         }
         if (-not [string]::IsNullOrWhiteSpace($PreRestoreUploadsDir) -and (Test-Path -Path $PreRestoreUploadsDir)) {
-            try {
-                if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
-                    $utilImg = ""
-                    $livePgImg = (& docker inspect --format "{{.Config.Image}}" $LiveContainer 2>$null | Out-String).Trim()
-                    $candImages = @()
-                    if (-not [string]::IsNullOrWhiteSpace($livePgImg)) { $candImages += $livePgImg }
-                    $candImages += @('postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f', 'postgres:15.12-alpine', 'postgres:15-alpine', 'node:22-alpine', 'alpine:latest', 'nginx:1.27.4-alpine')
-                    foreach ($candImg in $candImages) {
-                        $iq = (& docker images -q $candImg 2>$null | Out-String).Trim()
-                        if (-not [string]::IsNullOrWhiteSpace($iq)) { $utilImg = $candImg; break }
+            if ($PromotionPhase -eq "CRASHED_DURING_ATTACHMENT_PROMOTION") {
+                Write-Log "  [CRASH SIMULATION] Preserving pre-restore snapshot [$PreRestoreUploadsDir] & maintenance freeze without compensation rollback." -Level "WARN"
+            } elseif (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName) -and -not $PreRestoreUploadsVerified) {
+                Write-Log "  [FAIL-CLOSED PROTECTION] Phase A pre-restore snapshot was incomplete or unverified; named volume [$UploadsVolumeName] was NOT mutated and partial snapshot will NOT be restored over it." -Level "WARN"
+            } else {
+                try {
+                    if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
+                        $rbHelperImg = Resolve-GmsVerifiedVolumeHelperImage -ContainerName $LiveContainer
+                        $absPreUploads = [System.IO.Path]::GetFullPath($PreRestoreUploadsDir)
+                        if ($EffectiveFaultPhaseStored -eq "UPLOADS_COMPENSATION_ROLLBACK_FAILED") {
+                            throw "INJECTED_FAULT: Simulated compensation rollback failure while restoring named volume [$UploadsVolumeName]."
+                        }
+                        $rbVolVerify = Invoke-GmsVolumeVerifiedSync `
+                            -HelperImageRef $rbHelperImg.Ref `
+                            -SourceSpec $absPreUploads `
+                            -DestSpec $UploadsVolumeName `
+                            -ClearDestFirst `
+                            -OperationLabel "Compensating Named-Volume Uploads Rollback"
+                        $UploadsRollbackSucceeded = $true
+                        Write-Log "  Named volume [$UploadsVolumeName] reverted & verified against pre-restore snapshot (files=$($rbVolVerify.FileCount), inv_sha256=$($rbVolVerify.InventorySha256))." -Level "SUCCESS"
+                    } else {
+                        if (Test-Path -Path $UploadDir) { Remove-Item -Path $UploadDir -Recurse -Force -ErrorAction Stop }
+                        Rename-Item -Path $PreRestoreUploadsDir -NewName (Split-Path $UploadDir -Leaf)
+                        $UploadsRollbackSucceeded = $true
+                        Write-Log "  Uploads directory successfully reverted to pre-restore snapshot." -Level "SUCCESS"
                     }
-                    if (-not $utilImg) { $utilImg = 'postgres:15-alpine' }
-                    $absPreUploads = [System.IO.Path]::GetFullPath($PreRestoreUploadsDir)
-                    & docker run --rm -v "${UploadsVolumeName}:/vol_target" -v "${absPreUploads}:/vol_bak:ro" $utilImg sh -c "find /vol_target -mindepth 1 -delete && cp -a /vol_bak/. /vol_target/ 2>/dev/null || true" 2>&1 | Out-Null
-                    Write-Log "  Named volume [$UploadsVolumeName] successfully reverted to pre-restore snapshot." -Level "SUCCESS"
-                } else {
-                    if (Test-Path -Path $UploadDir) { Remove-Item -Path $UploadDir -Recurse -Force -ErrorAction SilentlyContinue }
-                    Rename-Item -Path $PreRestoreUploadsDir -NewName (Split-Path $UploadDir -Leaf)
-                    Write-Log "  Uploads directory successfully reverted to pre-restore snapshot." -Level "SUCCESS"
+                } catch {
+                    $UploadsRollbackSucceeded = $false
+                    Write-Log "  CRITICAL ROLLBACK ERROR: Compensating uploads rollback FAILED: $_ (Maintenance freeze remains ACTIVE; snapshot retained at $PreRestoreUploadsDir)" -Level "ERROR"
                 }
-            } catch {
-                Write-Log "  CRITICAL ROLLBACK ERROR: Uploads rollback failed: $_" -Level "ERROR"
             }
         }
     }
@@ -1617,6 +1766,7 @@ function Invoke-AtomicPostgresRestore {
         restoreTimestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
         status = "FAILED"
         promotionPhase = $PromotionPhase
+        uploadsRollbackSucceeded = $UploadsRollbackSucceeded
         error = $_.ToString()
     }
     $EvidenceJson = $EvidenceObj | ConvertTo-Json -Compress

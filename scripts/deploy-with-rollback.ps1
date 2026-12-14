@@ -1132,9 +1132,12 @@ function Execute-Rollback {
 
         # Execute read-only smoke test via unified gate
         $SmokePassedVerdictProven = Assert-StrictSmokeGate -PhaseTitle "Post-Rollback"
-        $RollbackSucceeded = [bool]$SmokePassedVerdictProven
+        if (-not $SmokePassedVerdictProven) {
+            throw "[CRITICAL ROLLBACK FAILURE] Post-rollback strict smoke gate did not prove PASSED verdict; keeping migrationStarted sticky and maintenance frozen."
+        }
+        $RollbackSucceeded = $true
         [void](Set-GmsActiveReleasePointer -StateRoot $EffectiveStateRoot -ReleaseTag $PrevTag -GitSha $PrevTag -RuntimeMode $RuntimeMode -BackendDigest $PrevBackendDig -FrontendDigest $PrevFrontendDig -MigratorDigest $PrevMigratorDig -RuntimeSpecPath $EffectiveRuntimeSpecPath)
-        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'ROLLBACK_COMPLETED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $false)
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'ROLLBACK_COMPLETED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $false)
         Write-Host "[GMS RECOVERY ORCHESTRATOR - COMPLETED] Production environment successfully rolled back and restored to stable release [$PrevTag] with 100% verified health." -ForegroundColor Green
     } finally {
         if ($RollbackSucceeded -and $SmokePassedVerdictProven) {
@@ -1364,6 +1367,24 @@ if ($PreflightOnly -or $PlanOnly) {
 }
 
 if ($RollbackOnly) {
+    if ($existingLedger -and ($existingLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', ''))) {
+        $opPrevTagDirect = if ($PSBoundParameters.ContainsKey('PreviousReleaseTag')) { $PreviousReleaseTag } else { '' }
+        $boundDirect = Assert-GmsRecoveryLedgerBinding `
+            -Ledger $existingLedger `
+            -RuntimeSpecPath $EffectiveRuntimeSpecPath `
+            -OperatorPreviousReleaseTag $opPrevTagDirect `
+            -OperatorPreviousBackendDigest $PreviousBackendDigest `
+            -OperatorPreviousFrontendDigest $PreviousFrontendDigest `
+            -OperatorPreviousMigratorDigest $PreviousMigratorDigest `
+            -OperatorRollbackManifestPath $RollbackManifestPath `
+            -OperatorExpectedInstallationUuid $ExpectedInstallationUuid
+        $PreviousReleaseTag = $boundDirect.PreviousReleaseSha
+        $PreviousBackendDigest = $boundDirect.PreviousBackendDigest
+        $PreviousFrontendDigest = $boundDirect.PreviousFrontendDigest
+        $PreviousMigratorDigest = $boundDirect.PreviousMigratorDigest
+        if ($boundDirect.RollbackManifestPath) { $RollbackManifestPath = $boundDirect.RollbackManifestPath }
+        if ($boundDirect.DbInstallationUuid) { $ExpectedInstallationUuid = $boundDirect.DbInstallationUuid }
+    }
     if (-not $RollbackManifestPath -and -not $NoSchemaChangeVerified) {
         throw "[GMS GOVERNANCE VIOLATION] -RollbackOnly requires either an explicit -RollbackManifestPath to restore the database to a verified pre-migration state, or -NoSchemaChangeVerified with proven previous migration inventory match."
     }
@@ -1816,6 +1837,7 @@ try {
     # Step 6: Construct and atomically write immutable release manifest
     $ReleaseManifest = @{
         manifestType = "PRODUCTION_RELEASE"
+        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
         release = $TargetReleaseTag
         runtimeMode = $RuntimeMode
         gitSha = $ExactSourceGitSha
