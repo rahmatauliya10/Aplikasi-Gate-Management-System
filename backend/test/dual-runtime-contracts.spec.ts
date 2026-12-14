@@ -88,6 +88,11 @@ describe('Dual-Runtime Adapter & FMS-SKD Smart App Control Contracts', () => {
     expect(verifierContent).toContain('Get-AuthenticodeSignature');
     expect(verifierContent).toContain('sourceRepositoryDigest');
     expect(verifierContent).toContain('buildSignerURI');
+    expect(verifierContent).toContain('AllowApprovedCustomTrustedRoot');
+    expect(verifierContent).toContain('ExpectedCustomTrustedRootSha256');
+    expect(verifierContent).toContain(
+      'Auto-trusting bundle-colocated trust roots is strictly prohibited',
+    );
     expect(verifierContent).not.toMatch(/Invoke-RestMethod/i);
     expect(verifierContent).not.toMatch(
       /api\.github\.com\/repos\/.*\/attestations/i,

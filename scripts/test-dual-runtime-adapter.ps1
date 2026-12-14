@@ -1164,8 +1164,40 @@ server {
             $exit8p = $LASTEXITCODE
         } finally { $ErrorActionPreference = $oldEap }
         Assert-TestCondition -Name "8p. [ATTEST-GOV] Cryptographic verification rejects WRONG-COMMIT attestation (f56a1dd6 bundle vs 'bbbb...' SHA)" -Condition ($exit8p -ne 0 -and ((($out8p | Out-String) -replace '\s+', ' ') -match 'SourceRepositoryDigest')) -Detail "Exit=$exit8p Out=$($out8p | Out-String)"
+
+        # 8q: Colocated trusted_root.jsonl inside AttestationEvidenceDir MUST be rejected (no auto-trust!)
+        $poisonRootAttDir = Join-Path $TempRoot "poison-root-att-dir"
+        Copy-Item -LiteralPath $attDir -Destination $poisonRootAttDir -Recurse -Force
+        [System.IO.File]::WriteAllText((Join-Path $poisonRootAttDir "trusted_root.jsonl"), '{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1","certificateAuthorities":[{"subject":{}}]}' + "`n", $utf8NoBom)
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8q = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $poisonRootAttDir 2>&1
+            $exit8q = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        $out8qFlat = (($out8q | Out-String) -replace '\r?\n\s*\|\s*', ' ' -replace '\s+', ' ')
+        Assert-TestCondition -Name "8q. [ATTEST-GOV] Rejects colocated trusted_root.jsonl inside AttestationEvidenceDir (no auto-trust)" -Condition ($exit8q -ne 0 -and ($out8qFlat -match 'Auto-trusting bundle-colocated trust roots is strictly prohibited')) -Detail "Exit=$exit8q Out=$($out8q | Out-String)"
+
+        # 8r: Unauthorized -CustomTrustedRootPath (without -AllowApprovedCustomTrustedRoot & SHA-256) MUST fail closed
+        $rogueRootFile = Join-Path $TempRoot "rogue-root.jsonl"
+        [System.IO.File]::WriteAllText($rogueRootFile, '{"mediaType":"application/vnd.dev.sigstore.trustedroot+json;version=0.1","certificateAuthorities":[{"subject":{}}]}' + "`n", $utf8NoBom)
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8r = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir -CustomTrustedRootPath $rogueRootFile 2>&1
+            $exit8r = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        $out8rFlat = (($out8r | Out-String) -replace '\r?\n\s*\|\s*', ' ' -replace '\s+', ' ')
+        Assert-TestCondition -Name "8r. [ATTEST-GOV] Rejects unauthorized -CustomTrustedRootPath without explicit approval & SHA-256" -Condition ($exit8r -ne 0 -and ($out8rFlat -match 'Unauthorized CustomTrustedRootPath rejected')) -Detail "Exit=$exit8r Out=$($out8r | Out-String)"
+
+        # 8s: -AllowApprovedCustomTrustedRoot with mismatched -ExpectedCustomTrustedRootSha256 MUST fail closed
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8s = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir -CustomTrustedRootPath $rogueRootFile -AllowApprovedCustomTrustedRoot -ExpectedCustomTrustedRootSha256 ('0' * 64) 2>&1
+            $exit8s = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        $out8sFlat = (($out8s | Out-String) -replace '\r?\n\s*\|\s*', ' ' -replace '\s+', ' ')
+        Assert-TestCondition -Name "8s. [ATTEST-GOV] Rejects CustomTrustedRootPath with mismatched ExpectedCustomTrustedRootSha256" -Condition ($exit8s -ne 0 -and ($out8sFlat -match 'does not match independently approved ExpectedCustomTrustedRootSha256')) -Detail "Exit=$exit8s Out=$($out8s | Out-String)"
     } else {
-        Write-Host "  [SKIP] 8l-8p. Live Sigstore bundle cryptographic verification skipped (`gh` CLI not present in bare container)" -ForegroundColor Yellow
+        Write-Host "  [SKIP] 8l-8s. Live Sigstore bundle cryptographic verification skipped (`gh` CLI not present in bare container)" -ForegroundColor Yellow
     }
 
     # 8i: FIX E Scheduled task consistency (-BuildActionOnly: explicit EnvFilePath, RuntimeSpecPath, StateRoot, ActiveReleasePointerPath, NO ExecutionPolicy Bypass)

@@ -50,6 +50,12 @@ param(
     [string]$CustomTrustedRootPath = "",
 
     [Parameter(Mandatory = $false)]
+    [string]$ExpectedCustomTrustedRootSha256 = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$AllowApprovedCustomTrustedRoot,
+
+    [Parameter(Mandatory = $false)]
     [switch]$RequireManifest,
 
     [Parameter(Mandatory = $false)]
@@ -297,17 +303,53 @@ if ($VerifyAttestation) {
         }
     }
 
+    # Default / standard production ALWAYS uses official GitHub / Sigstore TUF public-good trust root.
+    # NEVER auto-load trusted_root.jsonl from AttestationEvidenceDir (prevents rogue CA substitution).
+    if (-not [string]::IsNullOrWhiteSpace($AttestationEvidenceDir)) {
+        if (-not [System.IO.Directory]::Exists($AttestationEvidenceDir)) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): AttestationEvidenceDir does not exist: '$AttestationEvidenceDir'."
+        }
+        $colocatedRoots = @(Get-ChildItem -LiteralPath $AttestationEvidenceDir -File -Filter "*trusted_root*" -ErrorAction SilentlyContinue)
+        if ($colocatedRoots.Count -gt 0) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Unapproved trust root file '$($colocatedRoots[0].Name)' detected inside AttestationEvidenceDir. Auto-trusting bundle-colocated trust roots is strictly prohibited."
+        }
+    }
+
     $effectiveTrustedRoot = ''
     if (-not [string]::IsNullOrWhiteSpace($CustomTrustedRootPath)) {
+        if (-not $AllowApprovedCustomTrustedRoot) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Unauthorized CustomTrustedRootPath rejected ('$CustomTrustedRootPath'). Production mandates official GitHub/Sigstore trust root unless -AllowApprovedCustomTrustedRoot and independent -ExpectedCustomTrustedRootSha256 are verified."
+        }
+        if ($ExpectedCustomTrustedRootSha256 -notmatch '^[a-fA-F0-9]{64}$') {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): CustomTrustedRootPath requires a valid 64-character SHA-256 in -ExpectedCustomTrustedRootSha256."
+        }
         if (-not [System.IO.File]::Exists($CustomTrustedRootPath)) {
             throw "CRITICAL ATTESTATION FAILURE (P0-08): Specified CustomTrustedRootPath not found: '$CustomTrustedRootPath'."
         }
-        $effectiveTrustedRoot = $CustomTrustedRootPath
-    } elseif (-not [string]::IsNullOrWhiteSpace($AttestationEvidenceDir)) {
-        $candidateRoot = Join-Path $AttestationEvidenceDir 'trusted_root.jsonl'
-        if ([System.IO.File]::Exists($candidateRoot)) {
-            $effectiveTrustedRoot = $candidateRoot
+        $fullRootPath = [System.IO.Path]::GetFullPath($CustomTrustedRootPath)
+        if (-not [string]::IsNullOrWhiteSpace($AttestationEvidenceDir)) {
+            $fullAttDir = [System.IO.Path]::GetFullPath($AttestationEvidenceDir).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+            if ($fullRootPath.StartsWith($fullAttDir, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "CRITICAL ATTESTATION FAILURE (P0-08): CustomTrustedRootPath cannot reside inside AttestationEvidenceDir ('$fullRootPath'). Supply an independently stored trust root."
+            }
         }
+        $actualRootHash = (Get-FileHash -LiteralPath $fullRootPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualRootHash -ne $ExpectedCustomTrustedRootSha256.ToLowerInvariant()) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): CustomTrustedRootPath SHA-256 '$actualRootHash' does not match independently approved ExpectedCustomTrustedRootSha256 '$ExpectedCustomTrustedRootSha256'."
+        }
+        try {
+            $trFirstLine = @(Get-Content -LiteralPath $fullRootPath -Encoding UTF8 | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1)
+            if ($trFirstLine.Count -eq 0) { throw "empty file" }
+            $trObj = [string]$trFirstLine[0] | ConvertFrom-Json
+            if (-not $trObj.PSObject.Properties['mediaType'] -or ([string]$trObj.mediaType -notlike 'application/vnd.dev.sigstore.trustedroot+json*') -or -not $trObj.PSObject.Properties['certificateAuthorities'] -or @($trObj.certificateAuthorities).Count -eq 0) {
+                throw "invalid Sigstore TrustedRoot schema"
+            }
+        } catch {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Invalid custom Sigstore TrustedRoot at '$fullRootPath': $($_.Exception.Message)"
+        }
+        $effectiveTrustedRoot = $fullRootPath
+    } elseif ($AllowApprovedCustomTrustedRoot -or -not [string]::IsNullOrWhiteSpace($ExpectedCustomTrustedRootSha256)) {
+        throw "CRITICAL ATTESTATION FAILURE (P0-08): -AllowApprovedCustomTrustedRoot / -ExpectedCustomTrustedRootSha256 specified without -CustomTrustedRootPath."
     }
 
     foreach ($digEntry in @(
