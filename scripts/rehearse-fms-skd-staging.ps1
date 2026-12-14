@@ -25,7 +25,10 @@ param(
     [string]$EvidenceOutputPath = "",
 
     [Parameter(Mandatory = $false)]
-    [switch]$SkipImagePullIfPresent = $true
+    [switch]$SkipImagePullIfPresent = $true,
+
+    [Parameter(Mandatory = $false)]
+    [string]$OfficialReleaseProofDir = ""
 )
 
 Set-StrictMode -Version Latest
@@ -353,57 +356,90 @@ $StgSpecObj = [ordered]@{
 Set-Content -LiteralPath $StgSpecPath -Value ($StgSpecObj | ConvertTo-Json -Depth 10) -Encoding UTF8
 $StgSpecSha256 = (Get-FileHash -LiteralPath $StgSpecPath -Algorithm SHA256).Hash.ToLowerInvariant()
 
-# Generate authentic target release manifest (matching release.yml PRODUCTION_RELEASE contract) & provenance checksums for f56a1dd6...
+# Generate or load release manifest & provenance checksums for staging target
 $StgReleaseProofDir = Join-Path $StgRoot "artifacts\release-proof"
+$StgAttestationDir = Join-Path $StgReleaseProofDir "attestations"
+New-Item -Path $StgAttestationDir -ItemType Directory -Force | Out-Null
+
+$ChecksumsPath = Join-Path $StgReleaseProofDir "RELEASE_CHECKSUMS.sha256"
+$ProvenanceJsonPath = Join-Path $StgReleaseProofDir "release_manifest_provenance.json"
 $TargetManifestPath = Join-Path $StgReleaseProofDir "release_manifest.json"
 $LegacyManifestPath = Join-Path $StgRoot "deploy\releases\${LegacySha}.json"
 
-$migDirRepo = Join-Path $RepoRoot "backend\prisma\migrations"
-$stgMigDirs = @(Get-ChildItem -LiteralPath $migDirRepo -Directory | Where-Object { $_.Name -match '^\d{14}_' } | Sort-Object Name)
-$stgMigNames = @($stgMigDirs | ForEach-Object { $_.Name })
-$stgMigInv = @($stgMigDirs | ForEach-Object {
-    $sqlPath = Join-Path $_.FullName "migration.sql"
-    $sqlHash = if (Test-Path -LiteralPath $sqlPath -PathType Leaf) { (Get-FileHash -LiteralPath $sqlPath -Algorithm SHA256).Hash.ToLowerInvariant() } else { "" }
-    [ordered]@{ migration_name = $_.Name; checksum = $sqlHash }
-})
-
-$TargetManifestObj = [ordered]@{
-    manifestType              = "PRODUCTION_RELEASE"
-    deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
-    release                   = $TargetSha
-    gitSha                    = $TargetSha
-    sourceSha                 = $TargetSha
-    ciPassedSha               = $TargetSha
-    buildSha                  = $TargetSha
-    releaseSha                = $TargetSha
-    manifestSha               = $TargetSha
-    timestamp                 = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-    provenance                = [ordered]@{
-        sourceShaEqualsTestedSha = $true
-        testedShaEqualsBuiltSha  = $true
-        builtShaEqualsReleaseSha = $true
+$EvidenceOrigin = "PRE_MERGE_LOCAL_STAGING_PROOF"
+if (-not [string]::IsNullOrWhiteSpace($OfficialReleaseProofDir)) {
+    $resolvedProofDir = [System.IO.Path]::GetFullPath($OfficialReleaseProofDir)
+    $offMan = Join-Path $resolvedProofDir "release_manifest.json"
+    $offChk = Join-Path $resolvedProofDir "RELEASE_CHECKSUMS.sha256"
+    $offProv = Join-Path $resolvedProofDir "release_manifest_provenance.json"
+    $offAttDir = Join-Path $resolvedProofDir "attestations"
+    foreach ($reqFile in @($offMan, $offChk, $offProv)) {
+        if (-not (Test-Path -LiteralPath $reqFile -PathType Leaf)) {
+            throw "OfficialReleaseProofDir missing mandatory file '$reqFile'."
+        }
     }
-    migrations                = $stgMigNames
-    migrationInventory        = $stgMigInv
-    backend                   = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend"; digest = $TargetBeDig }
-    frontend                  = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-frontend"; digest = $TargetFeDig }
-    migrator                  = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend-migrator"; digest = $TargetMigDig }
-    previousRelease           = [ordered]@{
-        tag      = $LegacySha
-        backend  = [ordered]@{ digest = $LegacyBeDig }
-        frontend = [ordered]@{ digest = $LegacyFeDig }
-        migrator = [ordered]@{ digest = $LegacyMigDig }
+    if (-not (Test-Path -LiteralPath $offAttDir -PathType Container)) {
+        throw "OfficialReleaseProofDir missing cryptographic attestation bundle directory '$offAttDir'."
     }
-}
-Set-Content -LiteralPath $TargetManifestPath -Value ($TargetManifestObj | ConvertTo-Json -Depth 8) -Encoding UTF8
+    $offManObj = Get-Content -LiteralPath $offMan -Raw -Encoding UTF8 | ConvertFrom-Json
+    $TargetSha = [string]$offManObj.gitSha
+    $TargetBeDig = [string]$offManObj.backend.digest
+    $TargetFeDig = [string]$offManObj.frontend.digest
+    $TargetMigDig = [string]$offManObj.migrator.digest
+    Copy-Item -LiteralPath $offMan -Destination $TargetManifestPath -Force
+    Copy-Item -LiteralPath $offChk -Destination $ChecksumsPath -Force
+    Copy-Item -LiteralPath $offProv -Destination $ProvenanceJsonPath -Force
+    Copy-Item -Path (Join-Path $offAttDir "*") -Destination $StgAttestationDir -Recurse -Force
+    $EvidenceOrigin = "OFFICIAL_CI_RELEASE_PROOF"
+} else {
+    $migDirRepo = Join-Path $RepoRoot "backend\prisma\migrations"
+    $stgMigDirs = @(Get-ChildItem -LiteralPath $migDirRepo -Directory | Where-Object { $_.Name -match '^\d{14}_' } | Sort-Object Name)
+    $stgMigNames = @($stgMigDirs | ForEach-Object { $_.Name })
+    $stgMigInv = @($stgMigDirs | ForEach-Object {
+        $sqlPath = Join-Path $_.FullName "migration.sql"
+        $sqlHash = if (Test-Path -LiteralPath $sqlPath -PathType Leaf) { (Get-FileHash -LiteralPath $sqlPath -Algorithm SHA256).Hash.ToLowerInvariant() } else { "" }
+        [ordered]@{ migration_name = $_.Name; checksum = $sqlHash }
+    })
 
-$StgReleaseProofDir = Join-Path $StgRoot "artifacts\release-proof"
-$ChecksumsPath = Join-Path $StgReleaseProofDir "RELEASE_CHECKSUMS.sha256"
-$ProvenanceJsonPath = Join-Path $StgReleaseProofDir "release_manifest_provenance.json"
-$global:LASTEXITCODE = 0
-& (Join-Path $PSScriptRoot "generate-release-checksums.ps1") -ArtifactsDir $StgReleaseProofDir -GitCommitSha $TargetSha | Out-Null
-if (-not (Test-Path -LiteralPath $ChecksumsPath -PathType Leaf) -or -not (Test-Path -LiteralPath $ProvenanceJsonPath -PathType Leaf)) {
-    throw "Failed generating staging release checksums matrix ($ChecksumsPath)"
+    $TargetManifestObj = [ordered]@{
+        manifestType              = "PRODUCTION_RELEASE"
+        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
+        release                   = $TargetSha
+        gitSha                    = $TargetSha
+        sourceSha                 = $TargetSha
+        ciPassedSha               = $TargetSha
+        buildSha                  = $TargetSha
+        releaseSha                = $TargetSha
+        manifestSha               = $TargetSha
+        timestamp                 = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        provenance                = [ordered]@{
+            sourceShaEqualsTestedSha = $true
+            testedShaEqualsBuiltSha  = $true
+            builtShaEqualsReleaseSha = $true
+        }
+        migrations                = $stgMigNames
+        migrationInventory        = $stgMigInv
+        backend                   = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend"; digest = $TargetBeDig }
+        frontend                  = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-frontend"; digest = $TargetFeDig }
+        migrator                  = [ordered]@{ image = "ghcr.io/rahmatauliya10/gms-backend-migrator"; digest = $TargetMigDig }
+        previousRelease           = [ordered]@{
+            tag      = $LegacySha
+            backend  = [ordered]@{ digest = $LegacyBeDig }
+            frontend = [ordered]@{ digest = $LegacyFeDig }
+            migrator = [ordered]@{ digest = $LegacyMigDig }
+        }
+    }
+    Set-Content -LiteralPath $TargetManifestPath -Value ($TargetManifestObj | ConvertTo-Json -Depth 8) -Encoding UTF8
+
+    $global:LASTEXITCODE = 0
+    & (Join-Path $PSScriptRoot "generate-release-checksums.ps1") -ArtifactsDir $StgReleaseProofDir -GitCommitSha $TargetSha | Out-Null
+    if (-not (Test-Path -LiteralPath $ChecksumsPath -PathType Leaf) -or -not (Test-Path -LiteralPath $ProvenanceJsonPath -PathType Leaf)) {
+        throw "Failed generating staging release checksums matrix ($ChecksumsPath)"
+    }
+    $localFixAtt = Join-Path $PSScriptRoot "fixtures\attestations"
+    Copy-Item -LiteralPath (Join-Path $localFixAtt "f56a1dd6-backend.attestation.jsonl") -Destination (Join-Path $StgAttestationDir "backend.attestation.jsonl") -Force
+    Copy-Item -LiteralPath (Join-Path $localFixAtt "f56a1dd6-frontend.attestation.jsonl") -Destination (Join-Path $StgAttestationDir "frontend.attestation.jsonl") -Force
+    Copy-Item -LiteralPath (Join-Path $localFixAtt "f56a1dd6-migrator.attestation.jsonl") -Destination (Join-Path $StgAttestationDir "migrator.attestation.jsonl") -Force
 }
 
 # Materialize an authentic non-.git release bundle workspace under $StgRoot (mirroring D:\GMS-Releases\<sha>\)
@@ -490,6 +526,7 @@ $evidence = [ordered]@{
     rehearsalId       = $RehearsalId
     executedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
     runtimeMode       = "DockerCli"
+    evidenceOrigin    = $EvidenceOrigin
     hostEnvironment   = [ordered]@{
         osCaption                  = (Get-CimInstance Win32_OperatingSystem).Caption
         osBuild                    = (Get-CimInstance Win32_OperatingSystem).BuildNumber
@@ -728,7 +765,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         $badDeployOut = & pwsh -NoProfile -File $StgUpdateEntry `
             -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $badEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -AttestationEvidenceDir $StgAttestationDir `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $badDeployExit = $LASTEXITCODE
@@ -755,7 +792,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         $fwdOut = & pwsh -NoProfile -File $StgUpdateEntry `
             -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -AttestationEvidenceDir $StgAttestationDir `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $fwdExit = $LASTEXITCODE
@@ -919,7 +956,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         $f1Out = & pwsh -NoProfile -File $StgUpdateEntry `
             -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -AttestationEvidenceDir $StgAttestationDir `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $f1Exit = $LASTEXITCODE
@@ -965,7 +1002,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         $f2Out = & pwsh -NoProfile -File $StgUpdateEntry `
             -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -AttestationEvidenceDir $StgAttestationDir `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $f2Exit = $LASTEXITCODE
@@ -1011,7 +1048,7 @@ ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, "updatedAt" = NOW();
         $f3Out = & pwsh -NoProfile -File $StgUpdateEntry `
             -Action Deploy -RuntimeMode DockerCli -RuntimeSpecPath $StgSpecPath -ExpectedRuntimeSpecSha256 $StgSpecSha256 -EnvFilePath $StgEnvFile -ProjectName $StgPrefix -StateRoot $StgRoot `
             -TargetReleaseTag $TargetSha -TargetManifestPath $TargetManifestPath `
-            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath `
+            -ChecksumsPath $ChecksumsPath -ProvenanceManifestPath $ProvenanceJsonPath -AttestationEvidenceDir $StgAttestationDir `
             -BackendDigest $TargetBeDig -FrontendDigest $TargetFeDig -MigratorDigest $TargetMigDig `
             -PreviousReleaseTag $LegacySha -PreviousBackendDigest $LegacyBeDig -PreviousFrontendDigest $LegacyFeDig -PreviousMigratorDigest $LegacyMigDig 2>&1
         $f3Exit = $LASTEXITCODE

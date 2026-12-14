@@ -75,4 +75,22 @@ describe('Dual-Runtime Adapter & FMS-SKD Smart App Control Contracts', () => {
     expect(restoreContent).toContain('UploadsVolumeName');
     expect(restoreContent).toContain('ManagedByOrchestrator');
   });
+
+  it('should enforce cryptographic gh attestation verify fail-closed with zero REST or unverified JSON fallback', () => {
+    const verifierContent = fs.readFileSync(
+      path.join(scriptsDir, 'verify-release-integrity.ps1'),
+      'utf8',
+    );
+    expect(verifierContent).toContain('attestation');
+    expect(verifierContent).toContain('--signer-workflow');
+    expect(verifierContent).toContain('--source-digest');
+    expect(verifierContent).toContain('--deny-self-hosted-runners');
+    expect(verifierContent).toContain('Get-AuthenticodeSignature');
+    expect(verifierContent).toContain('sourceRepositoryDigest');
+    expect(verifierContent).toContain('buildSignerURI');
+    expect(verifierContent).not.toMatch(/Invoke-RestMethod/i);
+    expect(verifierContent).not.toMatch(
+      /api\.github\.com\/repos\/.*\/attestations/i,
+    );
+  });
 });

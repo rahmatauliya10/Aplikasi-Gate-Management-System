@@ -605,6 +605,7 @@ jobs:
       - name: Execute Dual-Runtime Spec Parity & Dual-Runtime Adapter Gate (Linux pwsh)
         run: |
           set -Eeuo pipefail
+          gh --version
           node scripts/test-runtime-parity.js
           pwsh -ExecutionPolicy Bypass -File scripts/test-dual-runtime-adapter.ps1
 

@@ -966,10 +966,11 @@ server {
     Copy-Item -LiteralPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -Destination (Join-Path $fixBRoot "deploy\runtime\gms-localbackup.runtime.json") -Force
     Copy-Item -LiteralPath (Join-Path $RepoRoot "deploy\runtime\gms-production.runtime.schema.json") -Destination (Join-Path $fixBRoot "deploy\runtime\gms-production.runtime.schema.json") -Force
 
-    $fixBTargetSha = 'a' * 40
-    $fixBBeDigest = 'sha256:' + ('1' * 64)
-    $fixBFeDigest = 'sha256:' + ('2' * 64)
-    $fixBMigDigest = 'sha256:' + ('3' * 64)
+    $realFixturesAttDir = Join-Path $PSScriptRoot "fixtures\attestations"
+    $fixBTargetSha = 'f56a1dd69571b7ee7adbeccc26b56161acb623d7'
+    $fixBBeDigest = 'sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243'
+    $fixBFeDigest = 'sha256:3c511e7d26018044b12867b126f145e677ef8fb25620c1bfd873f90a9003048c'
+    $fixBMigDigest = 'sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06'
     $fixBManifestPath = Join-Path $fixBRoot "artifacts\release-proof\release-manifest.json"
     $fixBSpecPath = Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json"
     $fixBSpecSha = (Get-FileHash -LiteralPath $fixBSpecPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -1026,39 +1027,9 @@ server {
 
     $attDir = Join-Path $fixBProof "attestations"
     New-Item -ItemType Directory -Path $attDir -Force | Out-Null
-    foreach ($pair in @(
-        @{ name = "backend.json"; digest = $fixBBeDigest; image = "ghcr.io/rahmatauliya10/gms-backend" },
-        @{ name = "frontend.json"; digest = $fixBFeDigest; image = "ghcr.io/rahmatauliya10/gms-frontend" },
-        @{ name = "migrator.json"; digest = $fixBMigDigest; image = "ghcr.io/rahmatauliya10/gms-backend-migrator" }
-    )) {
-        $hex = ($pair.digest -split ':')[1]
-        $stmtObj = [ordered]@{
-            _type         = "https://in-toto.io/Statement/v1"
-            subject       = @(@{ name = $pair.image; digest = @{ sha256 = $hex } })
-            predicateType = "https://slsa.dev/provenance/v1"
-            predicate     = [ordered]@{
-                buildDefinition = [ordered]@{
-                    externalParameters = [ordered]@{
-                        workflow = [ordered]@{
-                            repository = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System"
-                            ref        = "refs/heads/master"
-                        }
-                    }
-                    resolvedDependencies = @(@{ digest = @{ gitCommit = $fixBTargetSha } })
-                }
-            }
-        }
-        $payloadB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($stmtObj | ConvertTo-Json -Depth 12 -Compress)))
-        $bundleWrap = [ordered]@{
-            verificationResult = [ordered]@{
-                verifiedTimestamps = @(@{ type = "Tlog"; timestamp = "2026-12-14T00:00:00Z" })
-            }
-            bundle = [ordered]@{
-                dsseEnvelope = [ordered]@{ payload = $payloadB64 }
-            }
-        }
-        Set-Content -LiteralPath (Join-Path $attDir $pair.name) -Value ($bundleWrap | ConvertTo-Json -Depth 12) -Encoding UTF8
-    }
+    Copy-Item -LiteralPath (Join-Path $realFixturesAttDir "f56a1dd6-backend.attestation.jsonl") -Destination (Join-Path $attDir "backend.attestation.jsonl") -Force
+    Copy-Item -LiteralPath (Join-Path $realFixturesAttDir "f56a1dd6-frontend.attestation.jsonl") -Destination (Join-Path $attDir "frontend.attestation.jsonl") -Force
+    Copy-Item -LiteralPath (Join-Path $realFixturesAttDir "f56a1dd6-migrator.attestation.jsonl") -Destination (Join-Path $attDir "migrator.attestation.jsonl") -Force
 
     # 8f: Incomplete manifest (missing migrationInventory) MUST fail verification
     $badManPath = Join-Path $fixBRoot "bad-manifest.json"
@@ -1082,23 +1053,120 @@ server {
     } finally { $ErrorActionPreference = $oldEap }
     Assert-TestCondition -Name "8g. [FIX B] verify-release-integrity rejects external RuntimeSpecPath SHA-256 mismatch" -Condition ($exit8g -ne 0 -and ((($out8g | Out-String) -replace '\s+', ' ') -match 'ExpectedRuntimeSpecSha256')) -Detail "Exit=$exit8g Out=$($out8g | Out-String)"
 
-    # 8h: Tampered attestation digest in offline evidence MUST fail verification
-    $badAttDir = Join-Path $TempRoot "bad-att-dir"
-    Copy-Item -LiteralPath $attDir -Destination $badAttDir -Recurse -Force
-    $badStmt = [ordered]@{
-        _type = "https://in-toto.io/Statement/v1"
-        subject = @(@{ name = "ghcr.io/rahmatauliya10/gms-backend"; digest = @{ sha256 = ("9" * 64) } })
-        predicateType = "https://slsa.dev/provenance/v1"
-        predicate = [ordered]@{ buildDefinition = [ordered]@{ externalParameters = [ordered]@{ workflow = [ordered]@{ repository = "https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System" } }; resolvedDependencies = @(@{ digest = @{ gitCommit = $fixBTargetSha } }) } }
-    }
-    $badB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes(($badStmt | ConvertTo-Json -Depth 12 -Compress)))
-    Set-Content -LiteralPath (Join-Path $badAttDir "backend.json") -Value (([ordered]@{ verificationResult = @{ verifiedTimestamps = @(@{ type = "Tlog" }) }; bundle = @{ dsseEnvelope = @{ payload = $badB64 } } }) | ConvertTo-Json -Depth 8) -Encoding UTF8
+    # 8j: Fail-closed when approved verifier (`gh`) is unavailable on PATH (zero REST/JSON fallback!)
+    $emptyBinDir = Join-Path $TempRoot "empty-bin"
+    New-Item -ItemType Directory -Path $emptyBinDir -Force | Out-Null
+    $absPsExe = (Get-Process -Id $PID).Path
+    $savedPathFor8j = $env:PATH
     $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $out8h = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $badAttDir 2>&1
-        $exit8h = $LASTEXITCODE
-    } finally { $ErrorActionPreference = $oldEap }
-    Assert-TestCondition -Name "8h. [FIX B] verify-release-integrity rejects attestation with mismatched subject digest" -Condition ($exit8h -ne 0 -and (($out8h | Out-String) -match 'attestation|digest|subject|mismatch')) -Detail "Exit=$exit8h Out=$($out8h | Out-String)"
+        $env:PATH = $emptyBinDir
+        $out8j = & $absPsExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir 2>&1
+        $exit8j = $LASTEXITCODE
+    } finally {
+        $env:PATH = $savedPathFor8j
+        $ErrorActionPreference = $oldEap
+    }
+    $out8jFlat = (($out8j | Out-String) -replace '\r?\n\s*\|\s*', ' ' -replace '\s+', ' ')
+    Assert-TestCondition -Name "8j. [ATTEST-GOV] verify-release-integrity fails closed when approved verifier ('gh') is unavailable (no JSON/REST fallback)" -Condition ($exit8j -ne 0 -and ($out8jFlat -match "Approved cryptographic attestation verifier \('gh' CLI\) is not available")) -Detail "Exit=$exit8j Out=$($out8j | Out-String)"
+
+    # 8k: Windows Authenticode check rejects unsigned/untrusted fake `gh` binary first on PATH
+    if (Test-GmsIsWindows) {
+        $fakeGhDir = Join-Path $TempRoot "fake-gh-bin"
+        New-Item -ItemType Directory -Path $fakeGhDir -Force | Out-Null
+        Set-Content -LiteralPath (Join-Path $fakeGhDir "gh.cmd") -Value "@echo []`r`n@exit /b 0`r`n" -Encoding ASCII
+        $savedPathFor8k = $env:PATH
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $env:PATH = "$fakeGhDir;$savedPathFor8k"
+            $out8k = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir 2>&1
+            $exit8k = $LASTEXITCODE
+        } finally {
+            $env:PATH = $savedPathFor8k
+            $ErrorActionPreference = $oldEap
+        }
+        Assert-TestCondition -Name "8k. [ATTEST-GOV] verify-release-integrity rejects unsigned/non-GitHub verifier binary on Windows" -Condition ($exit8k -ne 0 -and (($out8k | Out-String) -match 'Authenticode trust check failed')) -Detail "Exit=$exit8k Out=$($out8k | Out-String)"
+    }
+
+    # 8l-8p: Real cryptographic Sigstore verification regression tests (forged, unsigned, wrong-workflow, wrong-commit)
+    $ghBin = Get-Command gh -ErrorAction SilentlyContinue
+    if ($ghBin -and $ghBin.Source) {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+        # 8l: Positive baseline using real GitHub-signed Sigstore .jsonl bundles for f56a1dd6...
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8l = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir 2>&1
+            $exit8l = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        Assert-TestCondition -Name "8l. [ATTEST-GOV] Real signed f56a1dd6 Sigstore bundles pass cryptographic gh attestation verify" -Condition ($exit8l -eq 0) -Detail "Exit=$exit8l Out=$($out8l | Out-String)"
+
+        # 8m: Forged attestation (tamper payload claim inside valid Sigstore bundle -> breaks DSSE signature)
+        $forgedAttDir = Join-Path $TempRoot "forged-att-dir"
+        Copy-Item -LiteralPath $attDir -Destination $forgedAttDir -Recurse -Force
+        $origBeLine = (Get-Content -LiteralPath (Join-Path $forgedAttDir "backend.attestation.jsonl") -Raw).Trim()
+        $origBeObj = $origBeLine | ConvertFrom-Json
+        $origStmtTxt = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$origBeObj.dsseEnvelope.payload))
+        $forgedStmtTxt = $origStmtTxt.Replace("https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System", "https://github.com/attacker/forged-repo")
+        $origBeObj.dsseEnvelope.payload = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($forgedStmtTxt))
+        [System.IO.File]::WriteAllText((Join-Path $forgedAttDir "backend.attestation.jsonl"), (($origBeObj | ConvertTo-Json -Depth 20 -Compress) + "`n"), $utf8NoBom)
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8m = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $forgedAttDir 2>&1
+            $exit8m = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        Assert-TestCondition -Name "8m. [ATTEST-GOV] Cryptographic verification rejects FORGED payload inside Sigstore bundle" -Condition ($exit8m -ne 0 -and ((($out8m | Out-String) -replace '\s+', ' ') -match 'CRITICAL ATTESTATION FAILURE.*verifying with issuer|sigstore')) -Detail "Exit=$exit8m Out=$($out8m | Out-String)"
+
+        # 8n: Unsigned attestation (strip dsseEnvelope.signatures -> fails cryptographic verification)
+        $unsignedAttDir = Join-Path $TempRoot "unsigned-att-dir"
+        Copy-Item -LiteralPath $attDir -Destination $unsignedAttDir -Recurse -Force
+        $unsignedObj = $origBeLine | ConvertFrom-Json
+        $unsignedObj.dsseEnvelope.signatures = @()
+        [System.IO.File]::WriteAllText((Join-Path $unsignedAttDir "backend.attestation.jsonl"), (($unsignedObj | ConvertTo-Json -Depth 20 -Compress) + "`n"), $utf8NoBom)
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8n = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $unsignedAttDir 2>&1
+            $exit8n = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        Assert-TestCondition -Name "8n. [ATTEST-GOV] Cryptographic verification rejects UNSIGNED (signature-stripped) attestation bundle" -Condition ($exit8n -ne 0 -and ((($out8n | Out-String) -replace '\s+', ' ') -match 'CRITICAL ATTESTATION FAILURE') -and ((($out8n | Out-String) -replace '\s+', ' ') -notmatch 'flags in the group')) -Detail "Exit=$exit8n Out=$($out8n | Out-String)"
+
+        # 8o: Wrong-workflow / wrong-subject enforcement + swapped genuine bundle rejection
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $outWrongWfCli = & $ghBin.Source attestation verify "oci://ghcr.io/rahmatauliya10/gms-backend@$fixBBeDigest" --bundle (Join-Path $attDir "backend.attestation.jsonl") --repo "rahmatauliya10/Aplikasi-Gate-Management-System" --signer-workflow "rahmatauliya10/Aplikasi-Gate-Management-System/.github/workflows/ci.yml" 2>&1
+            $exitWrongWfCli = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        $swappedAttDir = Join-Path $TempRoot "swapped-att-dir"
+        Copy-Item -LiteralPath $attDir -Destination $swappedAttDir -Recurse -Force
+        Copy-Item -LiteralPath (Join-Path $attDir "frontend.attestation.jsonl") -Destination (Join-Path $swappedAttDir "backend.attestation.jsonl") -Force
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8oSwap = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $fixBTargetSha -ReleaseManifestPath $fixBManifestPath -ChecksumsPath $chkPath -ProvenanceManifestPath $provPath -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $swappedAttDir 2>&1
+            $exit8oSwap = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        $verifierSrcText = Get-Content -LiteralPath (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -Raw
+        $hardcodesWorkflow = ($verifierSrcText -match '\.github/workflows/release\.yml') -and ($verifierSrcText -notmatch 'Invoke-RestMethod')
+        Assert-TestCondition -Name "8o. [ATTEST-GOV] Cryptographic verification enforces release.yml workflow identity & rejects swapped subject bundle" -Condition ($exitWrongWfCli -ne 0 -and $exit8oSwap -ne 0 -and $hardcodesWorkflow -and ((($out8oSwap | Out-String) -replace '\s+', ' ') -notmatch 'flags in the group')) -Detail "ExitWfCli=$exitWrongWfCli ExitSwap=$exit8oSwap"
+
+        # 8p: Wrong-commit attestation (genuine release.yml bundle for f56a1dd6 tested against different 40-char SHA 'b'*40)
+        $wrongCommitSha = 'b' * 40
+        $wcProof = Join-Path $TempRoot "wrong-commit-proof"
+        New-Item -ItemType Directory -Path $wcProof -Force | Out-Null
+        & $psExe -NoProfile -File (Join-Path $PSScriptRoot "generate-release-checksums.ps1") -GitCommitSha $wrongCommitSha -ArtifactsDir $wcProof | Out-Null
+        $wcManObj = [ordered]@{}
+        foreach ($k in $fixBManifestObj.Keys) { $wcManObj[$k] = $fixBManifestObj[$k] }
+        foreach ($sk in @('gitSha', 'sourceSha', 'ciPassedSha', 'buildSha', 'releaseSha', 'manifestSha', 'imageRevisionSha')) { $wcManObj[$sk] = $wrongCommitSha }
+        $wcManPath = Join-Path $wcProof "release-manifest.json"
+        Set-Content -LiteralPath $wcManPath -Value ($wcManObj | ConvertTo-Json -Depth 8) -Encoding UTF8
+        $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        try {
+            $out8p = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "verify-release-integrity.ps1") -WorkspaceRoot $RepoRoot -TargetReleaseSha $wrongCommitSha -ReleaseManifestPath $wcManPath -ChecksumsPath (Join-Path $wcProof "RELEASE_CHECKSUMS.sha256") -ProvenanceManifestPath (Join-Path $wcProof "release_manifest_provenance.json") -RuntimeSpecPath $fixBSpecPath -ExpectedRuntimeSpecSha256 $fixBSpecSha -RequireManifest -VerifyAttestation -AttestationEvidenceDir $attDir 2>&1
+            $exit8p = $LASTEXITCODE
+        } finally { $ErrorActionPreference = $oldEap }
+        Assert-TestCondition -Name "8p. [ATTEST-GOV] Cryptographic verification rejects WRONG-COMMIT attestation (f56a1dd6 bundle vs 'bbbb...' SHA)" -Condition ($exit8p -ne 0 -and ((($out8p | Out-String) -replace '\s+', ' ') -match 'SourceRepositoryDigest')) -Detail "Exit=$exit8p Out=$($out8p | Out-String)"
+    } else {
+        Write-Host "  [SKIP] 8l-8p. Live Sigstore bundle cryptographic verification skipped (`gh` CLI not present in bare container)" -ForegroundColor Yellow
+    }
 
     # 8i: FIX E Scheduled task consistency (-BuildActionOnly: explicit EnvFilePath, RuntimeSpecPath, StateRoot, ActiveReleasePointerPath, NO ExecutionPolicy Bypass)
     if (Test-GmsIsWindows) {

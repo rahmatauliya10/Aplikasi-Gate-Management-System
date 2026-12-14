@@ -47,6 +47,9 @@ param(
     [string]$AttestationEvidenceDir = "",
 
     [Parameter(Mandatory = $false)]
+    [string]$CustomTrustedRootPath = "",
+
+    [Parameter(Mandatory = $false)]
     [switch]$RequireManifest,
 
     [Parameter(Mandatory = $false)]
@@ -272,6 +275,41 @@ if ($VerifyAttestation) {
     $effFrontendDig = if ($FrontendDigest) { $FrontendDigest } elseif ($ReleaseManifestPath) { [string]$relObj.frontend.digest } else { '' }
     $effMigratorDig = if ($MigratorDigest) { $MigratorDigest } elseif ($ReleaseManifestPath) { [string]$relObj.migrator.digest } else { '' }
 
+    $trustedOwner = 'rahmatauliya10'
+    $trustedRepoSlug = 'rahmatauliya10/Aplikasi-Gate-Management-System'
+    $trustedRepoUrl = 'https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System'
+    $trustedWorkflowPath = '.github/workflows/release.yml'
+    $trustedSignerWorkflow = "$trustedRepoSlug/$trustedWorkflowPath"
+    $trustedOidcIssuer = 'https://token.actions.githubusercontent.com'
+
+    # Fail-closed: Production requires an approved cryptographic verifier (`gh` CLI).
+    # NEVER fall back to unverified offline JSON or REST API metadata inspection.
+    $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
+    if (-not $ghCmd -or -not $ghCmd.Source -or -not [System.IO.File]::Exists($ghCmd.Source)) {
+        throw "CRITICAL ATTESTATION FAILURE (P0-08): Approved cryptographic attestation verifier ('gh' CLI) is not available on PATH. Production refuses unverified metadata fallback (fail-closed)."
+    }
+    if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
+        $ghSig = Get-AuthenticodeSignature -FilePath $ghCmd.Source
+        $ghSubject = if ($ghSig -and $ghSig.SignerCertificate) { [string]$ghSig.SignerCertificate.Subject } else { '' }
+        $isGitHubPublisher = ($ghSubject -match '(?i)(^|,\s*)O="?GitHub,\s*Inc\."?(,|$)') -and ($ghSubject -match '(?i)(^|,\s*)CN="?GitHub,\s*Inc\."?(,|$)')
+        if (-not $ghSig -or $ghSig.Status -ne 'Valid' -or -not $isGitHubPublisher) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): GitHub CLI binary '$($ghCmd.Source)' Authenticode trust check failed (Status=$($ghSig.Status), Subject='$ghSubject')."
+        }
+    }
+
+    $effectiveTrustedRoot = ''
+    if (-not [string]::IsNullOrWhiteSpace($CustomTrustedRootPath)) {
+        if (-not [System.IO.File]::Exists($CustomTrustedRootPath)) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Specified CustomTrustedRootPath not found: '$CustomTrustedRootPath'."
+        }
+        $effectiveTrustedRoot = $CustomTrustedRootPath
+    } elseif (-not [string]::IsNullOrWhiteSpace($AttestationEvidenceDir)) {
+        $candidateRoot = Join-Path $AttestationEvidenceDir 'trusted_root.jsonl'
+        if ([System.IO.File]::Exists($candidateRoot)) {
+            $effectiveTrustedRoot = $candidateRoot
+        }
+    }
+
     foreach ($digEntry in @(
         @{ Name = 'backend';  Repo = 'ghcr.io/rahmatauliya10/gms-backend';          Digest = $effBackendDig },
         @{ Name = 'frontend'; Repo = 'ghcr.io/rahmatauliya10/gms-frontend';         Digest = $effFrontendDig },
@@ -284,61 +322,105 @@ if ($VerifyAttestation) {
         $expectedSubjHex = $Matches[1].ToLowerInvariant()
         $imgRef = "$($digEntry.Repo)@$dHex"
 
-        $ghCmd = Get-Command gh -ErrorAction SilentlyContinue
-        if ($ghCmd) {
-            if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT) {
-                $ghSig = Get-AuthenticodeSignature -FilePath $ghCmd.Source
-                if (-not $ghSig -or $ghSig.Status -ne 'Valid') {
-                    throw "CRITICAL ATTESTATION FAILURE (P0-08): GitHub CLI binary '$($ghCmd.Source)' Authenticode signature is $($ghSig.Status) (expected Valid for Smart App Control compatibility)."
-                }
-            }
-            $attOut = & $ghCmd.Source attestation verify "oci://$imgRef" --owner rahmatauliya10 --repo rahmatauliya10/Aplikasi-Gate-Management-System 2>&1
-            if ($LASTEXITCODE -ne 0) {
-                throw "CRITICAL ATTESTATION FAILURE (P0-08): gh attestation verify failed for '$imgRef': $($attOut | Out-String)"
-            }
-        } elseif ($AttestationEvidenceDir -and (Test-Path -LiteralPath (Join-Path $AttestationEvidenceDir "$($digEntry.Name).attestation.json") -PathType Leaf)) {
-            $attJson = Get-Content -LiteralPath (Join-Path $AttestationEvidenceDir "$($digEntry.Name).attestation.json") -Raw -Encoding UTF8 | ConvertFrom-Json
-            if (-not $attJson.attestations -or $attJson.attestations.Count -eq 0) {
-                throw "CRITICAL ATTESTATION FAILURE (P0-08): Offline attestation bundle empty for '$imgRef'."
-            }
-            $bundle = $attJson.attestations[0].bundle
-            $pBytes = [System.Convert]::FromBase64String([string]$bundle.dsseEnvelope.payload)
-            $pObj = [System.Text.Encoding]::UTF8.GetString($pBytes) | ConvertFrom-Json
-            $subjMatch = @($pObj.subject | Where-Object { $_.digest.sha256.ToLowerInvariant() -eq $expectedSubjHex })
-            $wfRepo = [string]$pObj.predicate.buildDefinition.externalParameters.workflow.repository
-            $gitCommit = [string]$pObj.predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit
-            if ($subjMatch.Count -eq 0 -or $wfRepo -ne 'https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System' -or $gitCommit.ToLowerInvariant() -ne $expectedShaLower -or $bundle.verificationMaterial.tlogEntries.Count -eq 0) {
-                throw "CRITICAL ATTESTATION FAILURE (P0-08): Offline attestation subject/repo/commit/tlog mismatch for '$imgRef'."
-            }
-        } else {
-            try {
-                $attApiUri = "https://api.github.com/repos/rahmatauliya10/Aplikasi-Gate-Management-System/attestations/$dHex"
-                $attRes = Invoke-RestMethod -Uri $attApiUri -Headers @{ 'User-Agent' = 'GMS-Verifier'; 'Accept' = 'application/vnd.github+json' } -TimeoutSec 15 -ErrorAction Stop
-            } catch {
-                throw "CRITICAL ATTESTATION FAILURE (P0-08): Failed retrieving GitHub build provenance attestation for '$imgRef' (and 'gh' CLI / offline bundle not available): $($_.Exception.Message)"
-            }
-            if (-not $attRes -or -not $attRes.attestations -or $attRes.attestations.Count -eq 0) {
-                throw "CRITICAL ATTESTATION FAILURE (P0-08): Zero GitHub attestations found for '$imgRef'."
-            }
-            $verifiedAtt = $false
-            foreach ($attEntry in $attRes.attestations) {
-                $bundle = $attEntry.bundle
-                if (-not $bundle -or -not $bundle.dsseEnvelope -or -not $bundle.dsseEnvelope.payload -or $bundle.dsseEnvelope.signatures.Count -eq 0 -or $bundle.verificationMaterial.tlogEntries.Count -eq 0) {
-                    continue
-                }
-                $pBytes = [System.Convert]::FromBase64String([string]$bundle.dsseEnvelope.payload)
-                $pObj = [System.Text.Encoding]::UTF8.GetString($pBytes) | ConvertFrom-Json
-                $subjMatch = @($pObj.subject | Where-Object { $_.digest.sha256.ToLowerInvariant() -eq $expectedSubjHex })
-                $wfRepo = [string]$pObj.predicate.buildDefinition.externalParameters.workflow.repository
-                $gitCommit = [string]$pObj.predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit
-                if ($subjMatch.Count -gt 0 -and $wfRepo -eq 'https://github.com/rahmatauliya10/Aplikasi-Gate-Management-System' -and $gitCommit.ToLowerInvariant() -eq $expectedShaLower) {
-                    $verifiedAtt = $true
+        $ghArgs = [System.Collections.Generic.List[string]]::new()
+        $ghArgs.AddRange([string[]]@(
+            'attestation', 'verify', "oci://$imgRef",
+            '--repo', $trustedRepoSlug,
+            '--signer-workflow', $trustedSignerWorkflow,
+            '--source-digest', $expectedShaLower,
+            '--cert-oidc-issuer', $trustedOidcIssuer,
+            '--predicate-type', 'https://slsa.dev/provenance/v1',
+            '--deny-self-hosted-runners',
+            '--format', 'json'
+        ))
+
+        if (-not [string]::IsNullOrWhiteSpace($AttestationEvidenceDir)) {
+            $bundlePath = $null
+            foreach ($candName in @(
+                "$($digEntry.Name).attestation.jsonl",
+                "$($digEntry.Name).sigstore.json",
+                "$($digEntry.Name).attestation.json",
+                "$($digEntry.Name).jsonl",
+                "$($digEntry.Name).json"
+            )) {
+                $candPath = Join-Path $AttestationEvidenceDir $candName
+                if ([System.IO.File]::Exists($candPath)) {
+                    $bundlePath = $candPath
                     break
                 }
             }
-            if (-not $verifiedAtt) {
-                throw "CRITICAL ATTESTATION FAILURE (P0-08): GitHub SLSA attestation subject/repository/commit SHA ('$expectedShaLower') did not match '$imgRef'."
+            if (-not $bundlePath) {
+                throw "CRITICAL ATTESTATION FAILURE (P0-08): Offline signed Sigstore attestation bundle missing for '$($digEntry.Name)' in '$AttestationEvidenceDir'."
             }
+            $ghArgs.Add('--bundle')
+            $ghArgs.Add($bundlePath)
+        }
+        if ($effectiveTrustedRoot) {
+            $ghArgs.Add('--custom-trusted-root')
+            $ghArgs.Add($effectiveTrustedRoot)
+        }
+
+        $errTmp = [System.IO.Path]::GetTempFileName()
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = 'Continue'
+        try {
+            $attStdOut = (& $ghCmd.Source @ghArgs 2> $errTmp | Out-String).Trim()
+            $ghExit = $LASTEXITCODE
+        } finally {
+            $ErrorActionPreference = $prevEap
+            $attErrTxt = if ([System.IO.File]::Exists($errTmp)) { (Get-Content -LiteralPath $errTmp -Raw -ErrorAction SilentlyContinue | Out-String).Trim() } else { '' }
+            Remove-Item -LiteralPath $errTmp -Force -ErrorAction SilentlyContinue
+        }
+
+        if ($ghExit -ne 0) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Cryptographic verification ('gh attestation verify') failed for '$imgRef' (Exit=$ghExit): $attErrTxt $attStdOut"
+        }
+
+        $verifiedEntries = @()
+        try {
+            $parsedJson = $attStdOut | ConvertFrom-Json
+            $verifiedEntries = @($parsedJson)
+        } catch {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Failed parsing verified JSON output from 'gh attestation verify' for '$imgRef': $($_.Exception.Message)"
+        }
+        if ($verifiedEntries.Count -eq 0) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): 'gh attestation verify' returned zero verified attestation records for '$imgRef'."
+        }
+
+        $policyMatch = $false
+        foreach ($entry in $verifiedEntries) {
+            if (-not $entry.PSObject.Properties['verificationResult'] -or -not $entry.verificationResult) { continue }
+            $vr = $entry.verificationResult
+            if (-not $vr.verifiedTimestamps -or @($vr.verifiedTimestamps).Count -eq 0) { continue }
+            if (-not $vr.signature -or -not $vr.signature.certificate) { continue }
+            $cert = $vr.signature.certificate
+            if ([string]$cert.issuer -ne $trustedOidcIssuer) { continue }
+            if ([string]$cert.sourceRepositoryURI -ne $trustedRepoUrl) { continue }
+            if ([string]$cert.githubWorkflowRepository -ne $trustedRepoSlug) { continue }
+            $srcRef = [string]$cert.sourceRepositoryRef
+            if ($srcRef -notin @('refs/heads/master', 'refs/heads/main')) { continue }
+            if ([string]$cert.githubWorkflowRef -ne $srcRef) { continue }
+            if ([string]$cert.buildSignerURI -ne "$trustedRepoUrl/$trustedWorkflowPath@$srcRef") { continue }
+            if (([string]$cert.sourceRepositoryDigest).ToLowerInvariant() -ne $expectedShaLower) { continue }
+            if ([string]$cert.runnerEnvironment -ne 'github-hosted') { continue }
+
+            $stmt = $vr.statement
+            if (-not $stmt -or [string]$stmt.predicateType -ne 'https://slsa.dev/provenance/v1') { continue }
+            $subjMatch = @($stmt.subject | Where-Object { $_.digest -and ([string]$_.digest.sha256).ToLowerInvariant() -eq $expectedSubjHex })
+            if ($subjMatch.Count -eq 0) { continue }
+
+            $wf = $stmt.predicate.buildDefinition.externalParameters.workflow
+            if (-not $wf -or [string]$wf.repository -ne $trustedRepoUrl -or [string]$wf.path -ne $trustedWorkflowPath) { continue }
+            $depMatch = @($stmt.predicate.buildDefinition.resolvedDependencies | Where-Object {
+                $_.digest -and $_.digest.PSObject.Properties['gitCommit'] -and ([string]$_.digest.gitCommit).ToLowerInvariant() -eq $expectedShaLower
+            })
+            if ($depMatch.Count -eq 0) { continue }
+
+            $policyMatch = $true
+            break
+        }
+        if (-not $policyMatch) {
+            throw "CRITICAL ATTESTATION FAILURE (P0-08): Cryptographically verified bundle failed policy binding (subject/repo/workflow/source-revision/timestamps) for '$imgRef'."
         }
     }
 }
