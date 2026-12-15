@@ -1816,10 +1816,10 @@ try {
     # Step 5: Query live applied migration inventory for release manifest (FAIL-CLOSED: Checked exit code & non-empty)
     [array]$LiveMigrationInventory = @()
     $invQuerySql = 'SELECT migration_name || ''|'' || COALESCE(checksum, '''') FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY started_at ASC;'
-    $invRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $EffectiveDbContainerName, 'psql', '-t', '-A', '-U', 'postgres', '-d', 'gms', '-v', 'ON_ERROR_STOP=1') -StandardInput $invQuerySql -TimeoutMs 30000
+    $invRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $EffectiveDbContainerName, 'psql', '-t', '-A', '-U', 'postgres', '-d', 'gms', '-v', 'ON_ERROR_STOP=1') -StandardInput $invQuerySql -TimeoutMs 30000 -RequireCompleteStandardInput
     [string]$invRaw = $invRes.Stdout.Trim()
-    if ($invRes.ExitCode -ne 0) {
-        $invErr = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($invRes.Stderr.Trim()) { $invRes.Stderr.Trim() } else { $invRaw }))
+    if ($invRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($invRes.StdinError))) {
+        $invErr = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($invRes.StdinError) { "StdinError: $($invRes.StdinError); $($invRes.Stderr)" } elseif ($invRes.Stderr.Trim()) { $invRes.Stderr.Trim() } else { $invRaw }))
         throw "[CRITICAL MANIFEST FAILURE] Querying applied migrations from database failed with exit code $($invRes.ExitCode). Output: $invErr"
     }
     if ([string]::IsNullOrWhiteSpace($invRaw)) {

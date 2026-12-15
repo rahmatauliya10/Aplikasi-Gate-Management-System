@@ -79,7 +79,8 @@ function Invoke-GmsNativeProcess {
         [Parameter(Mandatory = $false)][string]$WorkingDirectory = '',
         [Parameter(Mandatory = $false)][System.Collections.IDictionary]$Environment = $null,
         [Parameter(Mandatory = $false)][int]$TimeoutMs = 0,
-        [Parameter(Mandatory = $false)][int]$StreamDrainTimeoutMs = 5000
+        [Parameter(Mandatory = $false)][int]$StreamDrainTimeoutMs = 5000,
+        [Parameter(Mandatory = $false)][switch]$RequireCompleteStandardInput
     )
 
     $resolvedBin = $FilePath
@@ -145,6 +146,7 @@ function Invoke-GmsNativeProcess {
         $stderrTask = $proc.StandardError.ReadToEndAsync()
 
         $stdinClosed = (-not $psi.RedirectStandardInput)
+        $stdinDeliveredCompletely = (-not $psi.RedirectStandardInput)
         if ($psi.RedirectStandardInput) {
             $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
             $stdinBytes = $utf8NoBom.GetBytes($StandardInput)
@@ -152,6 +154,7 @@ function Invoke-GmsNativeProcess {
                 try { $proc.StandardInput.BaseStream.Flush() } catch {}
                 try { $proc.StandardInput.Close() } catch {}
                 $stdinClosed = $true
+                $stdinDeliveredCompletely = $true
             } else {
                 $stdinMemStream = New-Object System.IO.MemoryStream(, $stdinBytes)
                 $stdinTask = $stdinMemStream.CopyToAsync($proc.StandardInput.BaseStream)
@@ -166,8 +169,14 @@ function Invoke-GmsNativeProcess {
                     $stdinWriteError = if ($stdinTask.Exception) { ($stdinTask.Exception.InnerExceptions | ForEach-Object { $_.Message }) -join '; ' } else { 'StandardInput async write faulted' }
                 } elseif ($stdinTask.IsCanceled) {
                     $stdinWriteError = 'StandardInput async write was canceled'
+                } else {
+                    try {
+                        $proc.StandardInput.BaseStream.Flush()
+                        $stdinDeliveredCompletely = $true
+                    } catch {
+                        $stdinWriteError = $_.Exception.Message
+                    }
                 }
-                try { $proc.StandardInput.BaseStream.Flush() } catch {}
                 try { $proc.StandardInput.Close() } catch {}
                 $stdinClosed = $true
             }
@@ -218,6 +227,8 @@ function Invoke-GmsNativeProcess {
             }
             if ($stdinTask -and $stdinTask.IsFaulted -and [string]::IsNullOrEmpty($stdinWriteError)) {
                 $stdinWriteError = if ($stdinTask.Exception) { ($stdinTask.Exception.InnerExceptions | ForEach-Object { $_.Message }) -join '; ' } else { 'StandardInput async write faulted' }
+            } elseif (-not $timedOut -and [string]::IsNullOrEmpty($stdinWriteError)) {
+                $stdinWriteError = 'StandardInput delivery did not complete before process exited'
             }
             $stdinClosed = $true
         }
@@ -261,10 +272,14 @@ function Invoke-GmsNativeProcess {
             $stderrText = [string]$stderrTask.Result
         }
 
-        $safeStreamErr = ConvertTo-GmsRedactedDiagnostic -Text ($streamErrors -join '; ')
-        $safeStdinErr = ConvertTo-GmsRedactedDiagnostic -Text $stdinWriteError
+        $safeStreamErr = (ConvertTo-GmsRedactedDiagnostic -Text ($streamErrors -join '; ')).Trim()
+        $safeStdinErr = (ConvertTo-GmsRedactedDiagnostic -Text $stdinWriteError).Trim()
         if ((-not $timedOut) -and ($streamErrors.Count -gt 0)) {
             throw (New-Object System.IO.IOException ("Native process stream read failure for '$resolvedBin': $safeStreamErr"))
+        }
+        if ($RequireCompleteStandardInput -and (-not $timedOut) -and ((-not $stdinDeliveredCompletely) -or (-not [string]::IsNullOrWhiteSpace($safeStdinErr)))) {
+            $stdinReason = if (-not [string]::IsNullOrWhiteSpace($safeStdinErr)) { $safeStdinErr } else { 'partial or unconsumed StandardInput delivery' }
+            throw (New-Object System.IO.IOException ("Native process incomplete StandardInput delivery for '$resolvedBin': $stdinReason"))
         }
 
         $exitCode = if ($timedOut) { 124 } else { [int]$proc.ExitCode }

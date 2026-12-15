@@ -1521,9 +1521,20 @@ process.stdin.on('end', () => { process.stdout.write('\nDONE:' + total); process
                 $r9m = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'let n=0; process.stdin.on("data", c => n+=c.length); process.stdin.on("end", () => console.log("LEN:"+n));') -StandardInput '' -TimeoutMs 5000
                 Assert-TestCondition -Name "9m. [REAL-PROC-EMPTY-STDIN] Empty StandardInput string closes child stdin EOF cleanly" -Condition ($r9m.ExitCode -eq 0 -and (-not $r9m.TimedOut) -and ($r9m.Stdout.Trim() -eq 'LEN:0'))
 
-                # 9n. Child exits cleanly without reading full 512KB stdin -> preserves stdout and ExitCode without crash
+                # 9n. Child exits cleanly without reading full 512KB stdin -> preserves stdout/ExitCode and records StdinError cleanly when not strict
                 $r9n = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'console.log("EARLY_OK"); process.exit(0);') -StandardInput ('C' * 524288) -TimeoutMs 5000
-                Assert-TestCondition -Name "9n. [REAL-PROC-EARLY-EXIT] Child exiting before reading full 512KB stdin preserves ExitCode=0 and stdout" -Condition ($r9n.ExitCode -eq 0 -and (-not $r9n.TimedOut) -and ($r9n.Stdout.Trim() -eq 'EARLY_OK'))
+                Assert-TestCondition -Name "9n. [REAL-PROC-EARLY-EXIT] Non-strict child exiting before reading full 512KB stdin preserves ExitCode=0 and records StdinError" -Condition ($r9n.ExitCode -eq 0 -and (-not $r9n.TimedOut) -and ($r9n.Stdout.Trim() -eq 'EARLY_OK') -and (-not [string]::IsNullOrWhiteSpace($r9n.StdinError)))
+
+                # 9p. SQL/Migration/Restore strict mode: partial/unconsumed stdin MUST fail closed with IOException even if child returns ExitCode=0
+                $threw9p = $false
+                $err9p = ''
+                try {
+                    [void](Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'process.stdin.once("data", () => { console.log("PARTIAL"); process.exit(0); });') -StandardInput ('SELECT 1;' * 30000) -TimeoutMs 5000 -RequireCompleteStandardInput)
+                } catch {
+                    $threw9p = ($_.Exception -is [System.IO.IOException]) -or ($_.Exception.Message -match 'incomplete StandardInput')
+                    $err9p = $_.Exception.Message
+                }
+                Assert-TestCondition -Name "9p. [SQL-STDIN-STRICT] Partial/unconsumed StandardInput under -RequireCompleteStandardInput fails closed with IOException" -Condition $threw9p -Detail $err9p
 
                 # 9o. Fail-closed stream read failure when child leaves open pipe handle past StreamDrainTimeoutMs
                 $grandchildPidFile = Join-Path $TempRoot "grandchild_9o.pid"
@@ -1552,6 +1563,21 @@ process.stdin.on('end', () => { process.stdout.write('\nDONE:' + total); process
                 $r9lSh = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'sleep 10') -StandardInput $largeStdin9k -TimeoutMs 350
                 Assert-TestCondition -Name "9l. [REAL-PROC-STDIN-TIMEOUT-SH] Unread stdin does not block TimeoutMs enforcement on Linux sh" -Condition ($r9lSh.TimedOut -and $r9lSh.ExitCode -eq 124)
             }
+
+            # 9q. Static SQL caller contract: every -StandardInput caller in deploy-with-rollback & gms-production-restore enforces -RequireCompleteStandardInput
+            $deployLines9q = Get-Content -LiteralPath (Join-Path $PSScriptRoot "deploy-with-rollback.ps1")
+            $restoreLines9q = Get-Content -LiteralPath (Join-Path $PSScriptRoot "gms-production-restore.ps1")
+            $missingStrictSqlCallers = @()
+            foreach ($pair9q in @(@{Name='deploy-with-rollback.ps1'; Lines=$deployLines9q}, @{Name='gms-production-restore.ps1'; Lines=$restoreLines9q})) {
+                foreach ($ln9q in $pair9q.Lines) {
+                    if ($ln9q -match 'Invoke-GmsNativeProcess' -and $ln9q -match '-StandardInput') {
+                        if ($ln9q -notmatch '-RequireCompleteStandardInput') {
+                            $missingStrictSqlCallers += "$($pair9q.Name): $ln9q"
+                        }
+                    }
+                }
+            }
+            Assert-TestCondition -Name "9q. [SQL-STDIN-CONTRACT] All SQL/migration/restore -StandardInput callers enforce -RequireCompleteStandardInput" -Condition ($missingStrictSqlCallers.Count -eq 0) -Detail ($missingStrictSqlCallers -join '; ')
         } finally {
             Set-GmsVerifiedDockerBinary -BinaryPath 'docker'
         }
