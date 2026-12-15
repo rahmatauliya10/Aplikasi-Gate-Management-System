@@ -29,6 +29,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Continue"
 
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force -DisableNameChecking
+
 [string]$ProjectRootDir = (Get-Item "$PSScriptRoot\..").FullName
 if (-not (Test-Path -Path $LogDir -PathType Container)) {
     New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
@@ -87,7 +89,8 @@ $Results = [ordered]@{}
 # 1. PostgreSQL Container Health Check
 # ------------------------------------------------------------------------------
 try {
-    $pgHealth = (& docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" gate-system-postgres 2>&1).ToString().Trim()
+    $pgInsp = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', 'gate-system-postgres') -TimeoutMs 15000
+    $pgHealth = if ($pgInsp.ExitCode -eq 0) { $pgInsp.Stdout.Trim() } else { $pgInsp.Stderr.Trim() }
     if ($pgHealth -eq "healthy") {
         Emit-Alert -Component "PostgreSQL" -Severity "INFO" -Message "PostgreSQL database is HEALTHY."
         $Results["PostgreSQL"] = @{ status = "OK"; detail = $pgHealth }
@@ -106,7 +109,8 @@ try {
 # 2. HTTPS Web Gateway (Nginx) & API Readiness Check
 # ------------------------------------------------------------------------------
 try {
-    $ngHealth = (& docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" gate-system-nginx 2>&1).ToString().Trim()
+    $ngInsp = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', 'gate-system-nginx') -TimeoutMs 15000
+    $ngHealth = if ($ngInsp.ExitCode -eq 0) { $ngInsp.Stdout.Trim() } else { $ngInsp.Stderr.Trim() }
     if ($ngHealth -eq "healthy" -or $ngHealth -eq "running") {
         Emit-Alert -Component "NginxGateway" -Severity "INFO" -Message "Nginx reverse proxy container is HEALTHY ($ngHealth)."
         $Results["NginxGateway"] = @{ status = "OK"; detail = $ngHealth }
@@ -125,7 +129,8 @@ try {
 # 3. Backend Service & Container Health Check
 # ------------------------------------------------------------------------------
 try {
-    $backendHealth = (& docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" gate-system-backend 2>&1).ToString().Trim()
+    $beInsp = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', 'gate-system-backend') -TimeoutMs 15000
+    $backendHealth = if ($beInsp.ExitCode -eq 0) { $beInsp.Stdout.Trim() } else { $beInsp.Stderr.Trim() }
     if ($backendHealth -eq "healthy" -or $backendHealth -eq "running") {
         Emit-Alert -Component "Backend" -Severity "INFO" -Message "Backend NestJS service is HEALTHY ($backendHealth)."
         $Results["Backend"] = @{ status = "OK"; detail = $backendHealth }
@@ -146,7 +151,8 @@ try {
 $Containers = @("gate-system-backend", "gate-system-frontend", "gate-system-nginx", "gate-system-postgres")
 foreach ($ctr in $Containers) {
     try {
-        [string]$restartCountStr = (& docker inspect --format="{{.RestartCount}}" $ctr 2>&1).ToString().Trim()
+        $rcRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{.RestartCount}}', $ctr) -TimeoutMs 10000
+        [string]$restartCountStr = if ($rcRes.ExitCode -eq 0) { $rcRes.Stdout.Trim() } else { '' }
         [int]$restartCount = 0
         if ([int]::TryParse($restartCountStr, [ref]$restartCount)) {
             if ($restartCount -gt 5) {
@@ -292,7 +298,8 @@ if (Test-Path $TlsCertPath) {
 # 10. Application 5xx Error Rate Analysis (Nginx / App Logs)
 # ------------------------------------------------------------------------------
 try {
-    [string]$NginxLogs = (& docker logs gate-system-nginx --since "1h" 2>&1) | Out-String
+    $ngLogRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('logs', 'gate-system-nginx', '--since', '1h') -TimeoutMs 20000
+    [string]$NginxLogs = ($ngLogRes.Stdout + "`n" + $ngLogRes.Stderr)
     $Matches5xx = [regex]::Matches($NginxLogs, 'HTTP\/[0-9\.]+"\s+5[0-9]{2}\s+')
     $MatchesAll = [regex]::Matches($NginxLogs, 'HTTP\/[0-9\.]+"\s+[0-9]{3}\s+')
     [int]$TotalReqs = $MatchesAll.Count

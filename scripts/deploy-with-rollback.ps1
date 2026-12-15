@@ -805,8 +805,12 @@ function Assert-TransactionDrain {
             if ($QueryExecutor) {
                 $txRaw = (& $QueryExecutor $DbContainer $drainSql | Out-String).Trim()
             } else {
-                $txRaw = (& docker exec $DbContainer psql -t -A -U postgres -d gms -c $drainSql 2>&1 | Out-String).Trim()
-                $execCode = $LASTEXITCODE
+                $drainRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $DbContainer, 'psql', '-t', '-A', '-U', 'postgres', '-d', 'gms', '-c', $drainSql) -TimeoutMs 15000
+                $txRaw = $drainRes.Stdout.Trim()
+                $execCode = [int]$drainRes.ExitCode
+                if ($execCode -ne 0 -and -not $txRaw) {
+                    $txRaw = ConvertTo-GmsRedactedDiagnostic -Text $drainRes.Stderr.Trim()
+                }
             }
             if ($execCode -eq 0 -and [int]::TryParse($txRaw, [ref]$remainingTx)) {
                 if ($remainingTx -eq 0) {
@@ -918,11 +922,11 @@ function Assert-StrictSmokeGate {
     [int]$smokeExit = 1
     [string]$smokeOutputText = ""
     try {
-        $smokeRawOut = & node $SmokeScript --require-passed 2>&1
-        $smokeExit = $LASTEXITCODE
-        $smokeOutputText = ($smokeRawOut | Out-String).Trim()
+        $smokeProc = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @($SmokeScript, '--require-passed')
+        $smokeExit = [int]$smokeProc.ExitCode
+        $smokeOutputText = ($smokeProc.Stdout + $(if ($smokeProc.Stderr) { "`n" + $smokeProc.Stderr } else { "" })).Trim()
         if ($smokeOutputText) {
-            Write-Host $smokeOutputText
+            Write-Host (ConvertTo-GmsRedactedDiagnostic -Text $smokeOutputText)
         }
     } finally {
         $env:SMOKE_EVIDENCE_PATH = $prevSmokeOut
@@ -1556,7 +1560,8 @@ if ($RollbackOnly) {
 # If still missing, inspect local image digest if available
 if (-not $BackendDigest) {
     try {
-        [string]$inspectBackend = (& docker inspect --format="{{index .RepoDigests 0}}" "${BackendRepository}:$TargetReleaseTag" 2>&1 | Out-String).Trim()
+        $beInspRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{index .RepoDigests 0}}', "${BackendRepository}:$TargetReleaseTag") -TimeoutMs 15000
+        [string]$inspectBackend = if ($beInspRes.ExitCode -eq 0) { $beInspRes.Stdout.Trim() } else { '' }
         if ($inspectBackend -and $inspectBackend.Contains("@")) {
             $BackendDigest = $inspectBackend.Split("@")[1]
         }
@@ -1564,7 +1569,8 @@ if (-not $BackendDigest) {
 }
 if (-not $FrontendDigest) {
     try {
-        [string]$inspectFrontend = (& docker inspect --format="{{index .RepoDigests 0}}" "${FrontendRepository}:$TargetReleaseTag" 2>&1 | Out-String).Trim()
+        $feInspRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{index .RepoDigests 0}}', "${FrontendRepository}:$TargetReleaseTag") -TimeoutMs 15000
+        [string]$inspectFrontend = if ($feInspRes.ExitCode -eq 0) { $feInspRes.Stdout.Trim() } else { '' }
         if ($inspectFrontend -and $inspectFrontend.Contains("@")) {
             $FrontendDigest = $inspectFrontend.Split("@")[1]
         }
@@ -1572,7 +1578,8 @@ if (-not $FrontendDigest) {
 }
 if (-not $MigratorDigest) {
     try {
-        [string]$inspectMigrator = (& docker inspect --format="{{index .RepoDigests 0}}" "${MigratorRepository}:$TargetReleaseTag" 2>&1 | Out-String).Trim()
+        $migInspRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{index .RepoDigests 0}}', "${MigratorRepository}:$TargetReleaseTag") -TimeoutMs 15000
+        [string]$inspectMigrator = if ($migInspRes.ExitCode -eq 0) { $migInspRes.Stdout.Trim() } else { '' }
         if ($inspectMigrator -and $inspectMigrator.Contains("@")) {
             $MigratorDigest = $inspectMigrator.Split("@")[1]
         }
@@ -1809,9 +1816,11 @@ try {
     # Step 5: Query live applied migration inventory for release manifest (FAIL-CLOSED: Checked exit code & non-empty)
     [array]$LiveMigrationInventory = @()
     $invQuerySql = 'SELECT migration_name || ''|'' || COALESCE(checksum, '''') FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY started_at ASC;'
-    [string]$invRaw = ($invQuerySql | & docker exec -i $EffectiveDbContainerName psql -t -A -U postgres -d gms -v ON_ERROR_STOP=1 2>&1 | Out-String).Trim()
-    if ($LASTEXITCODE -ne 0) {
-        throw "[CRITICAL MANIFEST FAILURE] Querying applied migrations from database failed with exit code $LASTEXITCODE. Output: $invRaw"
+    $invRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $EffectiveDbContainerName, 'psql', '-t', '-A', '-U', 'postgres', '-d', 'gms', '-v', 'ON_ERROR_STOP=1') -StandardInput $invQuerySql -TimeoutMs 30000
+    [string]$invRaw = $invRes.Stdout.Trim()
+    if ($invRes.ExitCode -ne 0) {
+        $invErr = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($invRes.Stderr.Trim()) { $invRes.Stderr.Trim() } else { $invRaw }))
+        throw "[CRITICAL MANIFEST FAILURE] Querying applied migrations from database failed with exit code $($invRes.ExitCode). Output: $invErr"
     }
     if ([string]::IsNullOrWhiteSpace($invRaw)) {
         throw "[CRITICAL MANIFEST FAILURE] Live database reported 0 applied migrations in _prisma_migrations. Cannot produce verified release manifest."

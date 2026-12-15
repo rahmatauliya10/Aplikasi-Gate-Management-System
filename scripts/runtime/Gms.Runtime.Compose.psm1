@@ -25,7 +25,19 @@ function Invoke-GmsComposeCommand {
     if ($DockerExecutor) {
         return (& $DockerExecutor ([string[]]$fullArgs))
     }
-    return (& docker @fullArgs 2>&1)
+    if (-not (Get-Command Invoke-GmsNativeProcess -ErrorAction SilentlyContinue)) {
+        Import-Module (Join-Path $PSScriptRoot 'Gms.Runtime.Common.psm1') -Force 3>$null
+    }
+    $res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $fullArgs
+    $global:LASTEXITCODE = [int]$res.ExitCode
+    if ($res.ExitCode -eq 0) { return $res.Stdout }
+    if (-not [string]::IsNullOrWhiteSpace($res.Stderr)) {
+        if (-not [string]::IsNullOrWhiteSpace($res.Stdout)) {
+            return ($res.Stdout.TrimEnd("`r", "`n") + "`n" + $res.Stderr)
+        }
+        return $res.Stderr
+    }
+    return $res.Stdout
 }
 
 function Assert-GmsComposePreflight {
@@ -47,13 +59,12 @@ function Assert-GmsComposePreflight {
     }
 
     if (-not $SkipDaemonCheck) {
-        if ($DockerExecutor) {
-            [void](& $DockerExecutor @('info'))
-        } else {
-            [void](& docker info 2>&1)
+        if (-not (Get-Command Test-GmsDockerDaemonReady -ErrorAction SilentlyContinue)) {
+            Import-Module (Join-Path $PSScriptRoot 'Gms.Runtime.Common.psm1') -Force 3>$null
         }
-        if ($LASTEXITCODE -ne 0) {
-            throw "Docker daemon is not responsive (Exit=$LASTEXITCODE)."
+        $daemonProbe = Test-GmsDockerDaemonReady -DockerBinary 'docker' -TimeoutMs 15000 -DockerExecutor $DockerExecutor
+        if (-not $daemonProbe.Ready) {
+            throw "Docker daemon is not responsive ($($daemonProbe.Reason))."
         }
 
         $cfgOut = Invoke-GmsComposeCommand -ProjectName $ProjectName -ComposeFile $ComposeFile -EnvFilePath $EnvFilePath -Args @('config', '--quiet') -DockerExecutor $DockerExecutor
@@ -171,7 +182,7 @@ function Test-GmsComposeHealth {
     for ($i = 0; $i -lt $PgMaxAttempts; $i++) {
         $pgIds = @(Get-GmsComposeServiceContainerIds -Context $Context -ServiceName 'postgres')
         if ($pgIds.Count -gt 0) {
-            $st = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{.State.Health.Status}}', $pgIds[0]) | Out-String).Trim() } else { (& docker inspect --format='{{.State.Health.Status}}' $pgIds[0] 2>&1 | Out-String).Trim() }
+            $st = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{.State.Health.Status}}', $pgIds[0]) | Out-String).Trim() } else { (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{.State.Health.Status}}', $pgIds[0]) -TimeoutMs 15000).Stdout.Trim() }
             if ($st -eq 'healthy') { $pgHealthy = $true; break }
         }
         Start-Sleep -Seconds 5
@@ -182,7 +193,7 @@ function Test-GmsComposeHealth {
     for ($i = 0; $i -lt $BackendMaxAttempts; $i++) {
         $beIds = @(Get-GmsComposeServiceContainerIds -Context $Context -ServiceName 'backend')
         if ($beIds.Count -gt 0) {
-            $st = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{.State.Health.Status}}', $beIds[0]) | Out-String).Trim() } else { (& docker inspect --format='{{.State.Health.Status}}' $beIds[0] 2>&1 | Out-String).Trim() }
+            $st = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{.State.Health.Status}}', $beIds[0]) | Out-String).Trim() } else { (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{.State.Health.Status}}', $beIds[0]) -TimeoutMs 15000).Stdout.Trim() }
             if ($st -eq 'healthy') { $beReady = $true; break }
         }
         Start-Sleep -Seconds 4
@@ -191,7 +202,7 @@ function Test-GmsComposeHealth {
 
     $feIds = @(Get-GmsComposeServiceContainerIds -Context $Context -ServiceName 'frontend')
     if ($feIds.Count -gt 0) {
-        $feHealth = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $feIds[0]) | Out-String).Trim() } else { (& docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' $feIds[0] 2>&1 | Out-String).Trim() }
+        $feHealth = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $feIds[0]) | Out-String).Trim() } else { (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $feIds[0]) -TimeoutMs 15000).Stdout.Trim() }
         if ($feHealth -ne 'healthy' -and $feHealth -ne 'running') {
             throw "GMS Frontend service container is not healthy (Status: $feHealth)."
         }
@@ -202,7 +213,7 @@ function Test-GmsComposeHealth {
     $ngIds = @(Get-GmsComposeServiceContainerIds -Context $Context -ServiceName 'nginx-proxy')
     if ($ngIds.Count -eq 0) { $ngIds = @(Get-GmsComposeServiceContainerIds -Context $Context -ServiceName 'nginx') }
     if ($ngIds.Count -gt 0) {
-        $ngHealth = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $ngIds[0]) | Out-String).Trim() } else { (& docker inspect --format='{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}' $ngIds[0] 2>&1 | Out-String).Trim() }
+        $ngHealth = if ($DockerExecutor) { (& $DockerExecutor @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $ngIds[0]) | Out-String).Trim() } else { (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format={{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $ngIds[0]) -TimeoutMs 15000).Stdout.Trim() }
         if ($ngHealth -ne 'healthy' -and $ngHealth -ne 'running') {
             throw "GMS Nginx reverse proxy container is not healthy (Status: $ngHealth)."
         }

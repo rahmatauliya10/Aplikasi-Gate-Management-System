@@ -27,6 +27,227 @@ function Get-GmsFirstJsonItem {
     return $parsed
 }
 
+function ConvertTo-GmsRedactedDiagnostic {
+    param([Parameter(Mandatory = $false)][string]$Text = '')
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $out = $Text
+    $out = [regex]::Replace($out, '(?i)(PGPASSWORD=)([^\s"'';]+)', '$1***REDACTED***')
+    $out = [regex]::Replace($out, '(?i)((?:POSTGRES|GMS_[A-Z0-9_]+)_PASSWORD=)([^\s"'';]+)', '$1***REDACTED***')
+    $out = [regex]::Replace($out, '(?i)(JWT_[A-Z0-9_]*SECRET=|BACKUP_SIGNATURE_SECRET=)([^\s"'';]+)', '$1***REDACTED***')
+    $out = [regex]::Replace($out, '(?i)(postgres(?:ql)?://[^:\s/@]+:)([^@\s]+)(@)', '$1***REDACTED***$3')
+    $out = [regex]::Replace($out, '(?i)(Bearer\s+)([A-Za-z0-9\-_\.=]+)', '$1***REDACTED***')
+    return $out
+}
+
+function Format-GmsWin32ProcessArgument {
+    param([Parameter(Mandatory = $false)][string]$Value = '')
+    if ($null -eq $Value) { return '""' }
+    if ($Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"\x09]') { return $Value }
+
+    $sb = New-Object System.Text.StringBuilder
+    [void]$sb.Append('"')
+    $bsCount = 0
+    for ($i = 0; $i -lt $Value.Length; $i++) {
+        $ch = $Value[$i]
+        if ($ch -eq '\') {
+            $bsCount++
+        } elseif ($ch -eq '"') {
+            [void]$sb.Append('\', ($bsCount * 2) + 1)
+            [void]$sb.Append('"')
+            $bsCount = 0
+        } else {
+            if ($bsCount -gt 0) {
+                [void]$sb.Append('\', $bsCount)
+                $bsCount = 0
+            }
+            [void]$sb.Append($ch)
+        }
+    }
+    if ($bsCount -gt 0) {
+        [void]$sb.Append('\', ($bsCount * 2))
+    }
+    [void]$sb.Append('"')
+    return $sb.ToString()
+}
+
+function Invoke-GmsNativeProcess {
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [Parameter(Mandatory = $false)][string[]]$ArgumentList = @(),
+        [Parameter(Mandatory = $false)][string]$StandardInput = $null,
+        [Parameter(Mandatory = $false)][string]$WorkingDirectory = '',
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$Environment = $null,
+        [Parameter(Mandatory = $false)][int]$TimeoutMs = 0
+    )
+
+    $resolvedBin = $FilePath
+    if (-not (Test-Path -LiteralPath $resolvedBin -PathType Leaf)) {
+        $cmdObj = Get-Command -Name $FilePath -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmdObj) {
+            $cmdObj = Get-Command -Name $FilePath -ErrorAction SilentlyContinue | Select-Object -First 1
+        }
+        if (-not $cmdObj -or [string]::IsNullOrWhiteSpace($cmdObj.Source)) {
+            throw "Native executable not found: '$FilePath'."
+        }
+        $resolvedBin = $cmdObj.Source
+    }
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $resolvedBin
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = ($PSBoundParameters.ContainsKey('StandardInput') -and $null -ne $StandardInput)
+    $psi.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $psi.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+
+    if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+        $psi.WorkingDirectory = $WorkingDirectory
+    }
+
+    $cleanArgs = @()
+    if ($null -ne $ArgumentList) {
+        $cleanArgs = @($ArgumentList | ForEach-Object { [string]$_ })
+    }
+
+    if ($PSVersionTable.PSVersion.Major -ge 6 -and $psi.PSObject.Properties['ArgumentList']) {
+        foreach ($a in $cleanArgs) {
+            [void]$psi.ArgumentList.Add($a)
+        }
+    } else {
+        $quotedArgs = @($cleanArgs | ForEach-Object { Format-GmsWin32ProcessArgument -Value $_ })
+        $psi.Arguments = ($quotedArgs -join ' ')
+    }
+
+    if ($Environment) {
+        foreach ($ek in $Environment.Keys) {
+            $psi.EnvironmentVariables[[string]$ek] = [string]$Environment[$ek]
+        }
+    }
+
+    $proc = New-Object System.Diagnostics.Process
+    $proc.StartInfo = $psi
+    $timedOut = $false
+    try {
+        if (-not $proc.Start()) {
+            throw "Failed starting native executable '$resolvedBin'."
+        }
+
+        if ($psi.RedirectStandardInput) {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            $writer = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, $utf8NoBom)
+            $writer.Write($StandardInput)
+            $writer.Flush()
+            $writer.Close()
+        }
+
+        $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
+        $stderrTask = $proc.StandardError.ReadToEndAsync()
+
+        if ($TimeoutMs -gt 0) {
+            $exited = $proc.WaitForExit($TimeoutMs)
+            if (-not $exited) {
+                $timedOut = $true
+                try { $proc.Kill() } catch {}
+                try { [void]$proc.WaitForExit(3000) } catch {}
+            } else {
+                $proc.WaitForExit()
+            }
+        } else {
+            $proc.WaitForExit()
+        }
+
+        $stdoutText = ''
+        $stderrText = ''
+        try {
+            if ($stdoutTask.Wait(5000)) { $stdoutText = [string]$stdoutTask.Result }
+        } catch {}
+        try {
+            if ($stderrTask.Wait(5000)) { $stderrText = [string]$stderrTask.Result }
+        } catch {}
+
+        $exitCode = if ($timedOut) { 124 } else { [int]$proc.ExitCode }
+        $global:LASTEXITCODE = $exitCode
+
+        return [PSCustomObject]@{
+            ExitCode    = $exitCode
+            Stdout      = $stdoutText
+            Stderr      = $stderrText
+            TimedOut    = $timedOut
+            BinaryPath  = $resolvedBin
+            RedactedCmd = (ConvertTo-GmsRedactedDiagnostic -Text ("$resolvedBin " + ($cleanArgs -join ' ')))
+        }
+    } finally {
+        if ($proc) { $proc.Dispose() }
+    }
+}
+
+function Test-GmsDockerDaemonReady {
+    param(
+        [Parameter(Mandatory = $false)][string]$DockerBinary = 'docker',
+        [Parameter(Mandatory = $false)][int]$TimeoutMs = 15000,
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null
+    )
+    $probeArgs = @('version', '--format', '{{.Server.Version}}')
+    $exitCode = 1
+    $stdoutText = ''
+    $stderrText = ''
+    $timedOut = $false
+
+    if ($DockerExecutor) {
+        $global:LASTEXITCODE = 0
+        $rawOut = & $DockerExecutor ([string[]]$probeArgs)
+        $exitCode = [int]$LASTEXITCODE
+        $stdoutText = ($rawOut | Out-String)
+    } else {
+        try {
+            $res = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList $probeArgs -TimeoutMs $TimeoutMs
+            $exitCode = [int]$res.ExitCode
+            $stdoutText = [string]$res.Stdout
+            $stderrText = [string]$res.Stderr
+            $timedOut = [bool]$res.TimedOut
+        } catch {
+            return [PSCustomObject]@{
+                Ready         = $false
+                ServerVersion = ''
+                ExitCode      = 1
+                TimedOut      = $false
+                Stdout        = ''
+                Stderr        = (ConvertTo-GmsRedactedDiagnostic -Text $_.Exception.Message)
+                Reason        = (ConvertTo-GmsRedactedDiagnostic -Text $_.Exception.Message)
+            }
+        }
+    }
+
+    $serverVersion = ($stdoutText -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ } | Select-Object -First 1)
+    if ($null -eq $serverVersion) { $serverVersion = '' }
+
+    $validVersion = ($serverVersion -match '^\d+\.\d+(?:\.\d+)?(?:[-+][A-Za-z0-9._-]+)?$')
+    $ready = ((-not $timedOut) -and ($exitCode -eq 0) -and $validVersion)
+    $reason = if ($ready) {
+        'OK'
+    } elseif ($timedOut) {
+        "Docker daemon version probe timed out after ${TimeoutMs}ms."
+    } elseif ($exitCode -ne 0) {
+        $diagErr = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($stderrText.Trim()) { $stderrText.Trim() } else { $stdoutText.Trim() }))
+        "Docker daemon probe failed (Exit=$exitCode): $diagErr"
+    } else {
+        "Docker daemon returned invalid or empty server version: '$serverVersion'"
+    }
+
+    return [PSCustomObject]@{
+        Ready         = $ready
+        ServerVersion = $serverVersion
+        ExitCode      = $exitCode
+        TimedOut      = $timedOut
+        Stdout        = $stdoutText
+        Stderr        = (ConvertTo-GmsRedactedDiagnostic -Text $stderrText)
+        Reason        = $reason
+    }
+}
+
 function ConvertTo-GmsNormalizedBindPath {
     param([Parameter(Mandatory = $false)][string]$BindPath = '')
     if ([string]::IsNullOrWhiteSpace($BindPath)) { return '' }
@@ -481,9 +702,10 @@ function Select-GmsRuntimeAdapter {
             }
         } else {
             try {
-                $out = & docker compose version 2>&1
-                if ($LASTEXITCODE -ne 0) {
-                    throw "docker compose version exited with $LASTEXITCODE ($out)"
+                $verRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('compose', 'version') -TimeoutMs 15000
+                if ($verRes.ExitCode -ne 0) {
+                    $errDetail = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($verRes.Stderr.Trim()) { $verRes.Stderr.Trim() } else { $verRes.Stdout.Trim() }))
+                    throw "docker compose version exited with $($verRes.ExitCode) ($errDetail)"
                 }
             } catch {
                 throw "Compose adapter failed to invoke 'docker compose' ($($_.Exception.Message)). Silent fallback is disabled; explicitly invoke with -RuntimeMode DockerCli."
@@ -1190,7 +1412,8 @@ function Assert-GmsExistingMountsAndVolumes {
     param(
         [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
         [Parameter(Mandatory = $false)][switch]$SkipHostPathCheck,
-        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null,
+        [Parameter(Mandatory = $false)][string]$DockerBinary = 'docker'
     )
     $resolvedVolumes = $Spec['resolvedVolumes']
     $issues = New-Object System.Collections.Generic.List[string]
@@ -1199,11 +1422,14 @@ function Assert-GmsExistingMountsAndVolumes {
         $vol = $resolvedVolumes[$vk]
         if ($vol['type'] -eq 'volume' -and $vol['protected']) {
             if ($DockerExecutor) {
+                $global:LASTEXITCODE = 0
                 $out = & $DockerExecutor ([string[]]@('volume', 'inspect', $vol['source']))
+                $volExit = [int]$LASTEXITCODE
             } else {
-                $out = & docker volume inspect $vol['source'] 2>&1
+                $volRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('volume', 'inspect', $vol['source']) -TimeoutMs 15000
+                $volExit = [int]$volRes.ExitCode
             }
-            if ($LASTEXITCODE -ne 0) {
+            if ($volExit -ne 0) {
                 $issues.Add("Missing protected Docker volume '$($vol['source'])' for key '$vk'.")
             }
         } elseif ($vol['type'] -eq 'bind' -and -not $SkipHostPathCheck) {
@@ -1219,12 +1445,16 @@ function Assert-GmsExistingMountsAndVolumes {
     foreach ($svcKey in $Spec['services'].Keys) {
         $svc = $Spec['services'][$svcKey]
         $cname = [string]$svc['containerName']
-        $inspectRaw = if ($DockerExecutor) {
-            (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+        if ($DockerExecutor) {
+            $global:LASTEXITCODE = 0
+            $inspectRaw = (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+            $inspExit = [int]$LASTEXITCODE
         } else {
-            (& docker inspect $cname 2>$null | Out-String)
+            $inspRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('inspect', $cname) -TimeoutMs 15000
+            $inspectRaw = [string]$inspRes.Stdout
+            $inspExit = [int]$inspRes.ExitCode
         }
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($inspectRaw)) { continue }
+        if ($inspExit -ne 0 -or [string]::IsNullOrWhiteSpace($inspectRaw)) { continue }
         $cObj = Get-GmsFirstJsonItem -JsonText $inspectRaw
         if ($null -eq $cObj) { continue }
         $actualByDest = @{}
@@ -1283,7 +1513,8 @@ function Assert-GmsPostgresProtected {
     param(
         [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Spec,
         [Parameter(Mandatory = $false)][switch]$RequireRunning,
-        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null,
+        [Parameter(Mandatory = $false)][string]$DockerBinary = 'docker'
     )
     $pgSpec = $Spec['services']['postgres']
     $cname = [string]$pgSpec['containerName']
@@ -1291,12 +1522,16 @@ function Assert-GmsPostgresProtected {
     $expectedPgVolSource = [string]$Spec['resolvedVolumes'][$expectedPgVolKey]['source']
     $expectedDbNetName = [string]$Spec['networks']['db-net']['name']
 
-    $inspectRaw = if ($DockerExecutor) {
-        (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+    if ($DockerExecutor) {
+        $global:LASTEXITCODE = 0
+        $inspectRaw = (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
+        $pgInspExit = [int]$LASTEXITCODE
     } else {
-        (& docker inspect $cname 2>$null | Out-String)
+        $pgInspRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('inspect', $cname) -TimeoutMs 15000
+        $inspectRaw = [string]$pgInspRes.Stdout
+        $pgInspExit = [int]$pgInspRes.ExitCode
     }
-    $cObj = if ($LASTEXITCODE -eq 0) { Get-GmsFirstJsonItem -JsonText $inspectRaw } else { $null }
+    $cObj = if ($pgInspExit -eq 0) { Get-GmsFirstJsonItem -JsonText $inspectRaw } else { $null }
     if ($null -eq $cObj) {
         if ($RequireRunning) {
             throw "CRITICAL POSTGRES PROTECTION FAILURE: Protected PostgreSQL container '$cname' does not exist or could not be inspected."
@@ -1429,6 +1664,10 @@ function Build-GmsDeploymentPlan {
 
 Export-ModuleMember -Function @(
     'Test-GmsIsWindows',
+    'ConvertTo-GmsRedactedDiagnostic',
+    'Format-GmsWin32ProcessArgument',
+    'Invoke-GmsNativeProcess',
+    'Test-GmsDockerDaemonReady',
     'ConvertFrom-GmsHashtable',
     'Read-GmsDotEnv',
     'Resolve-GmsPlaceholders',

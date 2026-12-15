@@ -106,7 +106,12 @@ if (-not (Test-Path -Path $LogDir -PathType Container)) {
 function Write-Log {
     param([string]$Message, [string]$Level = "INFO")
     [string]$Timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
-    [string]$LogEntry = "[$Timestamp] [$Level] $Message"
+    [string]$SafeMsg = if (Get-Command ConvertTo-GmsRedactedDiagnostic -ErrorAction SilentlyContinue) {
+        ConvertTo-GmsRedactedDiagnostic -Text $Message
+    } else {
+        $Message
+    }
+    [string]$LogEntry = "[$Timestamp] [$Level] $SafeMsg"
     Add-Content -Path $LogFile -Value $LogEntry -ErrorAction SilentlyContinue
     Write-Host $LogEntry
 }
@@ -132,7 +137,8 @@ function Clear-StaleGmsRestoreArtifacts {
         if ($CommandExecutor) {
             $staleDirs = (& $CommandExecutor $Container $findScript | Out-String).Trim()
         } else {
-            $staleDirs = (& docker exec $Container sh -c $findScript 2>&1 | Out-String).Trim()
+            $findRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', $findScript) -TimeoutMs 15000
+            $staleDirs = $findRes.Stdout.Trim()
         }
         if ($staleDirs) {
             $dirList = $staleDirs -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like "/tmp/gms_restore_*" }
@@ -208,7 +214,7 @@ function Clear-StaleGmsRestoreArtifacts {
                     if ($CommandExecutor) {
                         & $CommandExecutor $Container "rm -rf `"$d`"" | Out-Null
                     } else {
-                        & docker exec $Container rm -rf $d 2>&1 | Out-Null
+                        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'rm', '-rf', $d) -TimeoutMs 15000)
                     }
                 }
             }
@@ -353,10 +359,12 @@ echo "VERIFIED_SYNC files=$src_count bytes=$src_bytes inv_sha256=$inv_sha"
     $syncSh = $syncSh.Replace('__CLEAR__', $clearFlag).Replace('__PARTIAL__', $partialFlag).Replace('__OWNER__', $ExpectedOwnerUidGid) -replace "`r`n", "`n"
     $syncB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($syncSh))
 
-    $out = (& docker run --rm --network none -v "${SourceSpec}:/vol_src:ro" -v "${DestSpec}:/vol_dst" --entrypoint sh $HelperImageRef -c "echo '$syncB64' | base64 -d | sh" 2>&1 | Out-String)
-    $ec = $LASTEXITCODE
+    $volSyncRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--network', 'none', '-v', "${SourceSpec}:/vol_src:ro", '-v', "${DestSpec}:/vol_dst", '--entrypoint', 'sh', $HelperImageRef, '-c', "echo '$syncB64' | base64 -d | sh")
+    $ec = [int]$volSyncRes.ExitCode
+    $out = $volSyncRes.Stdout
     if ($ec -ne 0 -or $out -notmatch 'VERIFIED_SYNC files=(\d+) bytes=(\d+) inv_sha256=([a-f0-9]{64})') {
-        throw "FAIL-CLOSED VOLUME SYNC ERROR ($OperationLabel, Exit=$ec): $out"
+        $syncErrDiag = ConvertTo-GmsRedactedDiagnostic -Text (($out + "`n" + $volSyncRes.Stderr).Trim())
+        throw "FAIL-CLOSED VOLUME SYNC ERROR ($OperationLabel, Exit=$ec): $syncErrDiag"
     }
     return [PSCustomObject]@{
         FileCount       = [int]$Matches[1]
@@ -384,11 +392,16 @@ function Exec-LiveDbQueryInternal {
         $execArgs = @("exec")
         if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
         $execArgs += @($Container, "psql", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-U", $User, "-d", $DbName, "-c", $Sql)
-        $raw = (& docker @execArgs 2>&1 | Out-String)
-        $exitCode = $LASTEXITCODE
+        $dbRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs -TimeoutMs 30000
+        $raw = $dbRes.Stdout
+        $errText = $dbRes.Stderr
+        $exitCode = [int]$dbRes.ExitCode
+        if ($exitCode -ne 0 -or ($raw + "`n" + $errText) -match '(?i)(psql:\s*error|FATAL:|could not connect to server|terminating connection|ERROR:|\bFAILED\b)') {
+            $diagOut = ConvertTo-GmsRedactedDiagnostic -Text (($raw + "`n" + $errText).Trim())
+            throw "CRITICAL LIVE DB QUERY FAILURE: Exit code: $exitCode. Error executing SQL [$Sql]: $diagOut"
+        }
     }
-
-    if ($exitCode -ne 0 -or $raw -match '(?i)(psql:\s*error|FATAL:|could not connect to server|terminating connection|ERROR:|\bFAILED\b)') {
+    if ($CommandExecutor -and ($exitCode -ne 0 -or $raw -match '(?i)(psql:\s*error|FATAL:|could not connect to server|terminating connection|ERROR:|\bFAILED\b)')) {
         throw "CRITICAL LIVE DB QUERY FAILURE: Exit code: $exitCode. Error executing SQL [$Sql]: $raw"
     }
 
@@ -698,19 +711,17 @@ if ([string]::IsNullOrWhiteSpace($rawLivePreflight)) {
 # Helper for live database queries
 function Exec-LiveDbQuery([string]$sql) {
     $inputSql = $sql.Trim() + "`n"
-    $raw = if ($PgPass) {
-        $inputSql | & docker exec -i -e "PGPASSWORD=$PgPass" $LiveContainer psql -t -A -U $PgUser -d $LiveDbName 2>&1
-    } else {
-        $inputSql | & docker exec -i $LiveContainer psql -t -A -U $PgUser -d $LiveDbName 2>&1
+    $qArgs = @('exec', '-i')
+    if ($PgPass) { $qArgs += @('-e', "PGPASSWORD=$PgPass") }
+    $qArgs += @($LiveContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $LiveDbName)
+    $qRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $qArgs -StandardInput $inputSql -TimeoutMs 30000
+    [string]$rawText = $qRes.Stdout
+    [string]$combText = ($rawText + "`n" + $qRes.Stderr)
+    if ($qRes.ExitCode -ne 0 -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
+        throw "Database query error on [$LiveDbName] (Exit=$($qRes.ExitCode)): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
     }
-    if (-not $raw) { return "" }
-    [string]$rawText = ($raw | Out-String)
     [string[]]$lines = @(($rawText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(NOTICE|WARNING):' })
     if ((@($lines)).Count -gt 0) {
-        $errLine = $lines | Where-Object { $_ -match '^(psql:\s*error:|ERROR:|FATAL:)' } | Select-Object -First 1
-        if ($errLine) {
-            throw "Database query error on [$LiveDbName]: $($lines -join ' -- ')"
-        }
         return ([string]$lines[-1]).Trim()
     }
     return ""
@@ -814,9 +825,12 @@ function Invoke-AtomicPostgresRestore {
         $vArgs = @("exec")
         if ($Pass) { $vArgs += @("-e", "PGPASSWORD=$Pass") }
         $vArgs += @($Container, "psql", "-t", "-A", "-U", $User, "-d", $DbName, "-c", "SHOW server_version_num;")
-        $vOut = & docker @vArgs 2>&1
-        $vExitCode = $LASTEXITCODE
-        $versionNumStr = ([string]($vOut | Out-String)).Trim()
+        $vRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $vArgs -TimeoutMs 15000
+        $vExitCode = [int]$vRes.ExitCode
+        $versionNumStr = $vRes.Stdout.Trim()
+        if ($vExitCode -ne 0 -and -not $versionNumStr) {
+            $versionNumStr = ConvertTo-GmsRedactedDiagnostic -Text $vRes.Stderr.Trim()
+        }
     } catch {
         $versionNumStr = $_.ToString()
     }
@@ -853,8 +867,9 @@ function Invoke-AtomicPostgresRestore {
             $execArgs = @("exec")
             if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
             $execArgs += @($Container, "sh", "-c", $pg17Script)
-            $restoreOutput = & docker @execArgs 2>&1 | Out-String
-            $exitCode = $LASTEXITCODE
+            $pg17Res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs
+            $restoreOutput = ($pg17Res.Stdout + $(if ($pg17Res.Stderr) { "`n" + $pg17Res.Stderr } else { "" })).Trim()
+            $exitCode = [int]$pg17Res.ExitCode
         } else {
             # Native PostgreSQL 17+: transaction_timeout is supported natively
             Write-Log "  PostgreSQL 17+ detected: Running native atomic pg_restore with --single-transaction --exit-on-error..." -Level "INFO"
@@ -873,8 +888,9 @@ function Invoke-AtomicPostgresRestore {
                 "--no-privileges",
                 $DumpPathInContainer
             )
-            $restoreOutput = & docker @execArgs 2>&1 | Out-String
-            $exitCode = $LASTEXITCODE
+            $pg17Res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs
+            $restoreOutput = ($pg17Res.Stdout + $(if ($pg17Res.Stderr) { "`n" + $pg17Res.Stderr } else { "" })).Trim()
+            $exitCode = [int]$pg17Res.ExitCode
         }
     } else {
         # PostgreSQL < 17 (e.g. PG15): Two-Phase Validated Generation & Atomic Execution
@@ -913,8 +929,9 @@ function Invoke-AtomicPostgresRestore {
             if ($Pass) { $execGenArgs += @("-e", "PGPASSWORD=$Pass") }
             $execGenArgs += @($Container, "sh", "-c", $genScript)
             
-            $genOutput = & docker @execGenArgs 2>&1 | Out-String
-            $genExitCode = $LASTEXITCODE
+            $genRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execGenArgs
+            $genOutput = ($genRes.Stdout + $(if ($genRes.Stderr) { "`n" + $genRes.Stderr } else { "" })).Trim()
+            $genExitCode = [int]$genRes.ExitCode
 
             # Cross-version compatibility: newer gms-backend-migrator pg_dump produces archive header 1.16,
             # while PG15 pg_restore only reads <= 1.15. Convert .dump -> sanitized plain SQL via newer local pg_restore image!
@@ -924,12 +941,12 @@ function Invoke-AtomicPostgresRestore {
                 foreach ($envImg in @($env:MIGRATOR_IMAGE, $env:BACKEND_IMAGE)) {
                     if (-not [string]::IsNullOrWhiteSpace($envImg)) { $candidateImgs.Add($envImg) }
                 }
-                foreach ($imgRow in @(& docker images --format '{{.ID}}|{{.Repository}}|{{.Tag}}' 2>$null | Where-Object { $_ -and ($_ -match 'gms-backend-migrator|gms-backend') })) {
+                foreach ($imgRow in @(((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '--format', '{{.ID}}|{{.Repository}}|{{.Tag}}') -TimeoutMs 15000).Stdout -split "`r?`n") | Where-Object { $_ -and ($_ -match 'gms-backend-migrator|gms-backend') })) {
                     $imgIdCol = ($imgRow -split '\|')[0].Trim()
                     if ($imgIdCol) { $candidateImgs.Add($imgIdCol) }
                 }
                 foreach ($tagImg in @('postgres:18-alpine', 'postgres:17-alpine', 'aplikasigatemanagementsystem-migrator:latest')) {
-                    $q = (& docker images -q $tagImg 2>$null | Out-String).Trim()
+                    $q = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '-q', $tagImg) -TimeoutMs 15000).Stdout.Trim()
                     if ($q) { $candidateImgs.Add($tagImg) }
                 }
 
@@ -939,22 +956,21 @@ function Invoke-AtomicPostgresRestore {
                 [string]$hostSql = Join-Path $tmpCompatDir "sanitized.sql"
                 [bool]$converted = $false
                 try {
-                    & docker cp "${Container}:${DumpPathInContainer}" $hostDump 2>&1 | Out-Null
-                    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
+                    $cpDumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${Container}:${DumpPathInContainer}", $hostDump)
+                    if ($cpDumpRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
                         foreach ($helperImg in ($candidateImgs | Select-Object -Unique)) {
                             $helperCid = $null
                             try {
                                 $convCmd = "set -e -o pipefail; pg_restore -f - --clean --if-exists --no-owner --no-privileges /tmp/gms_in.dump | awk '$awkScript' > /tmp/gms_out.sql"
-                                $helperCid = (& docker create --entrypoint sh $helperImg -c $convCmd 2>$null | Out-String).Trim()
-                                if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($helperCid)) { continue }
-                                & docker cp $hostDump "${helperCid}:/tmp/gms_in.dump" 2>$null | Out-Null
-                                if ($LASTEXITCODE -ne 0) { continue }
-                                $convRunOut = & docker start -a $helperCid 2>&1 | Out-String
-                                if ($LASTEXITCODE -eq 0) {
-                                    & docker cp "${helperCid}:/tmp/gms_out.sql" $hostSql 2>$null | Out-Null
-                                    if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf)) {
-                                        & docker cp $hostSql "${Container}:${tempSqlFile}" 2>&1 | Out-Null
-                                        if ($LASTEXITCODE -eq 0) {
+                                $hcRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('create', '--entrypoint', 'sh', $helperImg, '-c', $convCmd) -TimeoutMs 15000
+                                $helperCid = $hcRes.Stdout.Trim()
+                                if ($hcRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($helperCid)) { continue }
+                                if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostDump, "${helperCid}:/tmp/gms_in.dump")).ExitCode -ne 0) { continue }
+                                $convRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('start', '-a', $helperCid)
+                                $convRunOut = ($convRunRes.Stdout + $(if ($convRunRes.Stderr) { "`n" + $convRunRes.Stderr } else { "" })).Trim()
+                                if ($convRunRes.ExitCode -eq 0) {
+                                    if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${helperCid}:/tmp/gms_out.sql", $hostSql)).ExitCode -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf)) {
+                                        if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostSql, "${Container}:${tempSqlFile}")).ExitCode -eq 0) {
                                             $converted = $true
                                             $genExitCode = 0
                                             Write-Log "  Converted newer pg_dump format cleanly via helper image [$helperImg]." -Level "SUCCESS"
@@ -962,10 +978,10 @@ function Invoke-AtomicPostgresRestore {
                                         }
                                     }
                                 } else {
-                                    Write-Log "  Helper image [$helperImg] conversion attempt skipped: $($convRunOut.Trim())" -Level "INFO"
+                                    Write-Log "  Helper image [$helperImg] conversion attempt skipped: $convRunOut" -Level "INFO"
                                 }
                             } finally {
-                                if ($helperCid) { & docker rm -f $helperCid 2>$null | Out-Null }
+                                if ($helperCid) { [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $helperCid) -TimeoutMs 15000) }
                             }
                         }
                     }
@@ -1011,8 +1027,9 @@ function Invoke-AtomicPostgresRestore {
             if ($Pass) { $execApplyArgs += @("-e", "PGPASSWORD=$Pass") }
             $execApplyArgs += @($Container, "sh", "-c", $applyScript)
             
-            $restoreOutput = & docker @execApplyArgs 2>&1 | Out-String
-            $stageExitCode = $LASTEXITCODE
+            $applyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execApplyArgs
+            $restoreOutput = ($applyRes.Stdout + $(if ($applyRes.Stderr) { "`n" + $applyRes.Stderr } else { "" })).Trim()
+            $stageExitCode = [int]$applyRes.ExitCode
             $exitCode = $stageExitCode
 
             if ($stageExitCode -eq 0) {
@@ -1029,10 +1046,11 @@ function Invoke-AtomicPostgresRestore {
             if ($tempStageDir) {
                 if ($stageExitCode -eq 0) {
                     Write-Log "  Scrubbing temporary uncompressed SQL after verified application: $tempSqlFile (preserving forensic metadata until ledger verification)..." -Level "INFO"
-                    & docker exec $Container rm -f $tempSqlFile 2>&1 | Out-Null
+                    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'rm', '-f', $tempSqlFile) -TimeoutMs 15000)
                 } else {
                     Write-Log "  [FORENSIC PRESERVE] Restore not verified successful (exit code: $stageExitCode). Retaining staging directory [$tempStageDir] in container [$Container] for operator investigation." -Level "WARN"
-                    & docker exec $Container sh -c "test -f `"$tempMetaFile`" && sed -i 's/\"status\":\"[A-Z_]*\"/\"status\":\"FAILED\"/g' `"$tempMetaFile`" || true" 2>$null | Out-Null
+                    $markFailCmd = 'test -f "' + $tempMetaFile + '" && sed -i ''s/"status":"[A-Z_]*"/"status":"FAILED"/g'' "' + $tempMetaFile + '" || true'
+                    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', $markFailCmd) -TimeoutMs 15000)
                 }
             }
         }
@@ -1048,41 +1066,40 @@ function Invoke-AtomicPostgresRestore {
 
 # Step 4: Isolated Staging PostgreSQL Restoration & Invariant Checks
     Write-Log "Step 3: Spawning Isolated Staging PostgreSQL Container ($StagingContainer)..."
-    & docker run -d --name $StagingContainer -p "127.0.0.1:${StagingPort}:5432" -e "POSTGRES_USER=$PgUser" -e "POSTGRES_PASSWORD=$PgPass" -e "POSTGRES_DB=$StagingDbName" -e "POSTGRES_HOST_AUTH_METHOD=trust" postgres:15-alpine 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "Failed launching isolated PostgreSQL staging container." }
+    $stgRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $StagingContainer, '-p', "127.0.0.1:${StagingPort}:5432", '-e', "POSTGRES_USER=$PgUser", '-e', "POSTGRES_PASSWORD=$PgPass", '-e', "POSTGRES_DB=$StagingDbName", '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:15-alpine') -TimeoutMs 30000
+    if ($stgRunRes.ExitCode -ne 0) { throw "Failed launching isolated PostgreSQL staging container: $(ConvertTo-GmsRedactedDiagnostic -Text $stgRunRes.Stderr)" }
 
     # Wait for PostgreSQL container readiness
     [bool]$ready = $false
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 1
-        & docker exec $StagingContainer pg_isready -U $PgUser -d $StagingDbName 2>&1 | Out-Null
-        if ($LASTEXITCODE -eq 0) { $ready = $true; break }
+        $pgReadyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $StagingContainer, 'pg_isready', '-U', $PgUser, '-d', $StagingDbName) -TimeoutMs 10000
+        if ($pgReadyRes.ExitCode -eq 0) { $ready = $true; break }
     }
     if (-not $ready) { throw "Staging PostgreSQL container failed to become ready within 30s." }
 
     Write-Log "Step 4: Executing pg_restore into Isolated Staging Database..."
     [string]$TmpDumpInContainer = "/tmp/$DumpFileName"
-    & docker cp $DumpFilePath "${StagingContainer}:${TmpDumpInContainer}"
-    if ($LASTEXITCODE -ne 0) { throw "Failed copying dump file to staging container." }
+    $stgCpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $DumpFilePath, "${StagingContainer}:${TmpDumpInContainer}") -TimeoutMs 60000
+    if ($stgCpRes.ExitCode -ne 0) { throw "Failed copying dump file to staging container: $(ConvertTo-GmsRedactedDiagnostic -Text $stgCpRes.Stderr)" }
 
     try {
         [void](Invoke-AtomicPostgresRestore -Container $StagingContainer -DbName $StagingDbName -User $PgUser -DumpPathInContainer $TmpDumpInContainer -Pass $PgPass -Context "Staging Database")
     } finally {
-        & docker exec $StagingContainer rm -f $TmpDumpInContainer 2>&1 | Out-Null
+        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $StagingContainer, 'rm', '-f', $TmpDumpInContainer) -TimeoutMs 15000)
     }
 
     # Exec-Query helper
     function Exec-StagingQuery([string]$sql) {
         $inputSql = $sql.Trim() + "`n"
-        $raw = $inputSql | & docker exec -i $StagingContainer psql -t -A -U $PgUser -d $StagingDbName 2>&1
-        if (-not $raw) { return "" }
-        [string]$rawText = ($raw | Out-String)
+        $stgQRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $StagingContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $StagingDbName) -StandardInput $inputSql -TimeoutMs 30000
+        [string]$rawText = $stgQRes.Stdout
+        [string]$combText = ($rawText + "`n" + $stgQRes.Stderr)
+        if ($stgQRes.ExitCode -ne 0 -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
+            throw "Staging database query error (Exit=$($stgQRes.ExitCode)): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
+        }
         [string[]]$lines = @(($rawText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(NOTICE|WARNING):' })
         if ((@($lines)).Count -gt 0) {
-            $errLine = $lines | Where-Object { $_ -match '^(psql:\s*error:|ERROR:|FATAL:)' } | Select-Object -First 1
-            if ($errLine) {
-                throw "Staging database query error: $($lines -join ' -- ')"
-            }
             return ([string]$lines[-1]).Trim()
         }
         return ""
@@ -1261,8 +1278,8 @@ function Invoke-AtomicPostgresRestore {
 
     # 7a. Atomic Live Database Promotion
     Write-Log "  7a. Promoting Staging Database to Live Production Database ($LiveDbName)..."
-    $rawLive = & docker ps -q -f "name=$LiveContainer" 2>&1
-    $LiveContainerId = if ($rawLive) { [string]$rawLive.ToString().Trim() } else { "" }
+    $rawLiveRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('ps', '-q', '-f', "name=$LiveContainer") -TimeoutMs 15000
+    $LiveContainerId = if ($rawLiveRes.ExitCode -eq 0) { $rawLiveRes.Stdout.Trim() } else { "" }
 
     if ([string]::IsNullOrWhiteSpace($LiveContainerId)) {
         throw "Live database target container [$LiveContainer] not found or not running. Live database restoration aborted."
@@ -1386,15 +1403,15 @@ function Invoke-AtomicPostgresRestore {
     $preDumpArgs = @("exec")
     if ($PgPass) { $preDumpArgs += @("-e", "PGPASSWORD=$PgPass") }
     $preDumpArgs += @($LiveContainer, "pg_dump", "-U", $PgUser, "-d", $LiveDbName, "-F", "c", "-f", "/tmp/pre_restore_live_db.dump")
-    & docker @preDumpArgs 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0) {
-        throw "MANDATORY PRE-RESTORE SNAPSHOT FAILED: pg_dump exited with error code $LASTEXITCODE. Live promotion aborted."
+    $preDumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $preDumpArgs
+    if ($preDumpRes.ExitCode -ne 0) {
+        throw "MANDATORY PRE-RESTORE SNAPSHOT FAILED: pg_dump exited with error code $($preDumpRes.ExitCode). Live promotion aborted."
     }
-    & docker cp "${LiveContainer}:/tmp/pre_restore_live_db.dump" $PreRestoreDbDump 2>&1 | Out-Null
-    if ($LASTEXITCODE -ne 0 -or -not (Test-Path -Path $PreRestoreDbDump -PathType Leaf)) {
+    $preCpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${LiveContainer}:/tmp/pre_restore_live_db.dump", $PreRestoreDbDump)
+    if ($preCpRes.ExitCode -ne 0 -or -not (Test-Path -Path $PreRestoreDbDump -PathType Leaf)) {
         throw "MANDATORY PRE-RESTORE SNAPSHOT FAILED: Failed copying snapshot to host path $PreRestoreDbDump."
     }
-    & docker exec $LiveContainer rm -f "/tmp/pre_restore_live_db.dump" 2>&1 | Out-Null
+    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $LiveContainer, 'rm', '-f', '/tmp/pre_restore_live_db.dump') -TimeoutMs 15000)
     Write-Log "  Mandatory pre-restore live database snapshot created & verified: $PreRestoreDbDump" -Level "SUCCESS"
 
     $PromotionPhase = "DURING_DB_PROMOTION"
@@ -1402,7 +1419,7 @@ function Invoke-AtomicPostgresRestore {
     $termArgs = @("exec")
     if ($PgPass) { $termArgs += @("-e", "PGPASSWORD=$PgPass") }
     $termArgs += @($LiveContainer, "psql", "-U", $PgUser, "-d", "postgres", "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$LiveDbName' AND pid <> pg_backend_pid();")
-    & docker @termArgs 2>&1 | Out-Null
+    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $termArgs -TimeoutMs 15000)
 
     if ($FaultInjectionPhase -eq "DURING_DB_PROMOTION" -or $env:GMS_FAULT_INJECTION_PHASE -eq "DURING_DB_PROMOTION") {
         throw "INJECTED_FAULT: Simulated live pg_restore execution failure during DB promotion."
@@ -1410,8 +1427,8 @@ function Invoke-AtomicPostgresRestore {
 
     Write-Log "  Executing transactional pg_restore directly into Live Production Database ($LiveDbName)..."
     [string]$TmpDumpInLive = "/tmp/$DumpFileName"
-    & docker cp $DumpFilePath "${LiveContainer}:${TmpDumpInLive}"
-    if ($LASTEXITCODE -ne 0) { throw "Failed copying dump file to live database container." }
+    $liveCpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $DumpFilePath, "${LiveContainer}:${TmpDumpInLive}")
+    if ($liveCpRes.ExitCode -ne 0) { throw "Failed copying dump file to live database container." }
 
     # Transition ledger state to RESTORING immediately before modifying live database
     Update-RecoveryLedger -State "RESTORING"
@@ -1419,7 +1436,7 @@ function Invoke-AtomicPostgresRestore {
     try {
         [void](Invoke-AtomicPostgresRestore -Container $LiveContainer -DbName $LiveDbName -User $PgUser -DumpPathInContainer $TmpDumpInLive -Pass $PgPass -Context "Live Database Promotion")
     } finally {
-        & docker exec $LiveContainer rm -f $TmpDumpInLive 2>&1 | Out-Null
+        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $LiveContainer, 'rm', '-f', $TmpDumpInLive) -TimeoutMs 15000)
     }
 
     # DB pg_restore committed into live target; transition phase immediately to guarantee DB rollback on any subsequent error
@@ -1478,11 +1495,11 @@ function Invoke-AtomicPostgresRestore {
 
         if ($EffectiveFaultPhaseStored -eq "UPLOADS_CRASH_AFTER_MUTATION") {
             $PromotionPhase = "CRASHED_DURING_ATTACHMENT_PROMOTION"
-            $null = & docker run --rm --network none -v "${UploadsVolumeName}:/vol_target" --entrypoint sh $helperImgInfo.Ref -c "find /vol_target -mindepth 1 -delete" 2>&1
+            [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--network', 'none', '-v', "${UploadsVolumeName}:/vol_target", '--entrypoint', 'sh', $helperImgInfo.Ref, '-c', 'find /vol_target -mindepth 1 -delete') -TimeoutMs 30000)
             throw "INJECTED_CRASH_AFTER_MUTATION: Simulated hard process interruption after target uploads volume mutation began (maintenance freeze & snapshot retained)."
         }
         if ($EffectiveFaultPhaseStored -in @("UPLOADS_RESTORE_FAILED", "UPLOADS_COMPENSATION_ROLLBACK_FAILED")) {
-            $null = & docker run --rm --network none -v "${UploadsVolumeName}:/vol_target" --entrypoint sh $helperImgInfo.Ref -c "find /vol_target -mindepth 1 -delete" 2>&1
+            [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--network', 'none', '-v', "${UploadsVolumeName}:/vol_target", '--entrypoint', 'sh', $helperImgInfo.Ref, '-c', 'find /vol_target -mindepth 1 -delete') -TimeoutMs 30000)
             throw "INJECTED_FAULT: Simulated failure after clearing named volume [$UploadsVolumeName] prior to promotion completion."
         }
 
@@ -1624,15 +1641,15 @@ function Invoke-AtomicPostgresRestore {
     Write-Log "Verifying post-restore security postconditions: resetting GMS_RESTORE_ALLOWED to FALSE..." -Level "INFO"
     [string]$resetVal = ""
     try {
-        $resetRaw = if ($PgPass) {
-            & docker exec -e "PGPASSWORD=$PgPass" $LiveContainer psql -U $PgUser -d $LiveDbName -v ON_ERROR_STOP=1 -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
-        } else {
-            & docker exec $LiveContainer psql -U $PgUser -d $LiveDbName -v ON_ERROR_STOP=1 -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
+        $resetSql = 'UPDATE "AppSetting" SET value = ''FALSE'' WHERE key = ''GMS_RESTORE_ALLOWED'' OR key = ''RESTORE_ALLOWED''; SELECT value FROM "AppSetting" WHERE key = ''GMS_RESTORE_ALLOWED'' OR key = ''RESTORE_ALLOWED'' LIMIT 1;'
+        $resetArgs = @('exec', '-i')
+        if ($PgPass) { $resetArgs += @('-e', "PGPASSWORD=$PgPass") }
+        $resetArgs += @($LiveContainer, 'psql', '-U', $PgUser, '-d', $LiveDbName, '-v', 'ON_ERROR_STOP=1', '-q', '-t', '-A')
+        $resetRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $resetArgs -StandardInput $resetSql -TimeoutMs 20000
+        if ($resetRes.ExitCode -ne 0) {
+            throw "psql exited with code $($resetRes.ExitCode) during postcondition reset: $(ConvertTo-GmsRedactedDiagnostic -Text $resetRes.Stderr)"
         }
-        if ($LASTEXITCODE -ne 0) {
-            throw "psql exited with code $LASTEXITCODE during postcondition reset: $($resetRaw | Out-String)"
-        }
-        $resetLines = @((($resetRaw | Out-String) -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+        $resetLines = @(($resetRes.Stdout -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
         $resetVal = if ($resetLines.Count -gt 0) { [string]$resetLines[-1] } else { "" }
     } catch {
         throw "CRITICAL SECURITY POSTCONDITION EXCEPTION: Failed executing auto-reset query for GMS_RESTORE_ALLOWED: $_"
@@ -1718,7 +1735,7 @@ function Invoke-AtomicPostgresRestore {
                     [void](Invoke-AtomicPostgresRestore -Container $LiveContainer -DbName $LiveDbName -User $PgUser -DumpPathInContainer $TmpRollbackInLive -Pass $PgPass -Context "Live Database Rollback")
                     Write-Log "  Live database successfully rolled back to pre-restore snapshot." -Level "SUCCESS"
                 } finally {
-                    & docker exec $LiveContainer rm -f $TmpRollbackInLive 2>&1 | Out-Null
+                    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $LiveContainer, 'rm', '-f', $TmpRollbackInLive) -TimeoutMs 15000)
                 }
             } catch {
                 Write-Log "  CRITICAL ROLLBACK ERROR: Automatic live DB rollback failed: $_" -Level "ERROR"
@@ -1796,12 +1813,12 @@ function Invoke-AtomicPostgresRestore {
     # Emergency safety reset of GMS_RESTORE_ALLOWED in target database if unhandled failure occurred
     if (-not [string]::IsNullOrWhiteSpace($LiveContainerId)) {
         try {
-            $resetRawFinally = if ($PgPass) {
-                & docker exec -e "PGPASSWORD=$PgPass" $LiveContainer psql -U $PgUser -d $LiveDbName -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
-            } else {
-                & docker exec $LiveContainer psql -U $PgUser -d $LiveDbName -q -t -A -c "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED';" -c "SELECT value FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1;" 2>&1
-            }
-            $resetFinallyLines = @((($resetRawFinally | Out-String) -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
+            $resetFinallySql = 'UPDATE "AppSetting" SET value = ''FALSE'' WHERE key = ''GMS_RESTORE_ALLOWED'' OR key = ''RESTORE_ALLOWED''; SELECT value FROM "AppSetting" WHERE key = ''GMS_RESTORE_ALLOWED'' OR key = ''RESTORE_ALLOWED'' LIMIT 1;'
+            $resetFinallyArgs = @('exec', '-i')
+            if ($PgPass) { $resetFinallyArgs += @('-e', "PGPASSWORD=$PgPass") }
+            $resetFinallyArgs += @($LiveContainer, 'psql', '-U', $PgUser, '-d', $LiveDbName, '-q', '-t', '-A')
+            $resetFinallyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $resetFinallyArgs -StandardInput $resetFinallySql -TimeoutMs 20000
+            $resetFinallyLines = @(($resetFinallyRes.Stdout -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
             [string]$resetValFinally = if ($resetFinallyLines.Count -gt 0) { [string]$resetFinallyLines[-1] } else { "" }
             if ($resetValFinally -eq "FALSE") {
                 Write-Log "Safety reset of GMS_RESTORE_ALLOWED to FALSE confirmed in finally block." -Level "INFO"
@@ -1812,7 +1829,7 @@ function Invoke-AtomicPostgresRestore {
     }
 
     if (-not [string]::IsNullOrWhiteSpace($StagingContainer)) {
-        & docker rm -f $StagingContainer 2>&1 | Out-Null
+        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $StagingContainer) -TimeoutMs 15000)
     }
 
     if (-not [string]::IsNullOrWhiteSpace($StagingUploadDir) -and (Test-Path -Path $StagingUploadDir)) {
