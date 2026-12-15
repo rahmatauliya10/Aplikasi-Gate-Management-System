@@ -714,11 +714,11 @@ function Exec-LiveDbQuery([string]$sql) {
     $qArgs = @('exec', '-i')
     if ($PgPass) { $qArgs += @('-e', "PGPASSWORD=$PgPass") }
     $qArgs += @($LiveContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $LiveDbName)
-    $qRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $qArgs -StandardInput $inputSql -TimeoutMs 30000
+    $qRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $qArgs -StandardInput $inputSql -TimeoutMs 30000 -RequireCompleteStandardInput
     [string]$rawText = $qRes.Stdout
     [string]$combText = ($rawText + "`n" + $qRes.Stderr)
-    if ($qRes.ExitCode -ne 0 -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
-        throw "Database query error on [$LiveDbName] (Exit=$($qRes.ExitCode)): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
+    if ($qRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($qRes.StdinError)) -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
+        throw "Database query error on [$LiveDbName] (Exit=$($qRes.ExitCode), StdinErr='$($qRes.StdinError)'): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
     }
     [string[]]$lines = @(($rawText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(NOTICE|WARNING):' })
     if ((@($lines)).Count -gt 0) {
@@ -1092,11 +1092,11 @@ function Invoke-AtomicPostgresRestore {
     # Exec-Query helper
     function Exec-StagingQuery([string]$sql) {
         $inputSql = $sql.Trim() + "`n"
-        $stgQRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $StagingContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $StagingDbName) -StandardInput $inputSql -TimeoutMs 30000
+        $stgQRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $StagingContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $StagingDbName) -StandardInput $inputSql -TimeoutMs 30000 -RequireCompleteStandardInput
         [string]$rawText = $stgQRes.Stdout
         [string]$combText = ($rawText + "`n" + $stgQRes.Stderr)
-        if ($stgQRes.ExitCode -ne 0 -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
-            throw "Staging database query error (Exit=$($stgQRes.ExitCode)): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
+        if ($stgQRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($stgQRes.StdinError)) -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
+            throw "Staging database query error (Exit=$($stgQRes.ExitCode), StdinErr='$($stgQRes.StdinError)'): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
         }
         [string[]]$lines = @(($rawText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(NOTICE|WARNING):' })
         if ((@($lines)).Count -gt 0) {
@@ -1645,9 +1645,9 @@ function Invoke-AtomicPostgresRestore {
         $resetArgs = @('exec', '-i')
         if ($PgPass) { $resetArgs += @('-e', "PGPASSWORD=$PgPass") }
         $resetArgs += @($LiveContainer, 'psql', '-U', $PgUser, '-d', $LiveDbName, '-v', 'ON_ERROR_STOP=1', '-q', '-t', '-A')
-        $resetRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $resetArgs -StandardInput $resetSql -TimeoutMs 20000
-        if ($resetRes.ExitCode -ne 0) {
-            throw "psql exited with code $($resetRes.ExitCode) during postcondition reset: $(ConvertTo-GmsRedactedDiagnostic -Text $resetRes.Stderr)"
+        $resetRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $resetArgs -StandardInput $resetSql -TimeoutMs 20000 -RequireCompleteStandardInput
+        if ($resetRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($resetRes.StdinError))) {
+            throw "psql exited with code $($resetRes.ExitCode) during postcondition reset (StdinErr='$($resetRes.StdinError)'): $(ConvertTo-GmsRedactedDiagnostic -Text $resetRes.Stderr)"
         }
         $resetLines = @(($resetRes.Stdout -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
         $resetVal = if ($resetLines.Count -gt 0) { [string]$resetLines[-1] } else { "" }
@@ -1817,7 +1817,10 @@ function Invoke-AtomicPostgresRestore {
             $resetFinallyArgs = @('exec', '-i')
             if ($PgPass) { $resetFinallyArgs += @('-e', "PGPASSWORD=$PgPass") }
             $resetFinallyArgs += @($LiveContainer, 'psql', '-U', $PgUser, '-d', $LiveDbName, '-q', '-t', '-A')
-            $resetFinallyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $resetFinallyArgs -StandardInput $resetFinallySql -TimeoutMs 20000
+            $resetFinallyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $resetFinallyArgs -StandardInput $resetFinallySql -TimeoutMs 20000 -RequireCompleteStandardInput
+            if (-not [string]::IsNullOrWhiteSpace($resetFinallyRes.StdinError)) {
+                throw "Incomplete StandardInput during finally reset: $($resetFinallyRes.StdinError)"
+            }
             $resetFinallyLines = @(($resetFinallyRes.Stdout -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
             [string]$resetValFinally = if ($resetFinallyLines.Count -gt 0) { [string]$resetFinallyLines[-1] } else { "" }
             if ($resetValFinally -eq "FALSE") {

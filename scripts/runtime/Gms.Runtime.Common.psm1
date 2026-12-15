@@ -78,7 +78,9 @@ function Invoke-GmsNativeProcess {
         [Parameter(Mandatory = $false)][string]$StandardInput = $null,
         [Parameter(Mandatory = $false)][string]$WorkingDirectory = '',
         [Parameter(Mandatory = $false)][System.Collections.IDictionary]$Environment = $null,
-        [Parameter(Mandatory = $false)][int]$TimeoutMs = 0
+        [Parameter(Mandatory = $false)][int]$TimeoutMs = 0,
+        [Parameter(Mandatory = $false)][int]$StreamDrainTimeoutMs = 5000,
+        [Parameter(Mandatory = $false)][switch]$RequireCompleteStandardInput
     )
 
     $resolvedBin = $FilePath
@@ -130,56 +132,171 @@ function Invoke-GmsNativeProcess {
     $proc = New-Object System.Diagnostics.Process
     $proc.StartInfo = $psi
     $timedOut = $false
+    $stdinMemStream = $null
+    $stdinTask = $null
+    $stdinWriteError = ''
     try {
         if (-not $proc.Start()) {
             throw "Failed starting native executable '$resolvedBin'."
         }
 
-        if ($psi.RedirectStandardInput) {
-            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            $writer = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, $utf8NoBom)
-            $writer.Write($StandardInput)
-            $writer.Flush()
-            $writer.Close()
-        }
-
+        # Start async stdout/stderr draining BEFORE writing StandardInput to prevent
+        # pipe-buffer deadlocks on large stdin with concurrent stdout/stderr output.
         $stdoutTask = $proc.StandardOutput.ReadToEndAsync()
         $stderrTask = $proc.StandardError.ReadToEndAsync()
 
-        if ($TimeoutMs -gt 0) {
-            $exited = $proc.WaitForExit($TimeoutMs)
-            if (-not $exited) {
-                $timedOut = $true
-                try { $proc.Kill() } catch {}
-                try { [void]$proc.WaitForExit(3000) } catch {}
+        $stdinClosed = (-not $psi.RedirectStandardInput)
+        $stdinDeliveredCompletely = (-not $psi.RedirectStandardInput)
+        if ($psi.RedirectStandardInput) {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            $stdinBytes = $utf8NoBom.GetBytes($StandardInput)
+            if ($stdinBytes.Length -eq 0) {
+                try { $proc.StandardInput.BaseStream.Flush() } catch {}
+                try { $proc.StandardInput.Close() } catch {}
+                $stdinClosed = $true
+                $stdinDeliveredCompletely = $true
             } else {
-                $proc.WaitForExit()
+                $stdinMemStream = New-Object System.IO.MemoryStream(, $stdinBytes)
+                $stdinTask = $stdinMemStream.CopyToAsync($proc.StandardInput.BaseStream)
             }
-        } else {
-            $proc.WaitForExit()
         }
 
+        $hasTimeout = ($TimeoutMs -gt 0)
+        $deadline = if ($hasTimeout) { [DateTime]::UtcNow.AddMilliseconds($TimeoutMs) } else { [DateTime]::MaxValue }
+        while ($true) {
+            if (-not $stdinClosed -and $stdinTask -and $stdinTask.IsCompleted) {
+                if ($stdinTask.IsFaulted) {
+                    $stdinWriteError = if ($stdinTask.Exception) { ($stdinTask.Exception.InnerExceptions | ForEach-Object { $_.Message }) -join '; ' } else { 'StandardInput async write faulted' }
+                } elseif ($stdinTask.IsCanceled) {
+                    $stdinWriteError = 'StandardInput async write was canceled'
+                } else {
+                    try {
+                        $proc.StandardInput.BaseStream.Flush()
+                        $stdinDeliveredCompletely = $true
+                    } catch {
+                        $stdinWriteError = $_.Exception.Message
+                    }
+                }
+                try { $proc.StandardInput.Close() } catch {}
+                $stdinClosed = $true
+            }
+
+            $sliceMs = if (-not $stdinClosed) { 25 } else { 250 }
+            if ($hasTimeout) {
+                $remMs = [int][Math]::Max(1, ($deadline - [DateTime]::UtcNow).TotalMilliseconds)
+                $sliceMs = [Math]::Min($sliceMs, $remMs)
+            }
+
+            if ($proc.WaitForExit($sliceMs)) {
+                $proc.WaitForExit()
+                break
+            }
+
+            if ($hasTimeout -and ([DateTime]::UtcNow -ge $deadline)) {
+                $timedOut = $true
+                try {
+                    if ($PSVersionTable.PSVersion.Major -ge 6) {
+                        $proc.Kill($true)
+                    } else {
+                        $proc.Kill()
+                        if (Test-GmsIsWindows) {
+                            $tkPsi = New-Object System.Diagnostics.ProcessStartInfo
+                            $tkPsi.FileName = 'taskkill.exe'
+                            $tkPsi.Arguments = "/PID $($proc.Id) /T /F"
+                            $tkPsi.UseShellExecute = $false
+                            $tkPsi.CreateNoWindow = $true
+                            $tkPsi.RedirectStandardOutput = $true
+                            $tkPsi.RedirectStandardError = $true
+                            $tkProc = [System.Diagnostics.Process]::Start($tkPsi)
+                            if ($tkProc) {
+                                [void]$tkProc.WaitForExit(3000)
+                                $tkProc.Dispose()
+                            }
+                        }
+                    }
+                } catch {}
+                try { [void]$proc.WaitForExit(3000) } catch {}
+                break
+            }
+        }
+
+        if (-not $stdinClosed) {
+            try { $proc.StandardInput.Close() } catch {}
+            if ($stdinTask -and (-not $stdinTask.IsCompleted)) {
+                try { [void]$stdinTask.Wait(1000) } catch {}
+            }
+            if ($stdinTask -and $stdinTask.IsFaulted -and [string]::IsNullOrEmpty($stdinWriteError)) {
+                $stdinWriteError = if ($stdinTask.Exception) { ($stdinTask.Exception.InnerExceptions | ForEach-Object { $_.Message }) -join '; ' } else { 'StandardInput async write faulted' }
+            } elseif (-not $timedOut -and [string]::IsNullOrEmpty($stdinWriteError)) {
+                $stdinWriteError = 'StandardInput delivery did not complete before process exited'
+            }
+            $stdinClosed = $true
+        }
+
+        $drainMs = if ($StreamDrainTimeoutMs -gt 0) { $StreamDrainTimeoutMs } else { 5000 }
         $stdoutText = ''
         $stderrText = ''
+        $streamErrors = [System.Collections.Generic.List[string]]::new()
+
+        $stdoutDone = $false
         try {
-            if ($stdoutTask.Wait(5000)) { $stdoutText = [string]$stdoutTask.Result }
-        } catch {}
+            $stdoutDone = $stdoutTask.Wait($drainMs)
+        } catch {
+            $streamErrors.Add("stdout read failed: $($_.Exception.Message)")
+        }
+        if ($stdoutTask.IsFaulted) {
+            $msg = if ($stdoutTask.Exception) { ($stdoutTask.Exception.InnerExceptions | ForEach-Object { $_.Message }) -join '; ' } else { 'unknown stdout read fault' }
+            $streamErrors.Add("stdout read faulted: $msg")
+        } elseif ($stdoutTask.IsCanceled) {
+            $streamErrors.Add('stdout read canceled')
+        } elseif (-not $stdoutDone) {
+            $streamErrors.Add("stdout read timed out after ${drainMs}ms waiting for EOF")
+        } else {
+            $stdoutText = [string]$stdoutTask.Result
+        }
+
+        $stderrDone = $false
         try {
-            if ($stderrTask.Wait(5000)) { $stderrText = [string]$stderrTask.Result }
-        } catch {}
+            $stderrDone = $stderrTask.Wait($drainMs)
+        } catch {
+            $streamErrors.Add("stderr read failed: $($_.Exception.Message)")
+        }
+        if ($stderrTask.IsFaulted) {
+            $msg = if ($stderrTask.Exception) { ($stderrTask.Exception.InnerExceptions | ForEach-Object { $_.Message }) -join '; ' } else { 'unknown stderr read fault' }
+            $streamErrors.Add("stderr read faulted: $msg")
+        } elseif ($stderrTask.IsCanceled) {
+            $streamErrors.Add('stderr read canceled')
+        } elseif (-not $stderrDone) {
+            $streamErrors.Add("stderr read timed out after ${drainMs}ms waiting for EOF")
+        } else {
+            $stderrText = [string]$stderrTask.Result
+        }
+
+        $safeStreamErr = (ConvertTo-GmsRedactedDiagnostic -Text ($streamErrors -join '; ')).Trim()
+        $safeStdinErr = (ConvertTo-GmsRedactedDiagnostic -Text $stdinWriteError).Trim()
+        if ((-not $timedOut) -and ($streamErrors.Count -gt 0)) {
+            throw (New-Object System.IO.IOException ("Native process stream read failure for '$resolvedBin': $safeStreamErr"))
+        }
+        if ($RequireCompleteStandardInput -and (-not $timedOut) -and ((-not $stdinDeliveredCompletely) -or (-not [string]::IsNullOrWhiteSpace($safeStdinErr)))) {
+            $stdinReason = if (-not [string]::IsNullOrWhiteSpace($safeStdinErr)) { $safeStdinErr } else { 'partial or unconsumed StandardInput delivery' }
+            throw (New-Object System.IO.IOException ("Native process incomplete StandardInput delivery for '$resolvedBin': $stdinReason"))
+        }
 
         $exitCode = if ($timedOut) { 124 } else { [int]$proc.ExitCode }
         $global:LASTEXITCODE = $exitCode
 
         return [PSCustomObject]@{
-            ExitCode    = $exitCode
-            Stdout      = $stdoutText
-            Stderr      = $stderrText
-            TimedOut    = $timedOut
-            BinaryPath  = $resolvedBin
-            RedactedCmd = (ConvertTo-GmsRedactedDiagnostic -Text ("$resolvedBin " + ($cleanArgs -join ' ')))
+            ExitCode        = $exitCode
+            Stdout          = $stdoutText
+            Stderr          = $stderrText
+            TimedOut        = $timedOut
+            StreamReadError = $safeStreamErr
+            StdinError      = $safeStdinErr
+            BinaryPath      = $resolvedBin
+            RedactedCmd     = (ConvertTo-GmsRedactedDiagnostic -Text ("$resolvedBin " + ($cleanArgs -join ' ')))
         }
     } finally {
+        if ($stdinMemStream) { $stdinMemStream.Dispose() }
         if ($proc) { $proc.Dispose() }
     }
 }
