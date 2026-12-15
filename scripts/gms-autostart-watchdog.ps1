@@ -209,10 +209,11 @@ try {
         if (($maintActiveFlag -and @($maintActiveFlag).Count -gt 0) -or $ledgerUnsafe) {
             # Enforce Docker restart=no + stop on writer container so daemon cannot revive writer on reboot while frozen/dirty!
             $beContainerName = if ($LoadedWatchdogSpec) { [string]$LoadedWatchdogSpec['services']['backend']['containerName'] } else { "gate-system-backend" }
-            $beExist = (& $VerifiedDockerBin ps -a -q -f "name=^/${beContainerName}$" 2>$null | Out-String).Trim()
+            $beExistRes = Invoke-GmsDockerCliResult -Args @('ps', '-a', '-q', '-f', "name=^/${beContainerName}$") -TimeoutMs 15000
+            $beExist = if ($beExistRes.ExitCode -eq 0) { $beExistRes.Stdout.Trim() } else { '' }
             if (-not [string]::IsNullOrWhiteSpace($beExist)) {
-                & $VerifiedDockerBin update --restart=no $beContainerName 2>$null | Out-Null
-                & $VerifiedDockerBin stop -t 15 $beContainerName 2>$null | Out-Null
+                [void](Invoke-GmsDockerCliResult -Args @('update', '--restart=no', $beContainerName) -TimeoutMs 15000)
+                [void](Invoke-GmsDockerCliResult -Args @('stop', '-t', '15', $beContainerName) -TimeoutMs 30000)
             }
             Write-SanitizedLog -Message "WATCHDOG WRITER STARTUP BLOCKED (INSIDE LOCK): Maintenance or unfinished deployment/migration ledger detected. Writer restart policy forced to 'no' and stopped." -Level "WARN"
             exit 3
@@ -240,16 +241,21 @@ try {
         $Attempt++
         Write-SanitizedLog -Message "Checking Docker Daemon responsiveness (Attempt $Attempt/$MaxRetries)..." -Level "INFO"
 
-        $DockerInfoResult = & $VerifiedDockerBin info 2>&1
-        if ($LASTEXITCODE -eq 0) {
+        $daemonProbe = Test-GmsDockerDaemonReady -DockerBinary $VerifiedDockerBin -TimeoutMs 15000
+        if ($daemonProbe.Ready) {
             $DockerReady = $true
-            Write-SanitizedLog -Message "Docker Daemon is active and responsive." -Level "INFO"
+            Write-SanitizedLog -Message "Docker Daemon is active and responsive (Server=$($daemonProbe.ServerVersion))." -Level "INFO"
             break
         }
+        Write-SanitizedLog -Message "Docker Daemon probe failed: $($daemonProbe.Reason)" -Level "WARN"
 
         Write-SanitizedLog -Message "Docker Daemon not responsive. Attempting background recovery via rdctl start..." -Level "WARN"
         try {
-            & rdctl start --container-engine moby --background 2>&1 | Out-Null
+            $rdRes = Invoke-GmsNativeProcess -FilePath 'rdctl' -ArgumentList @('start', '--container-engine', 'moby', '--background') -TimeoutMs 30000
+            if ($rdRes.ExitCode -ne 0) {
+                $rdDiag = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($rdRes.Stderr.Trim()) { $rdRes.Stderr.Trim() } else { $rdRes.Stdout.Trim() }))
+                Write-SanitizedLog -Message "rdctl start returned Exit=$($rdRes.ExitCode): $rdDiag" -Level "WARN"
+            }
         } catch {
             Write-SanitizedLog -Message "rdctl execution warning: $_" -Level "WARN"
         }
@@ -263,7 +269,12 @@ try {
     }
 
     # --- Step 3: Validate Docker Context & Runtime Preflight ---
-    [string]$CurrentContext = (& $VerifiedDockerBin context show 2>&1).ToString().Trim()
+    $ctxRes = Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('context', 'show') -TimeoutMs 10000
+    [string]$CurrentContext = $ctxRes.Stdout.Trim()
+    if ($ctxRes.ExitCode -ne 0) {
+        $ctxErr = ConvertTo-GmsRedactedDiagnostic -Text $ctxRes.Stderr.Trim()
+        Write-SanitizedLog -Message "Warning checking Docker context (Exit=$($ctxRes.ExitCode)): $ctxErr" -Level "WARN"
+    }
     Write-SanitizedLog -Message "Active Docker Context: $CurrentContext" -Level "INFO"
 
     [bool]$EffectiveRequireNginx = if ($PSBoundParameters.ContainsKey('RequireNginx')) { [bool]$RequireNginx } elseif ($LoadedWatchdogSpec) { [bool]$LoadedWatchdogSpec['gateway']['requireNginx'] } else { ($ComposeFilePath -like "*prod*") }
@@ -292,7 +303,10 @@ try {
             if ($pgIds.Count -gt 0 -and $pgRunning.Count -eq 0) {
                 $pgCname = [string]$LoadedWatchdogSpec['services']['postgres']['containerName']
                 Write-SanitizedLog -Message "Starting existing stopped PostgreSQL container [$pgCname]..." -Level "INFO"
-                & $VerifiedDockerBin start $pgCname 2>&1 | Out-Null
+                $pgStartRes = Invoke-GmsDockerCliResult -Args @('start', $pgCname) -TimeoutMs 60000
+                if ($pgStartRes.ExitCode -ne 0) {
+                    Write-SanitizedLog -Message "PostgreSQL start returned Exit=$($pgStartRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $pgStartRes.Stderr.Trim())" -Level "WARN"
+                }
             }
 
             $beRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'backend')
@@ -306,7 +320,10 @@ try {
                     if ($allIds.Count -gt 0 -and $runIds.Count -eq 0) {
                         $scName = [string]$LoadedWatchdogSpec['services'][$svcNeed]['containerName']
                         Write-SanitizedLog -Message "Starting stopped container [$scName]..." -Level "INFO"
-                        & $VerifiedDockerBin start $scName 2>&1 | Out-Null
+                        $svcStartRes = Invoke-GmsDockerCliResult -Args @('start', $scName) -TimeoutMs 60000
+                        if ($svcStartRes.ExitCode -ne 0) {
+                            Write-SanitizedLog -Message "Container [$scName] start returned Exit=$($svcStartRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $svcStartRes.Stderr.Trim())" -Level "WARN"
+                        }
                     } elseif ($allIds.Count -eq 0) {
                         $needDeployFromManifest = $true
                     }
@@ -348,7 +365,10 @@ try {
                 $ngAll = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy' -IncludeStopped)
                 $ngRun = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy')
                 if ($ngAll.Count -gt 0 -and $ngRun.Count -eq 0) {
-                    & $VerifiedDockerBin start ([string]$LoadedWatchdogSpec['services']['nginx-proxy']['containerName']) 2>&1 | Out-Null
+                    $ngStartRes = Invoke-GmsDockerCliResult -Args @('start', [string]$LoadedWatchdogSpec['services']['nginx-proxy']['containerName']) -TimeoutMs 30000
+                    if ($ngStartRes.ExitCode -ne 0) {
+                        Write-SanitizedLog -Message "Nginx start returned Exit=$($ngStartRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $ngStartRes.Stderr.Trim())" -Level "WARN"
+                    }
                 }
             }
         }
@@ -360,16 +380,16 @@ try {
 
     # --- Compose Runtime Path (explicitly retains `-p $ProjectName` on every command) ---
     Write-SanitizedLog -Message "Validating Docker Compose configuration syntax..." -Level "INFO"
-    & docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath config --quiet 2>&1
-    if ($LASTEXITCODE -ne 0) {
-        throw "Docker Compose configuration validation failed (Exit Code $LASTEXITCODE)."
+    $cmpCfgRes = Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'config', '--quiet') -TimeoutMs 30000
+    if ($cmpCfgRes.ExitCode -ne 0) {
+        throw "Docker Compose configuration validation failed (Exit Code $($cmpCfgRes.ExitCode)): $(ConvertTo-GmsRedactedDiagnostic -Text $cmpCfgRes.Stderr)"
     }
 
     if (-not $VerifyOnlyFromOrchestrator) {
         Write-SanitizedLog -Message "Deploying GMS Production containers using docker compose up -d --no-build..." -Level "INFO"
-        & docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath up -d --no-build 2>&1
-        if ($LASTEXITCODE -ne 0) {
-            throw "Docker Compose up failed with exit code $LASTEXITCODE."
+        $cmpUpRes = Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'up', '-d', '--no-build')
+        if ($cmpUpRes.ExitCode -ne 0) {
+            throw "Docker Compose up failed with exit code $($cmpUpRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $cmpUpRes.Stderr)"
         }
     }
 
@@ -380,10 +400,10 @@ try {
 
     while (-not $PostgresHealthy -and $PgCheckCount -lt 20) {
         $PgCheckCount++
-        [string]$PgContainerId = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath ps -q postgres 2>&1).ToString().Trim()
+        [string]$PgContainerId = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'ps', '-q', 'postgres') -TimeoutMs 15000).Stdout.Trim()
         
         if ($PgContainerId) {
-            [string]$PgStatus = (& docker inspect --format="{{.State.Health.Status}}" $PgContainerId 2>&1).ToString().Trim()
+            [string]$PgStatus = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('inspect', '--format', '{{.State.Health.Status}}', $PgContainerId) -TimeoutMs 15000).Stdout.Trim()
             if ($PgStatus -eq "healthy") {
                 $PostgresHealthy = $true
                 Write-SanitizedLog -Message "PostgreSQL database is HEALTHY." -Level "INFO"
@@ -405,9 +425,9 @@ try {
     while (-not $BackendReady -and $BackendCheckCount -lt 15) {
         $BackendCheckCount++
         try {
-            [string]$BackendContainerId = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath ps -q backend 2>&1).ToString().Trim()
+            [string]$BackendContainerId = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'ps', '-q', 'backend') -TimeoutMs 15000).Stdout.Trim()
             if ($BackendContainerId) {
-                [string]$HealthStatus = (& docker inspect --format="{{.State.Health.Status}}" $BackendContainerId 2>&1).ToString().Trim()
+                [string]$HealthStatus = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('inspect', '--format', '{{.State.Health.Status}}', $BackendContainerId) -TimeoutMs 15000).Stdout.Trim()
                 if ($HealthStatus -eq "healthy") {
                     $BackendReady = $true
                     Write-SanitizedLog -Message "GMS Backend NestJS service is HEALTHY." -Level "INFO"
@@ -424,9 +444,9 @@ try {
 
     # --- Step 7b: Verify Frontend and Reverse Proxy Container Health ---
     Write-SanitizedLog -Message "Verifying Frontend and Web Gateway container health readiness..." -Level "INFO"
-    [string]$FrontendContainerId = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath ps -q frontend 2>&1).ToString().Trim()
+    [string]$FrontendContainerId = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'ps', '-q', 'frontend') -TimeoutMs 15000).Stdout.Trim()
     if ($FrontendContainerId) {
-        [string]$feHealth = (& docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" $FrontendContainerId 2>&1).ToString().Trim()
+        [string]$feHealth = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('inspect', '--format', '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $FrontendContainerId) -TimeoutMs 15000).Stdout.Trim()
         if ($feHealth -eq "healthy" -or $feHealth -eq "running") {
             Write-SanitizedLog -Message "GMS Frontend service is HEALTHY ($feHealth)." -Level "INFO"
         } else {
@@ -436,12 +456,12 @@ try {
         throw "GMS Frontend service container was not found in compose stack."
     }
 
-    [string]$NginxContainerId = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath ps -q nginx-proxy 2>&1).ToString().Trim()
+    [string]$NginxContainerId = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'ps', '-q', 'nginx-proxy') -TimeoutMs 15000).Stdout.Trim()
     if (-not $NginxContainerId) {
-        $NginxContainerId = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath ps -q nginx 2>&1).ToString().Trim()
+        $NginxContainerId = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'ps', '-q', 'nginx') -TimeoutMs 15000).Stdout.Trim()
     }
     if ($NginxContainerId) {
-        [string]$ngHealth = (& docker inspect --format="{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}" $NginxContainerId 2>&1).ToString().Trim()
+        [string]$ngHealth = (Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('inspect', '--format', '{{if .State.Health}}{{.State.Health.Status}}{{else}}{{.State.Status}}{{end}}', $NginxContainerId) -TimeoutMs 15000).Stdout.Trim()
         if ($ngHealth -eq "healthy" -or $ngHealth -eq "running") {
             Write-SanitizedLog -Message "GMS Nginx reverse proxy service is HEALTHY ($ngHealth)." -Level "INFO"
         } else {
@@ -453,23 +473,18 @@ try {
 
     # --- Step 7c: Backend /api/health Direct HTTP Smoke Check ---
     Write-SanitizedLog -Message "Performing application HTTP readiness check on /api/health directly to backend..." -Level "INFO"
-    [string]$HealthResp = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath exec -T backend node -e "
-        const http = require('http');
-        const port = process.env.PORT || 3001;
-        const req = http.get('http://127.0.0.1:' + port + '/api/health', (res) => {
-            if (res.statusCode === 200) { process.exit(0); }
-            else {
-                console.error('HTTP Health Check returned status: ' + res.statusCode);
-                process.exit(1);
-            }
-        });
-        req.on('error', (err) => {
-            console.error('HTTP Health Check connection error: ' + err.message);
-            process.exit(1);
-        });
-    " 2>&1).ToString()
-    if ($LASTEXITCODE -ne 0) {
-        throw "Backend /api/health HTTP readiness probe failed: $HealthResp"
+    $healthProbeScript = @"
+const http = require('http');
+const port = process.env.PORT || 3001;
+const req = http.get('http://127.0.0.1:' + port + '/api/health', (res) => {
+    if (res.statusCode === 200) { process.exit(0); }
+    else { console.error('HTTP Health Check returned status: ' + res.statusCode); process.exit(1); }
+});
+req.on('error', (err) => { console.error('HTTP Health Check connection error: ' + err.message); process.exit(1); });
+"@
+    $healthProbeRes = Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'exec', '-T', 'backend', 'node', '-e', $healthProbeScript) -TimeoutMs 30000
+    if ($healthProbeRes.ExitCode -ne 0) {
+        throw "Backend /api/health HTTP readiness probe failed: $($healthProbeRes.Stdout) $(ConvertTo-GmsRedactedDiagnostic -Text $healthProbeRes.Stderr)"
     }
     Write-SanitizedLog -Message "Backend /api/health direct HTTP probe responded 200 OK [PASS]." -Level "SUCCESS"
 
@@ -477,78 +492,53 @@ try {
     if ($EffectiveRequireNginx -and $NginxContainerId) {
         Write-SanitizedLog -Message "Performing end-to-end HTTPS Gateway validation (TLS, API Routing, Frontend Proxy)..." -Level "INFO"
         
-        [string]$GatewaySmokeCheck = (& docker compose -p $ProjectName --env-file $EnvFilePath -f $ComposeFilePath exec -T backend node -e "
-            const https = require('https');
-            const http = require('http');
+        $gwProbeScript = @"
+const https = require('https');
+const http = require('http');
 
-            function probe(options) {
-                return new Promise((resolve, reject) => {
-                    const client = options.protocol === 'https:' ? https : http;
-                    const req = client.get(options, (res) => {
-                        let data = '';
-                        res.on('data', chunk => data += chunk);
-                        res.on('end', () => resolve({ statusCode: res.statusCode, data }));
-                    });
-                    req.on('error', reject);
-                    req.setTimeout(8000, () => {
-                        req.destroy();
-                        reject(new Error('Probe timeout for ' + options.path));
-                    });
-                });
-            }
+function probe(options) {
+    return new Promise((resolve, reject) => {
+        const client = options.protocol === 'https:' ? https : http;
+        const req = client.get(options, (res) => {
+            let data = '';
+            res.on('data', chunk => data += chunk);
+            res.on('end', () => resolve({ statusCode: res.statusCode, data }));
+        });
+        req.on('error', reject);
+        req.setTimeout(8000, () => {
+            req.destroy();
+            reject(new Error('Probe timeout for ' + options.path));
+        });
+    });
+}
 
-            async function runProbes() {
-                try {
-                    // 1. Gateway HTTPS /health check
-                    const healthRes = await probe({
-                        protocol: 'https:',
-                        hostname: 'nginx-proxy',
-                        port: 443,
-                        path: '/health',
-                        rejectUnauthorized: false
-                    });
-                    if (healthRes.statusCode !== 200) {
-                        throw new Error('Gateway /health returned ' + healthRes.statusCode);
-                    }
-                    console.log('PROBE_GATEWAY_HEALTH:PASS');
+async function runProbes() {
+    try {
+        const healthRes = await probe({ protocol: 'https:', hostname: 'nginx-proxy', port: 443, path: '/health', rejectUnauthorized: false });
+        if (healthRes.statusCode !== 200) { throw new Error('Gateway /health returned ' + healthRes.statusCode); }
+        console.log('PROBE_GATEWAY_HEALTH:PASS');
 
-                    // 2. Gateway HTTPS /api/health/readiness check (Reverse Proxy Routing to Backend)
-                    const apiRes = await probe({
-                        protocol: 'https:',
-                        hostname: 'nginx-proxy',
-                        port: 443,
-                        path: '/api/health/readiness',
-                        rejectUnauthorized: false
-                    });
-                    if (apiRes.statusCode !== 200) {
-                        throw new Error('Gateway /api/health/readiness returned ' + apiRes.statusCode);
-                    }
-                    console.log('PROBE_GATEWAY_API_READINESS:PASS');
+        const apiRes = await probe({ protocol: 'https:', hostname: 'nginx-proxy', port: 443, path: '/api/health/readiness', rejectUnauthorized: false });
+        if (apiRes.statusCode !== 200) { throw new Error('Gateway /api/health/readiness returned ' + apiRes.statusCode); }
+        console.log('PROBE_GATEWAY_API_READINESS:PASS');
 
-                    // 3. Gateway HTTPS / frontend static route check (Reverse Proxy Routing to Frontend)
-                    const feRes = await probe({
-                        protocol: 'https:',
-                        hostname: 'nginx-proxy',
-                        port: 443,
-                        path: '/',
-                        rejectUnauthorized: false
-                    });
-                    if (feRes.statusCode !== 200) {
-                        throw new Error('Gateway frontend route / returned ' + feRes.statusCode);
-                    }
-                    console.log('PROBE_GATEWAY_FRONTEND:PASS');
+        const feRes = await probe({ protocol: 'https:', hostname: 'nginx-proxy', port: 443, path: '/', rejectUnauthorized: false });
+        if (feRes.statusCode !== 200) { throw new Error('Gateway frontend route / returned ' + feRes.statusCode); }
+        console.log('PROBE_GATEWAY_FRONTEND:PASS');
 
-                    process.exit(0);
-                } catch (err) {
-                    console.error('GATEWAY_PROBE_ERROR: ' + err.message);
-                    process.exit(1);
-                }
-            }
+        process.exit(0);
+    } catch (err) {
+        console.error('GATEWAY_PROBE_ERROR: ' + err.message);
+        process.exit(1);
+    }
+}
 
-            runProbes();
-        " 2>&1).ToString()
+runProbes();
+"@
+        $gwRes = Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'exec', '-T', 'backend', 'node', '-e', $gwProbeScript) -TimeoutMs 30000
+        [string]$GatewaySmokeCheck = ($gwRes.Stdout + $(if ($gwRes.Stderr) { "`n" + $gwRes.Stderr } else { "" })).Trim()
 
-        if ($LASTEXITCODE -ne 0) {
+        if ($gwRes.ExitCode -ne 0) {
             throw "HTTPS Gateway validation failed: $GatewaySmokeCheck"
         }
         Write-SanitizedLog -Message "HTTPS Gateway validation PASSED (TLS, API Reverse Proxy, Frontend Proxy OK)." -Level "SUCCESS"

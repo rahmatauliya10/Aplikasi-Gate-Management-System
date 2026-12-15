@@ -21,20 +21,55 @@ function ConvertTo-GmsUriComponent {
     return [System.Uri]::EscapeDataString($Value)
 }
 
+function Invoke-GmsDockerCliResult {
+    param(
+        [Parameter(Mandatory = $true)][Alias('Args')][string[]]$DockerArgs,
+        [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null,
+        [Parameter(Mandatory = $false)][int]$TimeoutMs = 0
+    )
+    if ($DockerExecutor) {
+        $global:LASTEXITCODE = 0
+        $mockOut = & $DockerExecutor ([string[]]$DockerArgs)
+        $ec = [int]$LASTEXITCODE
+        $stdoutStr = if ($null -eq $mockOut) { '' } else { ($mockOut | Out-String) }
+        return [PSCustomObject]@{
+            ExitCode = $ec
+            Stdout   = $stdoutStr
+            Stderr   = ''
+            TimedOut = $false
+        }
+    }
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    if (-not (Get-Command Invoke-GmsNativeProcess -ErrorAction SilentlyContinue)) {
+        Import-Module (Join-Path $PSScriptRoot 'Gms.Runtime.Common.psm1') -Force 3>$null
+    }
+    return (Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList $DockerArgs -TimeoutMs $TimeoutMs)
+}
+
 function Invoke-GmsDockerCliRaw {
     param(
         [Parameter(Mandatory = $true)][Alias('Args')][string[]]$DockerArgs,
         [Parameter(Mandatory = $false)][scriptblock]$DockerExecutor = $null,
-        [Parameter(Mandatory = $false)][switch]$SuppressStderr
+        [Parameter(Mandatory = $false)][switch]$SuppressStderr,
+        [Parameter(Mandatory = $false)][int]$TimeoutMs = 0
     )
-    if ($DockerExecutor) {
-        return (& $DockerExecutor ([string[]]$DockerArgs))
+    $res = Invoke-GmsDockerCliResult -DockerArgs $DockerArgs -DockerExecutor $DockerExecutor -TimeoutMs $TimeoutMs
+    $global:LASTEXITCODE = [int]$res.ExitCode
+    if ($SuppressStderr -or $res.ExitCode -eq 0) {
+        return $res.Stdout
     }
-    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
-    if ($SuppressStderr) {
-        return (& $dockerExec @DockerArgs 2>$null)
+    if (-not [string]::IsNullOrWhiteSpace($res.Stderr)) {
+        $safeStderr = if (Get-Command ConvertTo-GmsRedactedDiagnostic -ErrorAction SilentlyContinue) {
+            ConvertTo-GmsRedactedDiagnostic -Text $res.Stderr
+        } else {
+            $res.Stderr
+        }
+        if (-not [string]::IsNullOrWhiteSpace($res.Stdout)) {
+            return ($res.Stdout.TrimEnd("`r", "`n") + "`n" + $safeStderr)
+        }
+        return $safeStderr
     }
-    return (& $dockerExec @DockerArgs 2>&1)
+    return $res.Stdout
 }
 
 function ConvertFrom-GmsEnvValue {
@@ -306,13 +341,17 @@ function Assert-GmsDockerCliPreflight {
     }
 
     if (-not $SkipDaemonCheck) {
-        $infoOut = Invoke-GmsDockerCliRaw -Args @('info') -DockerExecutor $DockerExecutor
-        if ($LASTEXITCODE -ne 0) {
-            throw "Docker daemon is not responsive (Exit=$LASTEXITCODE): $($infoOut | Out-String)"
+        if (-not (Get-Command Test-GmsDockerDaemonReady -ErrorAction SilentlyContinue)) {
+            Import-Module (Join-Path $PSScriptRoot 'Gms.Runtime.Common.psm1') -Force 3>$null
+        }
+        $dockerBinProbe = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+        $daemonProbe = Test-GmsDockerDaemonReady -DockerBinary $dockerBinProbe -TimeoutMs 15000 -DockerExecutor $DockerExecutor
+        if (-not $daemonProbe.Ready) {
+            throw "Docker daemon is not responsive ($($daemonProbe.Reason))"
         }
         [void](Ensure-GmsDockerNetworks -Context $Context -DryRun)
-        [void](Assert-GmsExistingMountsAndVolumes -Spec $Spec -DockerExecutor $DockerExecutor)
-        [void](Assert-GmsPostgresProtected -Spec $Spec -DockerExecutor $DockerExecutor)
+        [void](Assert-GmsExistingMountsAndVolumes -Spec $Spec -DockerExecutor $DockerExecutor -DockerBinary $dockerBinProbe)
+        [void](Assert-GmsPostgresProtected -Spec $Spec -DockerExecutor $DockerExecutor -DockerBinary $dockerBinProbe)
 
         # Ensure backend, migrator, & postgres NEVER publish host port 3001 / 5432, and frontend has no host port when Nginx owns 8080/443
         $noHostPortServices = @('backend', 'postgres')
@@ -867,6 +906,7 @@ function Test-GmsDockerCliHealth {
 Export-ModuleMember -Function @(
     'Set-GmsVerifiedDockerBinary',
     'ConvertTo-GmsUriComponent',
+    'Invoke-GmsDockerCliResult',
     'Invoke-GmsDockerCliRaw',
     'Build-GmsServiceEnvironmentMap',
     'Ensure-GmsDockerNetworks',

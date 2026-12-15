@@ -1212,6 +1212,289 @@ server {
         Write-Host "  [SKIP] 8i. Windows Scheduled Task parameter verification skipped on non-Windows host" -ForegroundColor Yellow
     }
 
+    # --- Group 9: Native Process Execution, WinPS 5.1 Stderr Isolation & Blocked Compose Plugin Regression ---
+    $savedEap9 = $ErrorActionPreference
+    $ErrorActionPreference = 'Stop'
+    try {
+        $prevVerifiedBin = $null
+        try {
+            $script:TestEnv9 = $true
+            $hasNode9 = [bool](Get-Command node -ErrorAction SilentlyContinue)
+            if ($hasNode9) {
+                # 9a. Native exit 0 with stderr warning does NOT throw NativeCommandError even under ErrorActionPreference = Stop
+                $r9a = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'console.error("WARNING: Plugin docker-compose.exe is not valid: failed to fetch metadata. An Application Control policy has blocked this file."); console.log("29.9.2"); process.exit(0);')
+                Assert-TestCondition -Name "9a. [NATIVE-STDERR] Real native process exit 0 with stderr warning preserves Stop preference without throwing" -Condition ($r9a.ExitCode -eq 0 -and $r9a.Stdout.Trim() -eq '29.9.2' -and ($r9a.Stderr -match 'Plugin docker-compose\.exe is not valid')) -Detail "Exit=$($r9a.ExitCode) Out=$($r9a.Stdout) Err=$($r9a.Stderr)"
+
+                # 9b. Native nonzero exit with stderr captures ExitCode + Stderr cleanly
+                $r9b = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'console.error("Cannot connect to the Docker daemon"); process.exit(1);')
+                Assert-TestCondition -Name "9b. [NATIVE-STDERR] Real native process nonzero exit with stderr reports failure fail-closed" -Condition ($r9b.ExitCode -eq 1 -and ($r9b.Stderr -match 'Cannot connect to the Docker daemon') -and [string]::IsNullOrWhiteSpace($r9b.Stdout)) -Detail "Exit=$($r9b.ExitCode) Err=$($r9b.Stderr)"
+
+                # 9c. Native nonzero exit without stderr preserves nonzero ExitCode cleanly
+                $r9c = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'process.exit(2);')
+                Assert-TestCondition -Name "9c. [NATIVE-STDERR] Real native process nonzero exit without stderr reports exact exit code 2" -Condition ($r9c.ExitCode -eq 2 -and [string]::IsNullOrWhiteSpace($r9c.Stderr)) -Detail "Exit=$($r9c.ExitCode)"
+
+                # 9d. JSON stdout with stderr warning parses pure JSON cleanly via ConvertFrom-Json & Invoke-GmsDockerCliRaw
+                $jsonWarnJs = 'console.error("WARNING: Plugin docker-compose.exe is not valid: failed to fetch metadata. An Application Control policy has blocked this file."); console.log(JSON.stringify([{Id:"cid-9d",State:{Status:"running",Health:{Status:"healthy"}}}]));'
+                $r9d = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', $jsonWarnJs)
+                $parsed9d = ($r9d.Stdout | ConvertFrom-Json)
+                $jsonArr9d = if ($parsed9d -is [System.Array]) { $parsed9d[0] } else { $parsed9d }
+                Assert-TestCondition -Name "9d. [NATIVE-JSON] JSON stdout with simultaneous stderr warning parses cleanly without corruption" -Condition ($r9d.ExitCode -eq 0 -and $jsonArr9d.Id -eq 'cid-9d' -and $jsonArr9d.State.Health.Status -eq 'healthy') -Detail "Stdout=$($r9d.Stdout)"
+            } elseif (Get-Command sh -ErrorAction SilentlyContinue) {
+                $r9a = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'echo "WARNING: Plugin docker-compose.exe is not valid: failed to fetch metadata." >&2; echo "29.9.2"; exit 0')
+                Assert-TestCondition -Name "9a. [NATIVE-STDERR] Real native process exit 0 with stderr warning preserves Stop preference without throwing" -Condition ($r9a.ExitCode -eq 0 -and $r9a.Stdout.Trim() -eq '29.9.2' -and ($r9a.Stderr -match 'Plugin docker-compose\.exe is not valid')) -Detail "Exit=$($r9a.ExitCode)"
+                $r9b = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'echo "Cannot connect to the Docker daemon" >&2; exit 1')
+                Assert-TestCondition -Name "9b. [NATIVE-STDERR] Real native process nonzero exit with stderr reports failure fail-closed" -Condition ($r9b.ExitCode -eq 1 -and ($r9b.Stderr -match 'Cannot connect to the Docker daemon') -and [string]::IsNullOrWhiteSpace($r9b.Stdout)) -Detail "Exit=$($r9b.ExitCode)"
+                $r9c = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'exit 2')
+                Assert-TestCondition -Name "9c. [NATIVE-STDERR] Real native process nonzero exit without stderr reports exact exit code 2" -Condition ($r9c.ExitCode -eq 2 -and [string]::IsNullOrWhiteSpace($r9c.Stderr)) -Detail "Exit=$($r9c.ExitCode)"
+                $r9d = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'echo "WARNING: Plugin docker-compose.exe is not valid." >&2; echo ''[{"Id":"cid-9d","State":{"Status":"running","Health":{"Status":"healthy"}}}]''')
+                $parsed9d = ($r9d.Stdout | ConvertFrom-Json)
+                $jsonArr9d = if ($parsed9d -is [System.Array]) { $parsed9d[0] } else { $parsed9d }
+                Assert-TestCondition -Name "9d. [NATIVE-JSON] JSON stdout with simultaneous stderr warning parses cleanly without corruption" -Condition ($r9d.ExitCode -eq 0 -and $jsonArr9d.Id -eq 'cid-9d' -and $jsonArr9d.State.Health.Status -eq 'healthy') -Detail "Stdout=$($r9d.Stdout)"
+            }
+
+            if ($hasNode9) {
+                # 9e & 9f & 9h & 9j: Real cross-platform shim reproducing FMS-SKD blocked docker-compose.exe metadata warning on EVERY docker invocation
+            $shimDir = Join-Path $TempRoot "native-shim"
+            New-Item -ItemType Directory -Path $shimDir -Force | Out-Null
+            $shimJs = Join-Path $shimDir "docker-shim.js"
+            $shimModeFile = Join-Path $shimDir "mode.txt"
+            Set-Content -LiteralPath $shimModeFile -Value "blocked-compose-ok" -Encoding ASCII
+            Set-Content -LiteralPath $shimJs -Value @'
+const fs = require('fs');
+const modeFile = process.argv[2];
+const args = process.argv.slice(3);
+const mode = fs.readFileSync(modeFile, 'utf8').trim();
+const BLOCK_MSG = 'WARNING: Plugin docker-compose.exe is not valid: failed to fetch metadata. An Application Control policy has blocked this file.';
+
+if (args[0] === 'compose') {
+  console.error('FORBIDDEN: DockerCli mode must never invoke docker compose');
+  process.exit(98);
+}
+if (args[0] === 'info' && mode === 'blocked-compose-ok') {
+  console.error('FORBIDDEN: DockerCli readiness probe must not rely on docker info');
+  process.exit(99);
+}
+
+if (mode === 'daemon-down') {
+  console.error('error during connect: This error may indicate that the docker daemon is not running.');
+  process.exit(1);
+}
+if (mode === 'daemon-silent-fail') {
+  process.exit(3);
+}
+if (mode === 'daemon-empty-version') {
+  console.log('');
+  process.exit(0);
+}
+if (mode === 'daemon-invalid-version') {
+  console.log('<no value>');
+  process.exit(0);
+}
+if (mode === 'daemon-timeout') {
+  setTimeout(() => { console.log('29.9.2'); process.exit(0); }, 2500);
+  return;
+}
+
+// Blocked Compose plugin metadata warning emitted on every real CLI call on FMS-SKD
+console.error(BLOCK_MSG);
+
+if (args[0] === 'version') {
+  console.log('29.9.2');
+  process.exit(0);
+}
+if (args[0] === 'network' && args[1] === 'inspect') {
+  const netName = args[2] || '';
+  const isInternal = netName.includes('db-net');
+  console.log(JSON.stringify([{ Name: netName, Internal: isInternal }]));
+  process.exit(0);
+}
+if (args[0] === 'volume' && args[1] === 'inspect') {
+  console.log(JSON.stringify([{ Name: args[2] || 'vol' }]));
+  process.exit(0);
+}
+if (args[0] === 'port') {
+  if (args[1] === 'gate-system-nginx') {
+    console.log('80/tcp -> 0.0.0.0:8080');
+  }
+  process.exit(0);
+}
+if (args[0] === 'ps') {
+  console.log('ng-123456');
+  process.exit(0);
+}
+if (args[0] === 'image' && args[1] === 'inspect') {
+  if ((args[2] || '').includes('missing-image')) {
+    console.error('Error: No such object: ' + args[2]);
+    process.exit(1);
+  }
+  console.log(JSON.stringify([{ Id: 'sha256:aaa' }]));
+  process.exit(0);
+}
+if (args[0] === 'inspect') {
+  const target = args[args.length - 1] || '';
+  if (target.includes('missing-container')) {
+    console.error('Error: No such object: ' + target);
+    process.exit(1);
+  }
+  if (target === 'gate-system-postgres') {
+    console.log(JSON.stringify([{
+      Id: 'pg-id-1',
+      Config: { Image: 'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f', Labels: { 'com.gms.managed': 'true', 'com.gms.project': 'aplikasigatemanagementsystem' } },
+      State: { Status: 'running', Health: { Status: 'healthy' } },
+      Mounts: [
+        { Type: 'volume', Name: 'aplikasigatemanagementsystem_pgdata', Destination: '/var/lib/postgresql/data', RW: true },
+        { Type: 'bind', Source: process.env.GMS_SHIM_PG_INIT || '/tmp/init.sh', Destination: '/docker-entrypoint-initdb.d/01-init-least-privilege-roles.sh', RW: false }
+      ],
+      NetworkSettings: { Ports: {}, Networks: { 'aplikasigatemanagementsystem_db-net': {} } }
+    }]));
+    process.exit(0);
+  }
+  if (target.includes('backend') || target.includes('frontend') || target.includes('nginx') || target.includes('migrator')) {
+    console.error('Error: No such object: ' + target);
+    process.exit(1);
+  }
+  console.log(JSON.stringify([{ Id: 'obj-1', Config: { Labels: { 'com.gms.managed': 'true', 'com.gms.project': 'aplikasigatemanagementsystem' } } }]));
+  process.exit(0);
+}
+console.error('Unexpected shim command: ' + args.join(' '));
+process.exit(1);
+'@ -Encoding UTF8
+
+            if (Test-GmsIsWindows) {
+                $shimBin = Join-Path $shimDir "docker-shim.cmd"
+                Set-Content -LiteralPath $shimBin -Value "@echo off`r`nnode `"$shimJs`" `"$shimModeFile`" %*" -Encoding ASCII
+            } else {
+                $shimBin = Join-Path $shimDir "docker-shim"
+                Set-Content -LiteralPath $shimBin -Value "#!/usr/bin/env bash`nexec node `"$shimJs`" `"$shimModeFile`" `"`$@`"" -Encoding UTF8
+                & chmod +x $shimBin
+            }
+
+            Set-GmsVerifiedDockerBinary -BinaryPath $shimBin
+
+            # 9e. Missing image & missing container inspect fail closed through real process
+            $imgMissingOut = Invoke-GmsDockerCliRaw -Args @('image', 'inspect', 'missing-image:1')
+            $imgMissingCode = $LASTEXITCODE
+            $ctrMissingOut = Invoke-GmsDockerCliRaw -Args @('inspect', 'missing-container-xyz') -SuppressStderr
+            $ctrMissingCode = $LASTEXITCODE
+            Assert-TestCondition -Name "9e. [NATIVE-INSPECT] Missing image & container inspections return nonzero and preserve clean stderr/stdout" -Condition ($imgMissingCode -eq 1 -and ($imgMissingOut -match 'No such object') -and $ctrMissingCode -eq 1 -and [string]::IsNullOrWhiteSpace($ctrMissingOut)) -Detail "imgExit=$imgMissingCode ctrExit=$ctrMissingCode"
+
+            # 9f. Daemon unavailable, silent fail, empty output, invalid output, and timeout ALL fail closed
+            Set-Content -LiteralPath $shimModeFile -Value "daemon-down" -Encoding ASCII
+            $dDown = Test-GmsDockerDaemonReady -DockerBinary $shimBin -TimeoutMs 5000
+            Set-Content -LiteralPath $shimModeFile -Value "daemon-silent-fail" -Encoding ASCII
+            $dSilent = Test-GmsDockerDaemonReady -DockerBinary $shimBin -TimeoutMs 5000
+            Set-Content -LiteralPath $shimModeFile -Value "daemon-empty-version" -Encoding ASCII
+            $dEmpty = Test-GmsDockerDaemonReady -DockerBinary $shimBin -TimeoutMs 5000
+            Set-Content -LiteralPath $shimModeFile -Value "daemon-invalid-version" -Encoding ASCII
+            $dInvalid = Test-GmsDockerDaemonReady -DockerBinary $shimBin -TimeoutMs 5000
+            Set-Content -LiteralPath $shimModeFile -Value "daemon-timeout" -Encoding ASCII
+            $dTimeout = Test-GmsDockerDaemonReady -DockerBinary $shimBin -TimeoutMs 350
+            Assert-TestCondition -Name "9f. [DAEMON-PROBE] Test-GmsDockerDaemonReady fails closed on unreachable/silent-fail/empty/invalid/timeout" -Condition ((-not $dDown.Ready) -and (-not $dSilent.Ready) -and (-not $dEmpty.Ready) -and (-not $dInvalid.Ready) -and (-not $dTimeout.Ready) -and $dTimeout.TimedOut -and $dTimeout.ExitCode -eq 124) -Detail "down=$($dDown.Ready) silent=$($dSilent.Ready) empty=$($dEmpty.Ready) inv=$($dInvalid.Ready) to=$($dTimeout.TimedOut)"
+
+            # 9g. Invalid Authenticode signature on docker executable is rejected fail-closed (Windows)
+            if (Test-GmsIsWindows) {
+                $unsignedExe = Join-Path $shimDir "docker.exe"
+                Set-Content -LiteralPath $unsignedExe -Value "not-a-valid-pe-signature" -Encoding ASCII
+                $sigDir = Join-Path $TempRoot "unsigned-path-test"
+                New-Item -ItemType Directory -Path $sigDir -Force | Out-Null
+                Copy-Item -LiteralPath $unsignedExe -Destination (Join-Path $sigDir "docker.exe") -Force
+                $prevPath9g = $env:PATH
+                $env:PATH = "$sigDir;$env:PATH"
+                $rejectedSig9g = $false
+                try {
+                    [void](Select-GmsRuntimeAdapter -RuntimeMode DockerCli)
+                } catch {
+                    $rejectedSig9g = ($_.Exception.Message -match 'Authenticode|signature|NotSigned|UnknownError')
+                } finally {
+                    $env:PATH = $prevPath9g
+                }
+                Assert-TestCondition -Name "9g. [BINARY-SIG] Select-GmsRuntimeAdapter rejects unsigned/invalid docker.exe fail-closed on Windows" -Condition $rejectedSig9g
+            } else {
+                Write-Host "  [SKIP] 9g. Authenticode binary signature test skipped on non-Windows host" -ForegroundColor Yellow
+            }
+
+            # 9h. Real FMS-SKD Blocked Compose Metadata reproduction through Assert-GmsDockerCliPreflight (also proves neither docker info nor docker compose is called!)
+            Set-Content -LiteralPath $shimModeFile -Value "blocked-compose-ok" -Encoding ASCII
+            $dReadyOk = Test-GmsDockerDaemonReady -DockerBinary $shimBin -TimeoutMs 5000
+            $shimValidEnv = @{
+                NODE_ENV                = 'production'
+                POSTGRES_USER           = 'postgres'
+                POSTGRES_PASSWORD       = 'PgSuper_9h'
+                POSTGRES_DB             = 'gms'
+                GMS_APP_USER            = 'gms_app'
+                GMS_APP_PASSWORD        = 'AppPass_9h'
+                GMS_OWNER_USER          = 'gms_owner'
+                GMS_OWNER_PASSWORD      = 'OwnerPass_9h'
+                GMS_BACKUP_USER         = 'gms_backup'
+                GMS_BACKUP_PASSWORD     = 'BackupPass_9h'
+                JWT_ACCESS_SECRET       = 'jwt-access-secret-9h-0123456789'
+                JWT_REFRESH_SECRET      = 'jwt-refresh-secret-9h-0123456789'
+                BACKUP_SIGNATURE_SECRET = 'bkp-sign-secret-9h-0123456789'
+                CORS_ORIGIN             = 'http://10.13.19.100:8080'
+                DEFAULT_ADMIN_EMAIL     = 'admin@gms.local'
+                DEFAULT_ADMIN_PASSWORD  = 'AdminPass_9h!'
+                GMS_RELEASE_COMMIT_SHA  = '1a2ae06be81ce691bb6ba719158af78cdf593e31'
+            }
+            $shimSpecObj = Import-GmsRuntimeSpecification -SpecPath $prodSpec -WorkspaceRoot $RepoRoot -EnvMap $shimValidEnv -AllowUnresolvedOptionalVars
+            $shimSpecObj['gateway']['preserveExistingNginx'] = $false
+            $pgInitHostFile = Join-Path $RepoRoot "deploy\postgres\01-init-least-privilege-roles.sh"
+            $shimSpecObj['resolvedVolumes']['postgres_init_roles']['source'] = $pgInitHostFile
+            $shimNgConfFile = Join-Path $RepoRoot "deploy\nginx\nginx.conf"
+            $shimNgHttpDir  = Join-Path $RepoRoot "deploy\nginx\conf.d"
+            $shimTmpBindDir = Join-Path $TempRoot "shim-binds"
+            New-Item -ItemType Directory -Path $shimTmpBindDir -Force | Out-Null
+            foreach ($vk in @($shimSpecObj['resolvedVolumes'].Keys)) {
+                if ($shimSpecObj['resolvedVolumes'][$vk]['type'] -eq 'bind') {
+                    if ($vk -eq 'postgres_init_roles') { continue }
+                    elseif ($vk -eq 'nginx_main_conf') { $shimSpecObj['resolvedVolumes'][$vk]['source'] = $shimNgConfFile }
+                    elseif ($vk -eq 'nginx_http_conf') { $shimSpecObj['resolvedVolumes'][$vk]['source'] = $shimNgHttpDir }
+                    else { $shimSpecObj['resolvedVolumes'][$vk]['source'] = $shimTmpBindDir }
+                }
+            }
+            $prevPgInitEnv9h = $env:GMS_SHIM_PG_INIT
+            $env:GMS_SHIM_PG_INIT = $pgInitHostFile
+            try {
+                $shimCtx = @{
+                    Spec                 = $shimSpecObj
+                    DotEnvMap            = $shimValidEnv
+                    VerifiedDockerBinary = $shimBin
+                }
+                $pref9h = Assert-GmsDockerCliPreflight -Context $shimCtx
+                Assert-TestCondition -Name "9h. [FMS-SKD-REPRO] Blocked docker-compose.exe plugin warning on real subprocess passes preflight & daemon probe without docker info or docker compose" -Condition ($dReadyOk.Ready -and $dReadyOk.ServerVersion -eq '29.9.2' -and $pref9h.PreflightOk -and ($dReadyOk.Stderr -match 'Plugin docker-compose\.exe is not valid')) -Detail "Ready=$($dReadyOk.Ready) Ver=$($dReadyOk.ServerVersion)"
+            } finally {
+                $env:GMS_SHIM_PG_INIT = $prevPgInitEnv9h
+            }
+
+            } else {
+                Write-Host "  [SKIP] 9e-9h. Node-based Docker shim subprocess tests skipped (node not present in bare container)" -ForegroundColor Yellow
+            }
+
+            # 9i. Secret redaction across diagnostics
+            if ($hasNode9) {
+                $secCmdRes = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'console.error("FATAL: postgresql://gms_backup:Sup3rS3cret!@postgres:5432/gms PGPASSWORD=RawPgPass99 Bearer eyJhbGci.payload.sig"); process.exit(1);', 'PGPASSWORD=ArgPass88')
+            } else {
+                $secCmdRes = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'echo "FATAL: postgresql://gms_backup:Sup3rS3cret!@postgres:5432/gms PGPASSWORD=RawPgPass99 Bearer eyJhbGci.payload.sig" >&2; exit 1', 'sh', 'PGPASSWORD=ArgPass88')
+            }
+            $safeErr9i = ConvertTo-GmsRedactedDiagnostic -Text $secCmdRes.Stderr
+            Assert-TestCondition -Name "9i. [REDACTION] Diagnostics & RedactedCmd strip PGPASSWORD, DB URL passwords, and Bearer tokens" -Condition (($secCmdRes.RedactedCmd -notmatch 'ArgPass88') -and ($safeErr9i -notmatch 'Sup3rS3cret|RawPgPass99|eyJhbGci') -and ($safeErr9i -match '\*\*\*REDACTED\*\*\*'))
+
+            # 9j. Static audit: DockerCli module & watchdog contain NO docker info probes and NO raw 2>&1 native merges
+            $cliModText = Get-Content -LiteralPath (Join-Path $PSScriptRoot "runtime\Gms.Runtime.DockerCli.psm1") -Raw
+            $wdText = Get-Content -LiteralPath (Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1") -Raw
+            Assert-TestCondition -Name "9j. [STATIC-AUDIT] DockerCli module & Watchdog have zero docker info probes and zero raw 2>&1 redirections" -Condition (
+                ($cliModText -notmatch "Args\s+@\('info'\)") -and
+                ($cliModText -notmatch '2>&1\s*\)\s*$') -and
+                ($wdText -notmatch '\$VerifiedDockerBin\s+info\b') -and
+                ($wdText -notmatch 'docker\s+info\b') -and
+                ($wdText -notmatch '(?m)2>&1')
+            )
+        } finally {
+            Set-GmsVerifiedDockerBinary -BinaryPath 'docker'
+        }
+    } finally {
+        $ErrorActionPreference = $savedEap9
+    }
+
     Write-Host "`nSummary: Passed=$($script:PassCount), Failed=$($script:FailCount)" -ForegroundColor Cyan
     if ($script:FailCount -gt 0) {
         exit 1
