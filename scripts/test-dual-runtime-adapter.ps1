@@ -533,8 +533,9 @@ try {
         New-Item -Path (Join-Path $liveWork "backups\local") -ItemType Directory -Force | Out-Null
         New-Item -Path (Join-Path $liveWork "nginx\conf.d") -ItemType Directory -Force | Out-Null
 
+        $utf8NoBom5 = New-Object System.Text.UTF8Encoding($false)
         $liveEnv = Join-Path $liveWork "test.env"
-        Set-Content -LiteralPath $liveEnv -Value @"
+        [System.IO.File]::WriteAllText($liveEnv, @"
 POSTGRES_USER=postgres
 POSTGRES_PASSWORD=liveSuperUserPass!
 POSTGRES_DB=gms
@@ -548,10 +549,10 @@ JWT_ACCESS_SECRET=liveJwtAccess1234567890
 JWT_REFRESH_SECRET=liveJwtRefresh1234567890
 BACKUP_SIGNATURE_SECRET=liveBkpSig1234567890
 CORS_ORIGIN=http://127.0.0.1:18088
-"@ -Encoding UTF8
+"@, $utf8NoBom5)
 
         # Create Preserved Existing Nginx HTTP-8080 gateway config
-        Set-Content -LiteralPath (Join-Path $liveWork "nginx\conf.d\default.conf") -Value @'
+        [System.IO.File]::WriteAllText((Join-Path $liveWork "nginx\conf.d\default.conf"), @'
 server {
     listen 80;
     resolver 127.0.0.11 valid=5s;
@@ -568,7 +569,7 @@ server {
         proxy_pass $fe;
     }
 }
-'@ -Encoding UTF8
+'@, $utf8NoBom5)
 
         $liveSpecPath = Join-Path $liveWork "live.runtime.json"
         $liveSpecObj = [ordered]@{
@@ -685,7 +686,7 @@ server {
                 }
             }
         }
-        Set-Content -LiteralPath $liveSpecPath -Value ($liveSpecObj | ConvertTo-Json -Depth 10) -Encoding UTF8
+        [System.IO.File]::WriteAllText($liveSpecPath, ($liveSpecObj | ConvertTo-Json -Depth 10), $utf8NoBom5)
 
         try {
             foreach ($vn in @("${livePrefix}_pgdata", "${livePrefix}_audit", "${livePrefix}_uploads", "${livePrefix}_bkp_be", "${livePrefix}_nas")) {
@@ -863,7 +864,9 @@ server {
                     }
                     $readVolFileCmd = {
                         param([string]$volName, [string]$relPath)
-                        return (& docker run --rm --network none -v "${volName}:/vol" --entrypoint cat "postgres:15.12-alpine" "/vol/$relPath" 2>$null | Out-String).Trim()
+                        $resRead = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--network', 'none', '-v', "${volName}:/vol", '--entrypoint', 'cat', 'postgres:15.12-alpine', "/vol/$relPath") -TimeoutMs 15000
+                        if ($resRead.ExitCode -ne 0) { return '' }
+                        return $resRead.Stdout.Trim()
                     }
                     $runRestoreDrillScenario = {
                         param([string]$phase)
@@ -1488,6 +1491,67 @@ process.exit(1);
                 ($wdText -notmatch 'docker\s+info\b') -and
                 ($wdText -notmatch '(?m)2>&1')
             )
+            # 9k-9o. Real-process Invoke-GmsNativeProcess deadlock, concurrent stream, timeout, early-exit & stream-drain error checks
+            if ($hasNode9) {
+                # 9k. Large stdin (512KB) + concurrent stdout (512KB) & stderr (256KB) must NOT deadlock
+                $largeStdin9k = ('A' * 524288)
+                $concurrentJs9k = @'
+let total = 0; let errWritten = 0;
+process.stdin.on('data', (chunk) => {
+  total += chunk.length;
+  process.stdout.write(chunk);
+  if (errWritten < 262144) {
+    const e = Buffer.alloc(Math.min(chunk.length, 262144 - errWritten), 69);
+    process.stderr.write(e);
+    errWritten += e.length;
+  }
+});
+process.stdin.on('end', () => { process.stdout.write('\nDONE:' + total); process.exit(0); });
+'@
+                $r9k = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', $concurrentJs9k) -StandardInput $largeStdin9k -TimeoutMs 10000
+                Assert-TestCondition -Name "9k. [REAL-PROC-DEADLOCK] Large 512KB stdin with concurrent 512KB stdout & 256KB stderr completes without pipe deadlock" -Condition ((-not $r9k.TimedOut) -and $r9k.ExitCode -eq 0 -and $r9k.Stdout.Length -eq (524288 + 12) -and $r9k.Stderr.Length -eq 262144 -and ($r9k.Stdout.EndsWith('DONE:524288'))) -Detail "TimedOut=$($r9k.TimedOut) Exit=$($r9k.ExitCode) OutLen=$($r9k.Stdout.Length) ErrLen=$($r9k.Stderr.Length)"
+
+                # 9l. Large stdin stall (child never reads stdin) MUST still enforce -TimeoutMs fail-closed
+                $sw9l = [System.Diagnostics.Stopwatch]::StartNew()
+                $r9l = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'setTimeout(() => {}, 15000);') -StandardInput ('B' * 524288) -TimeoutMs 400
+                $sw9l.Stop()
+                Assert-TestCondition -Name "9l. [REAL-PROC-STDIN-TIMEOUT] Unread 512KB stdin does not block TimeoutMs enforcement" -Condition ($r9l.TimedOut -and $r9l.ExitCode -eq 124 -and $sw9l.ElapsedMilliseconds -lt 4000) -Detail "TimedOut=$($r9l.TimedOut) Exit=$($r9l.ExitCode) ElapsedMs=$($sw9l.ElapsedMilliseconds)"
+
+                # 9m. Empty StandardInput string closes EOF cleanly
+                $r9m = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'let n=0; process.stdin.on("data", c => n+=c.length); process.stdin.on("end", () => console.log("LEN:"+n));') -StandardInput '' -TimeoutMs 5000
+                Assert-TestCondition -Name "9m. [REAL-PROC-EMPTY-STDIN] Empty StandardInput string closes child stdin EOF cleanly" -Condition ($r9m.ExitCode -eq 0 -and (-not $r9m.TimedOut) -and ($r9m.Stdout.Trim() -eq 'LEN:0'))
+
+                # 9n. Child exits cleanly without reading full 512KB stdin -> preserves stdout and ExitCode without crash
+                $r9n = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', 'console.log("EARLY_OK"); process.exit(0);') -StandardInput ('C' * 524288) -TimeoutMs 5000
+                Assert-TestCondition -Name "9n. [REAL-PROC-EARLY-EXIT] Child exiting before reading full 512KB stdin preserves ExitCode=0 and stdout" -Condition ($r9n.ExitCode -eq 0 -and (-not $r9n.TimedOut) -and ($r9n.Stdout.Trim() -eq 'EARLY_OK'))
+
+                # 9o. Fail-closed stream read failure when child leaves open pipe handle past StreamDrainTimeoutMs
+                $grandchildPidFile = Join-Path $TempRoot "grandchild_9o.pid"
+                $spawnHoldJs9o = "const fs=require('fs'), {spawn}=require('child_process'); const c=spawn(process.execPath, ['-e','setTimeout(()=>{}, 8000);'], {detached:true, stdio:['ignore','inherit','ignore']}); fs.writeFileSync(process.argv[1], String(c.pid)); c.unref(); process.exit(0);"
+                $threw9o = $false
+                $errMsg9o = ''
+                try {
+                    [void](Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @('-e', $spawnHoldJs9o, $grandchildPidFile) -TimeoutMs 5000 -StreamDrainTimeoutMs 250)
+                } catch {
+                    $threw9o = ($_ -is [System.Management.Automation.ErrorRecord] -and $_.Exception -is [System.IO.IOException]) -or ($_.Exception.Message -match 'stream read failure|timed out waiting for EOF')
+                    $errMsg9o = $_.Exception.Message
+                } finally {
+                    if (Test-Path -LiteralPath $grandchildPidFile) {
+                        $gcPidStr = (Get-Content -LiteralPath $grandchildPidFile -Raw -ErrorAction SilentlyContinue | Out-String).Trim()
+                        if ($gcPidStr -match '^\d+$') {
+                            try { Stop-Process -Id ([int]$gcPidStr) -Force -ErrorAction SilentlyContinue } catch {}
+                        }
+                    }
+                }
+                Assert-TestCondition -Name "9o. [REAL-PROC-STREAM-FAIL] Stream drain timeout/fault fails closed with IOException instead of silent truncation" -Condition $threw9o -Detail $errMsg9o
+            } else {
+                # Bare Linux container fallback using sh & cat/dd for real process verification
+                $largeStdin9k = ('A' * 262144)
+                $r9kSh = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'cat; printf "DONE\n"') -StandardInput $largeStdin9k -TimeoutMs 10000
+                Assert-TestCondition -Name "9k. [REAL-PROC-DEADLOCK-SH] Large 256KB stdin through sh cat completes without pipe deadlock" -Condition ((-not $r9kSh.TimedOut) -and $r9kSh.ExitCode -eq 0 -and $r9kSh.Stdout.Length -ge 262148)
+                $r9lSh = Invoke-GmsNativeProcess -FilePath 'sh' -ArgumentList @('-c', 'sleep 10') -StandardInput $largeStdin9k -TimeoutMs 350
+                Assert-TestCondition -Name "9l. [REAL-PROC-STDIN-TIMEOUT-SH] Unread stdin does not block TimeoutMs enforcement on Linux sh" -Condition ($r9lSh.TimedOut -and $r9lSh.ExitCode -eq 124)
+            }
         } finally {
             Set-GmsVerifiedDockerBinary -BinaryPath 'docker'
         }
