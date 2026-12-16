@@ -161,8 +161,17 @@ function Invoke-RecoveryChildPs {
             $childEnv[$k] = $EnvironmentOverrides[$k]
         }
     }
-    $psArgs = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath) + $Arguments
+    $psArgs = if ($IsWin) {
+        @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath) + $Arguments
+    } else {
+        @('-NoProfile', '-File', $ScriptPath) + $Arguments
+    }
     return (Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList $psArgs -WorkingDirectory $ProjectRoot -Environment $childEnv -TimeoutMs $TimeoutMs)
+}
+
+function ConvertTo-PlainText {
+    param([string]$Text = "")
+    return ((($Text -replace '\x1b\[[0-9;]*[A-Za-z]', '') -replace '\s+', ' ').Trim())
 }
 
 function ConvertTo-Base64Url {
@@ -855,7 +864,7 @@ server {
             $initApiStatus = [int]$rInit.StatusCode
             break
         } catch {
-            $resp = $_.Exception.Response
+            $resp = if ($_.Exception.PSObject.Properties['Response']) { $_.Exception.Response } else { $null }
             if ($resp) { $initApiStatus = [int]$resp.StatusCode; break }
             Start-Sleep -Milliseconds 400
         }
@@ -1086,13 +1095,28 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     # --------------------------------------------------------------------------
     # Case 2: Missing Node.js before recovery -> rejected pre-mutation
     # --------------------------------------------------------------------------
-    $dockerDir = [System.IO.Path]::GetDirectoryName((Get-Command docker).Source)
-    $psDir = [System.IO.Path]::GetDirectoryName($TargetPsExe)
-    $pathNoNode = "$dockerDir$([System.IO.Path]::PathSeparator)$psDir"
+    if ($IsWin) {
+        $dockerDir = [System.IO.Path]::GetDirectoryName((Get-Command docker).Source)
+        $psDir = [System.IO.Path]::GetDirectoryName($TargetPsExe)
+        $pathNoNode = "$dockerDir$([System.IO.Path]::PathSeparator)$psDir"
+    } else {
+        # On Linux runners, docker/pwsh/node often share /usr/bin; isolate symlinks excluding node
+        $binNoNodeDir = Join-Path $tempRoot "bin_no_node"
+        New-Item -Path $binNoNodeDir -ItemType Directory -Force | Out-Null
+        foreach ($toolName in @('docker', 'pwsh', 'sh', 'bash', 'env', 'dirname', 'basename', 'uname', 'cat', 'sleep', 'rm', 'mkdir')) {
+            $cmdTool = Get-Command $toolName -ErrorAction SilentlyContinue
+            if ($cmdTool -and $cmdTool.Source) {
+                $linkDst = Join-Path $binNoNodeDir $toolName
+                & ln -sf $cmdTool.Source $linkDst
+            }
+        }
+        $pathNoNode = $binNoNodeDir
+    }
     $resNoNode = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-AllowRecoveryAuthBootstrap', '-SmokeOperatorUser', $smokeUser, '-SmokeOperatorPassword', $smokePass)) -EnvironmentOverrides @{ PATH = $pathNoNode; SMOKE_ACCESS_TOKEN = '' }
     $recCheckA = Get-Content (Join-Path $maintDir "recovery-state.json") -Raw | ConvertFrom-Json
     $fwdCountA = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $pgContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-c', "SELECT COUNT(*) FROM `"_prisma_migrations`" WHERE migration_name='20261216_broken_forward';") -TimeoutMs 10000).Stdout.Trim()
-    $okNoNode = ($resNoNode.ExitCode -ne 0 -and ($resNoNode.Stdout + $resNoNode.Stderr) -match 'TOOLCHAIN FAILURE|Node\.js' -and $recCheckA.status -eq 'PREPARED' -and -not [bool]$recCheckA.dbRestoreExecuted -and $fwdCountA -eq '1')
+    $noNodeOutPlain = ConvertTo-PlainText ($resNoNode.Stdout + " " + $resNoNode.Stderr)
+    $okNoNode = ($resNoNode.ExitCode -ne 0 -and $noNodeOutPlain -match 'TOOLCHAIN FAILURE|Node\.js' -and $recCheckA.status -eq 'PREPARED' -and -not [bool]$recCheckA.dbRestoreExecuted -and $fwdCountA -eq '1')
     Record-CaseResult -Name "Case 2: Missing Node.js Blocked Pre-Mutation (0 Restores)" -Ok $okNoNode -Detail "Exit=$($resNoNode.ExitCode), recStatus=$($recCheckA.status), fwdMig=$fwdCountA" -DebugOutput ($resNoNode.Stdout + "`n" + $resNoNode.Stderr)
 
     # --------------------------------------------------------------------------
@@ -1105,12 +1129,13 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     $resWrongPass = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-AllowRecoveryAuthBootstrap', '-SmokeOperatorUser', $smokeUser, '-SmokeOperatorPassword', 'WrongPassword!123')) -EnvironmentOverrides @{ SMOKE_ACCESS_TOKEN = '' }
     $recCheckB = Get-Content (Join-Path $maintDir "recovery-state.json") -Raw | ConvertFrom-Json
     $fwdCountB = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $pgContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-c', "SELECT COUNT(*) FROM `"_prisma_migrations`" WHERE migration_name='20261216_broken_forward';") -TimeoutMs 10000).Stdout.Trim()
+    $wrongPassOutPlain = ConvertTo-PlainText ($resWrongPass.Stdout + " " + $resWrongPass.Stderr)
     $okAuthPrechecks = (
         $resMissingTok.ExitCode -ne 0 -and
         $resBadShapeTok.ExitCode -ne 0 -and
         $resExpiredTok.ExitCode -ne 0 -and
         $resWrongPass.ExitCode -ne 0 -and
-        ($resWrongPass.Stdout + $resWrongPass.Stderr) -match 'Argon2 verification' -and
+        $wrongPassOutPlain -match 'Argon2 verification' -and
         $recCheckB.status -eq 'PREPARED' -and
         -not [bool]$recCheckB.dbRestoreExecuted -and
         $fwdCountB -eq '1' -and
@@ -1123,7 +1148,8 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     # --------------------------------------------------------------------------
     $wrongDig = "sha256:" + ("a" * 64)
     $resBadDig = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-PreviousBackendDigest', $wrongDig, '-AllowRecoveryAuthBootstrap', '-SmokeOperatorUser', $smokeUser, '-SmokeOperatorPassword', $smokePass)) -EnvironmentOverrides @{ SMOKE_ACCESS_TOKEN = '' }
-    $okBadDig = ($resBadDig.ExitCode -ne 0 -and ($resBadDig.Stdout + $resBadDig.Stderr) -match 'IMMUTABILITY|HARD STOP|mismatch' -and (Test-Path (Join-Path $maintDir "active")))
+    $badDigPlain = ConvertTo-PlainText ($resBadDig.Stdout + " " + $resBadDig.Stderr)
+    $okBadDig = ($resBadDig.ExitCode -ne 0 -and $badDigPlain -match 'IMMUTABILITY|HARD STOP|mismatch' -and (Test-Path (Join-Path $maintDir "active")))
     Record-CaseResult -Name "Case 4: Immutable Previous Digest Mismatch Rejected Fail-Closed" -Ok $okBadDig -Detail "Exit=$($resBadDig.ExitCode)" -DebugOutput ($resBadDig.Stdout + "`n" + $resBadDig.Stderr)
 
     # --------------------------------------------------------------------------
@@ -1149,18 +1175,27 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     $txCountAfterRestore = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $pgContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-c', 'SELECT COUNT(*) FROM "Transaction";') -TimeoutMs 10000).Stdout.Trim()
     $rstFlagAfterRestore = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $pgContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-c', "SELECT value FROM `"AppSetting`" WHERE key='GMS_RESTORE_ALLOWED';") -TimeoutMs 10000).Stdout.Trim()
 
-    # Verify operational POST /api/auth/login through Nginx returns 503 MAINTENANCE_MODE!
+    # Verify operational POST /api/auth/login through Nginx returns 503 MAINTENANCE_MODE (PS 5.1 & PS 7 compatible)!
     [int]$opLoginCode = 0
     [string]$opLoginBody = ''
     try {
-        [void](Invoke-WebRequest -Uri "http://127.0.0.1:${nginxPort}/api/auth/login" -Method POST -Body "{`"identifier`":`"$smokeUser`",`"password`":`"$smokePass`"}" -ContentType "application/json" -UseBasicParsing -TimeoutSec 5)
+        $reqBody = "{`"identifier`":`"$smokeUser`",`"password`":`"$smokePass`"}"
+        if ($PSVersionTable.PSVersion.Major -ge 6) {
+            $wr = Invoke-WebRequest -Uri "http://127.0.0.1:${nginxPort}/api/auth/login" -Method POST -Body $reqBody -ContentType "application/json" -UseBasicParsing -SkipHttpErrorCheck -TimeoutSec 5
+            $opLoginCode = [int]$wr.StatusCode
+            $opLoginBody = [string]$wr.Content
+        } else {
+            [void](Invoke-WebRequest -Uri "http://127.0.0.1:${nginxPort}/api/auth/login" -Method POST -Body $reqBody -ContentType "application/json" -UseBasicParsing -TimeoutSec 5)
+        }
     } catch {
-        $resp = $_.Exception.Response
+        $resp = if ($_.Exception.PSObject.Properties['Response']) { $_.Exception.Response } else { $null }
         if ($resp) {
             $opLoginCode = [int]$resp.StatusCode
-            $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
-            $opLoginBody = $sr.ReadToEnd()
-            $sr.Close()
+            if ($resp.PSObject.Methods['GetResponseStream']) {
+                $sr = New-Object System.IO.StreamReader($resp.GetResponseStream())
+                $opLoginBody = $sr.ReadToEnd()
+                $sr.Close()
+            }
         }
     }
 
@@ -1186,7 +1221,7 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     # --------------------------------------------------------------------------
     $newOpId = "99999999999999999999999999999999"
     $resDupNewOp = Invoke-RecoveryChildPs -ScriptPath $restoreScript -Arguments @('-ManifestPath', $rbManifestPath, '-LiveContainer', $pgContainer, '-LiveDbName', $pgDb, '-PgUser', $pgUser, '-PgPass', $pgPass, '-ExpectedEnvironmentId', "GMS-P0-TEST-$runTag", '-RecoveryOperationId', $newOpId, '-Force', '-PreserveMaintenanceFlag', '-ManagedByOrchestrator', '-MaintenanceDir', $maintDir, '-UploadsDirectory', $uploadsDir, '-LogDirectory', $logsDir, '-ExpectedInstallationUuid', $installUuid) -EnvironmentOverrides @{ BACKUP_SIGNATURE_SECRET = $bkpSigSecret; GMS_ISOLATED_DRILL_ENVIRONMENT = '' }
-    $dupBlocked = ($resDupNewOp.ExitCode -ne 0 -and ($resDupNewOp.Stdout + $resDupNewOp.Stderr) -match 'Duplicate database restore rejected')
+    $dupBlocked = ($resDupNewOp.ExitCode -ne 0 -and (ConvertTo-PlainText ($resDupNewOp.Stdout + " " + $resDupNewOp.Stderr)) -match 'Duplicate database restore rejected')
 
     # Ambiguous RESTORING / RESTORED states must reject fail-closed in Recover orchestrator
     $recRawOrig = Get-Content (Join-Path $maintDir "recovery-state.json") -Raw
@@ -1195,11 +1230,11 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     try {
         [System.IO.File]::WriteAllText((Join-Path $maintDir "recovery-state.json"), ($recRawOrig -replace '"VERIFIED"', '"RESTORING"'), [System.Text.UTF8Encoding]::new($false))
         $rAmb1 = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-AllowRecoveryAuthBootstrap', '-SmokeOperatorUser', $smokeUser, '-SmokeOperatorPassword', $smokePass))
-        $ambigRestoringOk = ($rAmb1.ExitCode -ne 0 -and ($rAmb1.Stdout + $rAmb1.Stderr) -match 'ambiguous/unverified state \[RESTORING\]')
+        $ambigRestoringOk = ($rAmb1.ExitCode -ne 0 -and (ConvertTo-PlainText ($rAmb1.Stdout + " " + $rAmb1.Stderr)) -match 'ambiguous/unverified state \[RESTORING\]')
 
         [System.IO.File]::WriteAllText((Join-Path $maintDir "recovery-state.json"), ($recRawOrig -replace '"VERIFIED"', '"RESTORED"'), [System.Text.UTF8Encoding]::new($false))
         $rAmb2 = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-AllowRecoveryAuthBootstrap', '-SmokeOperatorUser', $smokeUser, '-SmokeOperatorPassword', $smokePass))
-        $ambigRestoredOk = ($rAmb2.ExitCode -ne 0 -and ($rAmb2.Stdout + $rAmb2.Stderr) -match 'ambiguous/unverified state \[RESTORED\]')
+        $ambigRestoredOk = ($rAmb2.ExitCode -ne 0 -and (ConvertTo-PlainText ($rAmb2.Stdout + " " + $rAmb2.Stderr)) -match 'ambiguous/unverified state \[RESTORED\]')
     } finally {
         [System.IO.File]::WriteAllText((Join-Path $maintDir "recovery-state.json"), $recRawOrig, [System.Text.UTF8Encoding]::new($false))
     }

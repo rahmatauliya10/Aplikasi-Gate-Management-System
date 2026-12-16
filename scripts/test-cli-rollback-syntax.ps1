@@ -1567,15 +1567,22 @@ try {
 
     # Case E: Deploy must reject -AllowRecoveryAuthBootstrap
     [string]$updateScriptPath = Join-Path $PSScriptRoot "Update-GMS.ps1"
-    $updRes = Invoke-GmsNativeProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap') -TimeoutMs 15000
-    [bool]$deployBootstrapBlocked = ($updRes.ExitCode -ne 0 -and ($updRes.Stdout + $updRes.Stderr) -match "strictly prohibited during -Action Deploy|permitted only for authorized -Action Recover")
+    $isWinHost = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
+    $updPsArgs = if ($isWinHost) {
+        @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap')
+    } else {
+        @('-NoProfile', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap')
+    }
+    $updRes = Invoke-GmsNativeProcess -FilePath $PsExe -ArgumentList $updPsArgs -TimeoutMs 15000
+    $updNormOut = (($updRes.Stdout + ' ' + $updRes.Stderr) -replace '\x1b\[[0-9;]*[A-Za-z]', '' -replace '\s+', ' ').Trim()
+    [bool]$deployBootstrapBlocked = ($updRes.ExitCode -ne 0 -and $updNormOut -match "strictly prohibited during -Action Deploy|permitted only for authorized -Action Recover")
 
     if ($nodeMissingBlocked -and $jwtChecksOk -and $prepOk -and $resumeOk -and $mismatchBlocked -and $restoringBlocked -and $deployBootstrapBlocked) {
         $script:PassedTests++
         Write-Host "  [PASS] Pre-mutation toolchain, JWT structure, resume state machine, and Update-GMS auth bootstrap scoping verified." -ForegroundColor Green
     } else {
         $script:FailedTests++
-        Write-Host "  [FAIL] REL-29 failed! node=$nodeMissingBlocked jwt=$jwtChecksOk (mal=$($chkMalformed.Valid), missRole=$($chkMissingRole.Valid), exp=$($chkExpired.Valid), valid=$($chkValid.Valid) reason='$($chkValid.Reason)') prep=$prepOk resume=$resumeOk mismatch=$mismatchBlocked restoring=$restoringBlocked deployBoot=$deployBootstrapBlocked" -ForegroundColor Red
+        Write-Host "  [FAIL] REL-29 failed! node=$nodeMissingBlocked jwt=$jwtChecksOk (mal=$($chkMalformed.Valid), missRole=$($chkMissingRole.Valid), exp=$($chkExpired.Valid), valid=$($chkValid.Valid) reason='$($chkValid.Reason)') prep=$prepOk resume=$resumeOk mismatch=$mismatchBlocked restoring=$restoringBlocked deployBoot=$deployBootstrapBlocked updExit=$($updRes.ExitCode) updOut='$updNormOut'" -ForegroundColor Red
     }
 } catch {
     $script:FailedTests++
