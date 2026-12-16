@@ -49,7 +49,10 @@ param(
     [string]$RestorePassword = $env:GMS_RESTORE_PASSWORD,
 
     [Parameter(Mandatory=$false)]
-    [string]$SqlScriptPath = ""
+    [string]$SqlScriptPath = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$DockerBinary = "docker"
 )
 
 Set-StrictMode -Version Latest
@@ -89,35 +92,41 @@ if ($uniqueValues.Count -ne 5) {
 }
 Write-Host "Step 1: Invariant 0 (5 Pairwise-Distinct Secrets) verified [PASS]" -ForegroundColor Green
 
-# 2. Execute reconciliation SQL via psql in target container
+# 2. Execute reconciliation SQL via Invoke-GmsNativeProcess (zero raw PGPASSWORD leak)
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force -DisableNameChecking
 Write-Host "Step 2: Executing reconciliation SQL script against [$Database] on [$Container]..." -ForegroundColor Cyan
 
 $sqlContent = Get-Content -Path $SqlScriptPath -Raw
-
-# Pass parameters safely using psql -c session settings or inline DO block with environment
-$setCommands = @"
-SET gms.owner_user = '$OwnerUser';
-SET gms.owner_password = '$OwnerPassword';
-SET gms.app_user = '$AppUser';
-SET gms.app_password = '$AppPassword';
-SET gms.backup_user = '$BackupUser';
-SET gms.backup_password = '$BackupPassword';
-SET gms.restore_user = '$RestoreUser';
-SET gms.restore_password = '$RestorePassword';
-"@
-
-$combinedSql = "$setCommands`n$sqlContent"
-
-# Pipe SQL safely into docker exec psql
-$output = $combinedSql | docker exec -i -e PGPASSWORD="$PostgresPassword" $Container psql -v ON_ERROR_STOP=1 -U $PostgresUser -d $Database 2>&1
-$exitCode = $LASTEXITCODE
-
-if ($exitCode -ne 0) {
-    Write-Host $output -ForegroundColor Red
-    throw "DATABASE ROLE RECONCILIATION FAILED (Exit code: $exitCode)"
+$escSqlLiteral = {
+    param([string]$Val)
+    return "'" + ($Val -replace "'", "''") + "'"
 }
 
-Write-Host $output -ForegroundColor Gray
+# Pass parameters safely using psql session settings on stdin (never logged)
+$setCommands = @"
+SET gms.owner_user = $(& $escSqlLiteral $OwnerUser);
+SET gms.owner_password = $(& $escSqlLiteral $OwnerPassword);
+SET gms.app_user = $(& $escSqlLiteral $AppUser);
+SET gms.app_password = $(& $escSqlLiteral $AppPassword);
+SET gms.backup_user = $(& $escSqlLiteral $BackupUser);
+SET gms.backup_password = $(& $escSqlLiteral $BackupPassword);
+SET gms.restore_user = $(& $escSqlLiteral $RestoreUser);
+SET gms.restore_password = $(& $escSqlLiteral $RestorePassword);
+"@
+
+$combinedSql = "$setCommands`n$sqlContent`n"
+$pgExecEnv = @{ PGPASSWORD = $PostgresPassword }
+$res = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('exec', '-i', $Container, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', $PostgresUser, '-d', $Database) -Environment $pgExecEnv -StandardInput $combinedSql -TimeoutMs 60000 -RequireCompleteStandardInput
+
+if ($res.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($res.StdinError))) {
+    $safeErr = ConvertTo-GmsRedactedDiagnostic -Text ($res.Stdout + "`n" + $res.Stderr + "`n" + $res.StdinError)
+    Write-Host $safeErr -ForegroundColor Red
+    throw "DATABASE ROLE RECONCILIATION FAILED (Exit code: $($res.ExitCode))"
+}
+
+if (-not [string]::IsNullOrWhiteSpace($res.Stdout)) {
+    Write-Host (ConvertTo-GmsRedactedDiagnostic -Text $res.Stdout) -ForegroundColor Gray
+}
 Write-Host "Step 3: Database Role & Ownership Reconciliation Completed Successfully [PASS]" -ForegroundColor Green
 Write-Host "==============================================================================" -ForegroundColor Green
 exit 0

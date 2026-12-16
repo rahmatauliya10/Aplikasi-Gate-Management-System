@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # GMS P0-01 & P0-02 Automated Regression Suite
 # ==============================================================================
 # Proves against real Docker containers (and actual Windows PowerShell 5.1 on
@@ -472,6 +472,10 @@ CREATE MATERIALIZED VIEW mv_fail_phase2 AS SELECT 1 / (COUNT(*) - 1) AS ratio FR
         recordCounts     = @{ users = 2; transactions = 1; activityLogs = 1; appSettings = 3 }
     }) | ConvertTo-Json -Depth 5) -Encoding utf8
 
+    $maintDirFail = Join-Path $tempRoot "maintenance_fail"
+    New-Item -Path $maintDirFail -ItemType Directory -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $maintDirFail "active") -Value "MAINTENANCE_ACTIVE_P0_FAIL" -Encoding utf8
+
     $failArgs = @(
         '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $restoreScript,
         '-ManifestPath', $badManifestPath,
@@ -483,7 +487,7 @@ CREATE MATERIALIZED VIEW mv_fail_phase2 AS SELECT 1 / (COUNT(*) - 1) AS ratio FR
         '-PgPass', $pgPass,
         '-PgPort', $livePort.ToString(),
         '-StagingPort', (Get-FreeLoopbackPort).ToString(),
-        '-MaintenanceDir', $maintDir,
+        '-MaintenanceDir', $maintDirFail,
         '-UploadsDirectory', $uploadsDir,
         '-LogDirectory', $logsDir,
         '-RecoveryOperationId', $recOpFailId,

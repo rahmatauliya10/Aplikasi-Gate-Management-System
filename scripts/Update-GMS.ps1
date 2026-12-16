@@ -99,6 +99,18 @@ param(
     [switch]$SkipBinarySignatureCheck,
 
     [Parameter(Mandatory = $false)]
+    [switch]$AllowRecoveryAuthBootstrap,
+
+    [Parameter(Mandatory = $false)]
+    [string]$SmokeAccessToken = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$SmokeOperatorUser = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$SmokeOperatorPassword = "",
+
+    [Parameter(Mandatory = $false)]
     [switch]$RequireDigest = $true
 )
 
@@ -109,6 +121,9 @@ $WorkspaceRoot = (Resolve-Path "$PSScriptRoot\..").Path
 $isWindowsHost = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
 if ($SkipBinarySignatureCheck -and $isWindowsHost) {
     throw "CRITICAL SECURITY VIOLATION (P0-08): -SkipBinarySignatureCheck is strictly prohibited in Update-GMS.ps1 on Windows hosts."
+}
+if ($AllowRecoveryAuthBootstrap -and $Action -eq "Deploy") {
+    throw "CRITICAL SECURITY VIOLATION: -AllowRecoveryAuthBootstrap is strictly prohibited during -Action Deploy. It is permitted only for authorized -Action Recover / -Action Rollback."
 }
 
 $EffectiveSpec = if (-not [string]::IsNullOrWhiteSpace($RuntimeSpecPath)) {
@@ -222,6 +237,10 @@ if ($RollbackManifestPath) { $deployParams['RollbackManifestPath'] = $RollbackMa
 if ($ExpectedInstallationUuid) { $deployParams['ExpectedInstallationUuid'] = $ExpectedInstallationUuid }
 if ($AllowCreateMissingPostgres) { $deployParams['AllowCreateMissingPostgres'] = $true }
 if ($NoSchemaChangeVerified) { $deployParams['NoSchemaChangeVerified'] = $true }
+if ($AllowRecoveryAuthBootstrap) { $deployParams['AllowRecoveryAuthBootstrap'] = $true }
+if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) { $deployParams['SmokeAccessToken'] = $SmokeAccessToken }
+if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorUser)) { $deployParams['SmokeOperatorUser'] = $SmokeOperatorUser }
+if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorPassword)) { $deployParams['SmokeOperatorPassword'] = $SmokeOperatorPassword }
 
 switch ($Action) {
     "Preflight" {

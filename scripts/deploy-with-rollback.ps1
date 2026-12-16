@@ -18,6 +18,15 @@ param(
     [string]$SmokeAccessToken = "",
 
     [Parameter(Mandatory=$false)]
+    [switch]$AllowRecoveryAuthBootstrap,
+
+    [Parameter(Mandatory=$false)]
+    [string]$SmokeOperatorUser = "",
+
+    [Parameter(Mandatory=$false)]
+    [string]$SmokeOperatorPassword = "",
+
+    [Parameter(Mandatory=$false)]
     [string]$PreviousReleaseTag = "stable",
 
     [Parameter(Mandatory=$false)]
@@ -136,6 +145,7 @@ if ($TargetReleaseTag -and $TargetReleaseTag -notmatch '^[a-zA-Z0-9_\.\-]+$') {
 if ($SmokeAccessToken -and -not $env:SMOKE_ACCESS_TOKEN) {
     $env:SMOKE_ACCESS_TOKEN = $SmokeAccessToken
 }
+$script:VerifiedNodeBinary = 'node'
 
 $WorkspaceRoot = (Resolve-Path "$PSScriptRoot\..").Path
 Set-Location -Path $WorkspaceRoot
@@ -194,6 +204,17 @@ if ($EffectiveRuntimeSpecPath) {
     [string]$script:LoadedRuntimeSpec['services']['postgres']['containerName']
 } else {
     "gate-system-postgres"
+}
+if ($script:LoadedRuntimeSpec) {
+    if (-not $PSBoundParameters.ContainsKey('BackendRepository') -and $script:LoadedRuntimeSpec['services']['backend'].Contains('repository') -and -not [string]::IsNullOrWhiteSpace([string]$script:LoadedRuntimeSpec['services']['backend']['repository'])) {
+        $BackendRepository = [string]$script:LoadedRuntimeSpec['services']['backend']['repository']
+    }
+    if (-not $PSBoundParameters.ContainsKey('FrontendRepository') -and $script:LoadedRuntimeSpec['services']['frontend'].Contains('repository') -and -not [string]::IsNullOrWhiteSpace([string]$script:LoadedRuntimeSpec['services']['frontend']['repository'])) {
+        $FrontendRepository = [string]$script:LoadedRuntimeSpec['services']['frontend']['repository']
+    }
+    if (-not $PSBoundParameters.ContainsKey('MigratorRepository') -and $script:LoadedRuntimeSpec['services']['migrator'].Contains('repository') -and -not [string]::IsNullOrWhiteSpace([string]$script:LoadedRuntimeSpec['services']['migrator']['repository'])) {
+        $MigratorRepository = [string]$script:LoadedRuntimeSpec['services']['migrator']['repository']
+    }
 }
 [string]$script:VerifiedDockerBinary = ""
 [string]$script:CurrentOperationId = ""
@@ -893,14 +914,14 @@ function Resolve-PredeployBackupManifest {
 
 function Assert-StrictSmokeGate {
     param(
-        [string]$PhaseTitle = "Post-Deployment"
+        [string]$PhaseTitle = "Post-Deployment",
+        [string]$NodeBinary = ""
     )
     [string]$SmokeScript = Join-Path $PSScriptRoot "prod-smoke-readonly.js"
     [string]$SmokeEvidenceFile = Join-Path $EffectiveStateRoot "artifacts\release-proof\prod-smoke-evidence.json"
 
-    if (-not (Test-Path $SmokeScript)) {
-        throw "CRITICAL RELEASE GATE BLOCKED: Smoke verification script '$SmokeScript' is missing. Cannot verify system health."
-    }
+    $toolchain = Assert-GmsSmokeToolchainReady -SmokeScriptPath $SmokeScript -NodeBinaryPath $(if ($NodeBinary) { $NodeBinary } else { $script:VerifiedNodeBinary })
+    $script:VerifiedNodeBinary = $toolchain.NodeBinary
 
     if ($script:LoadedRuntimeSpec -and $script:LoadedRuntimeSpec.Contains('gateway')) {
         $gwMode = [string]$script:LoadedRuntimeSpec['gateway']['mode']
@@ -922,7 +943,7 @@ function Assert-StrictSmokeGate {
     [int]$smokeExit = 1
     [string]$smokeOutputText = ""
     try {
-        $smokeProc = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @($SmokeScript, '--require-passed')
+        $smokeProc = Invoke-GmsNativeProcess -FilePath $script:VerifiedNodeBinary -ArgumentList @($SmokeScript, '--require-passed')
         $smokeExit = [int]$smokeProc.ExitCode
         $smokeOutputText = ($smokeProc.Stdout + $(if ($smokeProc.Stderr) { "`n" + $smokeProc.Stderr } else { "" })).Trim()
         if ($smokeOutputText) {
@@ -932,7 +953,7 @@ function Assert-StrictSmokeGate {
         $env:SMOKE_EVIDENCE_PATH = $prevSmokeOut
     }
     if ($smokeExit -ne 0) {
-        throw "$PhaseTitle smoke verification FAILED with exit code $smokeExit! Traffic remains frozen in maintenance mode. Detail: $smokeOutputText"
+        throw "$PhaseTitle smoke verification FAILED with exit code $smokeExit! Traffic remains frozen in maintenance mode. Detail: $(ConvertTo-GmsRedactedDiagnostic -Text $smokeOutputText)"
     }
 
     # Strictly require proven PASSED verdict from evidence artifact
@@ -1018,6 +1039,42 @@ function Execute-Rollback {
     $rbContext = Get-GmsOrchestratorContext -Mode $RuntimeMode -Proj $ProjName -Comp $CompFile
     [void](Invoke-GmsRuntimePreflight -Context $rbContext)
 
+    # Pre-mutation fail-closed checks BEFORE stopping writers or touching DB:
+    # 1. Reconcile recovery resume state (rejects RESTORING / UPLOADS_PROMOTING / unverified RESTORED unconditionally)
+    $resumePlan = Resolve-GmsRecoveryResumePlan -WorkspaceRoot $EffectiveStateRoot -OperationId $script:CurrentOperationId -RollbackManifestPath $RollbackManifestPath -RequireDbRollback:$RequireDbRollback
+    Write-Host "[GMS RECOVERY ORCHESTRATOR] Resume Plan: Mode=$($resumePlan.Mode), SkipDatabaseRestore=$($resumePlan.SkipDatabaseRestore), OpId=$($resumePlan.RecoveryOperationId)" -ForegroundColor Cyan
+
+    # 2. Validate host Node.js binary & prod-smoke-readonly.js syntax BEFORE any DB/container mutation
+    $smokeScriptPath = Join-Path $PSScriptRoot "prod-smoke-readonly.js"
+    $toolchainCheck = Assert-GmsSmokeToolchainReady -SmokeScriptPath $smokeScriptPath
+    $script:VerifiedNodeBinary = $toolchainCheck.NodeBinary
+    Write-Host "  [PRECHECK] Node.js verified: $($toolchainCheck.NodeVersion) ($($toolchainCheck.NodeBinary))" -ForegroundColor Green
+
+    # 3. Validate smoke auth readiness (valid unexpired token OR authorized -AllowRecoveryAuthBootstrap + credentials) BEFORE any DB mutation
+    $effBackendImgRef = if ($PrevBackendDig) { "${BackendRepo}@$PrevBackendDig" } else { "${BackendRepo}:$PrevTag" }
+    $effFrontendImgRef = if ($PrevFrontendDig) { "${FrontendRepo}@$PrevFrontendDig" } else { "${FrontendRepo}:$PrevTag" }
+    $effMigratorImgRef = if ($PrevMigratorDig) { "${MigratorRepo}@$PrevMigratorDig" } else { "${MigratorRepo}:$PrevTag" }
+
+    if (-not (Verify-Image-Exists -Tag $PrevTag -BackendDig $PrevBackendDig -FrontendDig $PrevFrontendDig -MigratorDig $PrevMigratorDig -BackendRepo $BackendRepo -FrontendRepo $FrontendRepo -MigratorRepo $MigratorRepo)) {
+        throw "Previous release image set [${BackendRepo}:$PrevTag, ${FrontendRepo}:$PrevTag, ${MigratorRepo}:$PrevTag] does not exist locally. Cannot perform safe rollback."
+    }
+
+    $effSmokeToken = if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) { $SmokeAccessToken } else { [string]$env:SMOKE_ACCESS_TOKEN }
+    $effSmokeUser = if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorUser)) { $SmokeOperatorUser } else { [string]$env:SMOKE_OPERATOR_USER }
+    $effSmokePass = if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorPassword)) { $SmokeOperatorPassword } else { [string]$env:SMOKE_OPERATOR_PASSWORD }
+    $dockerBinForAuth = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    $authReady = Assert-GmsSmokeAuthReadiness `
+        -SmokeAccessToken $effSmokeToken `
+        -AllowRecoveryAuthBootstrap ([bool]$AllowRecoveryAuthBootstrap) `
+        -SmokeOperatorUser $effSmokeUser `
+        -SmokeOperatorPassword $effSmokePass `
+        -IsRollbackOrRecover $true `
+        -PreviousBackendImageRef $effBackendImgRef `
+        -DbContainer $EffectiveDbContainerName `
+        -EnvFilePath $EffectiveEnvFilePath `
+        -DockerBinary $dockerBinForAuth
+    Write-Host "  [PRECHECK] Smoke authentication readiness verified (Mode=$($authReady.Mode), Role=$($authReady.Role)) [PASS]" -ForegroundColor Green
+
     [string]$preFreezeLedgerUuid = ""
     $preFreezeLedger = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
     if ($preFreezeLedger -and $preFreezeLedger.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$preFreezeLedger.dbInstallationUuid)) {
@@ -1041,18 +1098,33 @@ function Execute-Rollback {
     }
     Set-Content -Path $MaintActive -Value "MAINTENANCE_ACTIVE_ROLLBACK" -Encoding utf8
     Set-Content -Path (Join-Path $EffectiveStateRoot "maintenance.flag") -Value "MAINTENANCE_ACTIVE_ROLLBACK" -Encoding utf8
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'FREEZE_WRITERS' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -PreviousDigests @{ backend = $PrevBackendDig; frontend = $PrevFrontendDig; migrator = $PrevMigratorDig } -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $RequireDbRollback -DbInstallationUuid $resolvedInstallUuid)
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'FREEZE_WRITERS' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -PreviousDigests @{ backend = $PrevBackendDig; frontend = $PrevFrontendDig; migrator = $PrevMigratorDig } -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted ($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -DbInstallationUuid $resolvedInstallUuid -Checkpoints $(if ($resumePlan.SkipDatabaseRestore) { @{ dbRestoreVerified = $true } } else { $null }))
 
-    # Stop writer services before any database restoration
+    # Stop writer services before any database restoration or verification resume
     Write-Host "  Stopping backend and migrator containers to ensure zero in-flight database mutations..." -ForegroundColor Cyan
     [void](Invoke-GmsRuntimeStopWriters -Context $rbContext -ForceKillIfStillRunning -WarnOnlyOnStopError)
 
     [bool]$RollbackSucceeded = $false
     [bool]$SmokePassedVerdictProven = $false
+    [bool]$mintedRecoverySmokeToken = $false
 
     try {
-        # Phase 3: RESTORE_REQUIRED / RESTORE_DONE (EXACTLY ONCE)
-        if ($RequireDbRollback -or ($RollbackManifestPath -and (Test-Path -Path $RollbackManifestPath -PathType Leaf))) {
+        # Phase 3: RESTORE_REQUIRED / RESTORE_DONE / VERIFICATION_ONLY_RESUME (EXACTLY ONCE)
+        if ($resumePlan.SkipDatabaseRestore) {
+            Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: VERIFICATION_ONLY_RESUME] Database restore already VERIFIED ($($resumePlan.Reason)). Skipping database restore (0 additional restores)." -ForegroundColor Green
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'DB_RESTORED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $true -Checkpoints @{ dbRestoreVerified = $true })
+            # Enforce security postcondition: GMS_RESTORE_ALLOWED must remain FALSE during verification-only resume
+            if (-not [string]::IsNullOrWhiteSpace($EffectiveDbContainerName)) {
+                $rstEnv = Read-GmsDotEnv -EnvFilePath $EffectiveEnvFilePath
+                $rstPgUser = if ($rstEnv.Contains('POSTGRES_USER') -and -not [string]::IsNullOrWhiteSpace([string]$rstEnv['POSTGRES_USER'])) { [string]$rstEnv['POSTGRES_USER'] } else { 'postgres' }
+                $rstPgDb = if ($rstEnv.Contains('POSTGRES_DB') -and -not [string]::IsNullOrWhiteSpace([string]$rstEnv['POSTGRES_DB'])) { [string]$rstEnv['POSTGRES_DB'] } else { 'gms' }
+                $rstPgPass = if ($rstEnv.Contains('POSTGRES_PASSWORD')) { [string]$rstEnv['POSTGRES_PASSWORD'] } else { '' }
+                $rstCheckEnv = @{}
+                if ($rstPgPass) { $rstCheckEnv['PGPASSWORD'] = $rstPgPass }
+                $rstResetSql = "UPDATE ""AppSetting"" SET value = 'FALSE' WHERE key IN ('GMS_RESTORE_ALLOWED','RESTORE_ALLOWED') AND UPPER(value) <> 'FALSE';"
+                [void](Invoke-GmsNativeProcess -FilePath $dockerBinForAuth -ArgumentList @('exec', '-i', $EffectiveDbContainerName, 'psql', '-U', $rstPgUser, '-d', $rstPgDb, '-v', 'ON_ERROR_STOP=1') -Environment $rstCheckEnv -StandardInput ($rstResetSql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput)
+            }
+        } elseif ($RequireDbRollback -or ($RollbackManifestPath -and (Test-Path -Path $RollbackManifestPath -PathType Leaf))) {
             if ($script:DbRestoreExecuted) {
                 throw "[CRITICAL RECOVERY VIOLATION] Duplicate database restore rejected! A restore operation has already been executed in this recovery sequence."
             }
@@ -1060,12 +1132,13 @@ function Execute-Rollback {
                 throw "[CRITICAL ROLLBACK FAILURE] Pre-deployment backup manifest ($RollbackManifestPath) was not found on host storage! Cannot perform safe rollback without DB restoration. Traffic remains frozen in maintenance mode."
             }
 
-            Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: RESTORE_REQUIRED] Executing single authoritative database & attachment restore via operator plane ($RollbackManifestPath)..." -ForegroundColor Yellow
+            Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: RESTORE_REQUIRED] Executing single authoritative database & attachment restore via operator plane ($RollbackManifestPath, Op=$($script:CurrentOperationId))..." -ForegroundColor Yellow
             $RestoreScript = Join-Path $PSScriptRoot "gms-production-restore.ps1"
             $rbDotEnv = Read-GmsDotEnv -EnvFilePath $EffectiveEnvFilePath
             $restoreParams = @{
                 ManifestPath           = $RollbackManifestPath
                 LiveContainer          = $EffectiveDbContainerName
+                RecoveryOperationId    = $script:CurrentOperationId
                 Force                  = $true
                 PreserveMaintenanceFlag = $true
                 ManagedByOrchestrator  = $true
@@ -1106,12 +1179,53 @@ function Execute-Rollback {
                 throw "[CRITICAL ROLLBACK FAILURE] Coordinated database restore failed with exit code $restoreExit during rollback! Refusing to boot old application on unverified schema."
             }
             $script:DbRestoreExecuted = $true
-            Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: RESTORE_DONE] Authoritative single database restore completed successfully." -ForegroundColor Green
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'DB_RESTORED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $true -Checkpoints @{ dbRestoreVerified = $true })
+            Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: RESTORE_DONE] Authoritative single database restore completed & checkpointed." -ForegroundColor Green
         } else {
             Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: RESTORE_SKIPPED] Image-only rollback verified; schema restoration not required." -ForegroundColor Cyan
         }
 
-        # Phase 4: IMAGE_SWITCH
+        # Reconcile least-privilege database role ownership & grants after restore / resume (prevents post-restore permission denied for gms_app)
+        $recRolesScript = Join-Path $PSScriptRoot "reconcile-production-db-roles.ps1"
+        if (($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -and (Test-Path -LiteralPath $recRolesScript -PathType Leaf) -and -not [string]::IsNullOrWhiteSpace($EffectiveDbContainerName)) {
+            $roleEnv = Read-GmsDotEnv -EnvFilePath $EffectiveEnvFilePath
+            $hasAll5Passwords = (
+                $roleEnv -and
+                $roleEnv.Contains('POSTGRES_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['POSTGRES_PASSWORD']) -and
+                $roleEnv.Contains('GMS_OWNER_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_OWNER_PASSWORD']) -and
+                $roleEnv.Contains('GMS_APP_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_APP_PASSWORD']) -and
+                $roleEnv.Contains('GMS_BACKUP_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_BACKUP_PASSWORD']) -and
+                $roleEnv.Contains('GMS_RESTORE_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_RESTORE_PASSWORD'])
+            )
+            if ($hasAll5Passwords) {
+                $rPgUser = if ($roleEnv.Contains('POSTGRES_USER') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['POSTGRES_USER'])) { [string]$roleEnv['POSTGRES_USER'] } else { 'postgres' }
+                $rPgDb = if ($roleEnv.Contains('POSTGRES_DB') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['POSTGRES_DB'])) { [string]$roleEnv['POSTGRES_DB'] } else { 'gms' }
+                $rOwnerUser = if ($roleEnv.Contains('GMS_OWNER_USER') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_OWNER_USER'])) { [string]$roleEnv['GMS_OWNER_USER'] } else { 'gms_owner' }
+                $rAppUser = if ($roleEnv.Contains('GMS_APP_USER') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_APP_USER'])) { [string]$roleEnv['GMS_APP_USER'] } else { 'gms_app' }
+                $rBkpUser = if ($roleEnv.Contains('GMS_BACKUP_USER') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_BACKUP_USER'])) { [string]$roleEnv['GMS_BACKUP_USER'] } else { 'gms_backup' }
+                $rRstUser = if ($roleEnv.Contains('GMS_RESTORE_USER') -and -not [string]::IsNullOrWhiteSpace([string]$roleEnv['GMS_RESTORE_USER'])) { [string]$roleEnv['GMS_RESTORE_USER'] } else { 'restore_operator' }
+                Write-Host "[GMS RECOVERY ORCHESTRATOR] Reconciling least-privilege PostgreSQL role ownership & grants (gms_owner/gms_app/gms_backup)..." -ForegroundColor Cyan
+                & $recRolesScript `
+                    -Container $EffectiveDbContainerName `
+                    -Database $rPgDb `
+                    -PostgresUser $rPgUser `
+                    -PostgresPassword ([string]$roleEnv['POSTGRES_PASSWORD']) `
+                    -OwnerUser $rOwnerUser `
+                    -OwnerPassword ([string]$roleEnv['GMS_OWNER_PASSWORD']) `
+                    -AppUser $rAppUser `
+                    -AppPassword ([string]$roleEnv['GMS_APP_PASSWORD']) `
+                    -BackupUser $rBkpUser `
+                    -BackupPassword ([string]$roleEnv['GMS_BACKUP_PASSWORD']) `
+                    -RestoreUser $rRstUser `
+                    -RestorePassword ([string]$roleEnv['GMS_RESTORE_PASSWORD']) `
+                    -DockerBinary $dockerBinForAuth
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Post-restore least-privilege database role reconciliation failed (Exit=$LASTEXITCODE)."
+                }
+            }
+        }
+
+        # Phase 4: IMAGE_SWITCH (operational container still mounts maintenance/active -> writes blocked 503)
         Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: IMAGE_SWITCH] Switching stack to previous stable image digests..." -ForegroundColor Magenta
         $env:RELEASE_TAG = $PrevTag
         $env:BACKEND_IMAGE = if ($PrevBackendDig) { "${BackendRepo}@$PrevBackendDig" } else { "${BackendRepo}:$PrevTag" }
@@ -1121,29 +1235,49 @@ function Execute-Rollback {
         $rbContext['FrontendImage'] = $env:FRONTEND_IMAGE
         $rbContext['MigratorImage'] = $env:MIGRATOR_IMAGE
 
-        if (-not (Verify-Image-Exists -Tag $PrevTag -BackendDig $PrevBackendDig -FrontendDig $PrevFrontendDig -MigratorDig $PrevMigratorDig -BackendRepo $BackendRepo -FrontendRepo $FrontendRepo -MigratorRepo $MigratorRepo)) {
-            throw "Previous release image set [${BackendRepo}:$PrevTag, ${FrontendRepo}:$PrevTag, ${MigratorRepo}:$PrevTag] does not exist locally. Cannot perform safe rollback."
-        }
-
         Write-Host "[GMS RECOVERY ORCHESTRATOR] Booting previous stable release containers ($env:BACKEND_IMAGE, $env:FRONTEND_IMAGE) via $RuntimeMode..." -ForegroundColor Cyan
         [void](Invoke-GmsRuntimeDeployStack -Context $rbContext)
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'IMAGE_SWITCH' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted ($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -Checkpoints @{ imageSwitchCompleted = $true })
 
-        # Phase 5: HEALTH_VERIFIED
-        Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: HEALTH_VERIFIED] Running watchdog and production-safe read-only smoke verification..." -ForegroundColor Magenta
+        # Phase 5: HEALTH_VERIFIED -> AUTH_BOOTSTRAPPED -> SMOKE_VERIFIED
+        Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: HEALTH_VERIFIED] Running watchdog health verification..." -ForegroundColor Magenta
         $WatchdogPath = Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1"
         & $WatchdogPath -ComposeFilePath $CompFile -EnvFilePath $EffectiveEnvFilePath -RequireNginx:$EnforceNginx -ProjectName $ProjName -RuntimeMode $RuntimeMode -RuntimeSpecPath $EffectiveRuntimeSpecPath -StateRoot $EffectiveStateRoot -VerifyOnlyFromOrchestrator -OrchestratorOperationId $script:CurrentOperationId
         if ($LASTEXITCODE -ne 0) { throw "Rollback health check verification failed during post-deploy watchdog test." }
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'HEALTH_VERIFIED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted ($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -Checkpoints @{ healthVerified = $true })
+
+        if ([string]::IsNullOrWhiteSpace($env:SMOKE_ACCESS_TOKEN)) {
+            if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) {
+                $env:SMOKE_ACCESS_TOKEN = $SmokeAccessToken
+            } elseif ($AllowRecoveryAuthBootstrap) {
+                Write-Host "[GMS RECOVERY ORCHESTRATOR - PHASE: AUTH_BOOTSTRAPPED] Bootstrapping official smoke token via isolated db-net-only 8050dc6 container (operational maintenance stays active)..." -ForegroundColor Cyan
+                $authResult = Invoke-GmsRecoverySmokeAuthBootstrap -Context $rbContext -BackendImageRef $effBackendImgRef -SmokeOperatorUser $effSmokeUser -SmokeOperatorPassword $effSmokePass
+                $env:SMOKE_ACCESS_TOKEN = $authResult.AccessToken
+                $mintedRecoverySmokeToken = $true
+                Write-Host "  [PASS] Official isolated 8050dc6 login succeeded (role=$($authResult.Role), expires=$($authResult.ExpiresAtUtc)). Operational POST traffic remains frozen." -ForegroundColor Green
+                [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'AUTH_BOOTSTRAPPED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted ($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -Checkpoints @{ authBootstrapped = $true })
+            } else {
+                throw "CRITICAL SMOKE AUTH FAILURE: SMOKE_ACCESS_TOKEN is unavailable during recovery verification."
+            }
+        } else {
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'AUTH_BOOTSTRAPPED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted ($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -Checkpoints @{ authBootstrapped = $true })
+        }
 
         # Execute read-only smoke test via unified gate
-        $SmokePassedVerdictProven = Assert-StrictSmokeGate -PhaseTitle "Post-Rollback"
+        $SmokePassedVerdictProven = Assert-StrictSmokeGate -PhaseTitle "Post-Rollback" -NodeBinary $script:VerifiedNodeBinary
         if (-not $SmokePassedVerdictProven) {
             throw "[CRITICAL ROLLBACK FAILURE] Post-rollback strict smoke gate did not prove PASSED verdict; keeping migrationStarted sticky and maintenance frozen."
         }
         $RollbackSucceeded = $true
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'SMOKE_VERIFIED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted ($RequireDbRollback -or $resumePlan.SkipDatabaseRestore) -Checkpoints @{ smokeVerified = $true })
         [void](Set-GmsActiveReleasePointer -StateRoot $EffectiveStateRoot -ReleaseTag $PrevTag -GitSha $PrevTag -RuntimeMode $RuntimeMode -BackendDigest $PrevBackendDig -FrontendDigest $PrevFrontendDig -MigratorDigest $PrevMigratorDig -RuntimeSpecPath $EffectiveRuntimeSpecPath)
-        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'ROLLBACK_COMPLETED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $false)
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -Phase 'ROLLBACK_COMPLETED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PrevTag -TargetReleaseTag $PrevTag -RuntimeMode $RuntimeMode -PreviousDigests @{ backend = $PrevBackendDig; frontend = $PrevFrontendDig; migrator = $PrevMigratorDig } -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $RollbackManifestPath -MutationStarted $true -MigrationStarted $false -Checkpoints @{ completed = $true })
+        [void](Complete-GmsRecoveryStateArchive -WorkspaceRoot $EffectiveStateRoot -OperationId $script:CurrentOperationId)
         Write-Host "[GMS RECOVERY ORCHESTRATOR - COMPLETED] Production environment successfully rolled back and restored to stable release [$PrevTag] with 100% verified health." -ForegroundColor Green
     } finally {
+        if ($mintedRecoverySmokeToken) {
+            Remove-Item Env:SMOKE_ACCESS_TOKEN -ErrorAction SilentlyContinue
+        }
         if ($RollbackSucceeded -and $SmokePassedVerdictProven) {
             Write-Host "  Deactivating maintenance freeze; opening traffic..." -ForegroundColor Green
             [void](Clear-DeploymentMaintenanceStateSafe -TargetWorkspaceRoot $EffectiveStateRoot)
@@ -1542,7 +1676,12 @@ if ($RollbackOnly) {
         Write-Host "  [PASS] Exact migration inventory matches previous release ($($appliedMigrations.Count) migrations verified, $checksumsVerified checksums verified 100% identical)." -ForegroundColor Green
     }
     [bool]$dbRollbackRequired = [bool](-not [string]::IsNullOrWhiteSpace($RollbackManifestPath))
-    $script:SharedDeploymentLock = Enter-GmsDeploymentLock -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -TargetReleaseTag $PreviousReleaseTag -RuntimeMode $RuntimeMode
+    [string]$durableRecoveryOpId = if ($existingLedger -and $existingLedger.PSObject.Properties['operationId'] -and -not [string]::IsNullOrWhiteSpace([string]$existingLedger.operationId) -and ($existingLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', ''))) {
+        [string]$existingLedger.operationId
+    } else {
+        ''
+    }
+    $script:SharedDeploymentLock = Enter-GmsDeploymentLock -WorkspaceRoot $EffectiveStateRoot -Operation 'Rollback' -TargetReleaseTag $PreviousReleaseTag -RuntimeMode $RuntimeMode -OperationId $durableRecoveryOpId
     $script:CurrentOperationId = [string]$script:SharedDeploymentLock.OperationId
     try {
         Execute-Rollback -PrevTag $PreviousReleaseTag -PrevBackendDig $PreviousBackendDigest -PrevFrontendDig $PreviousFrontendDigest -PrevMigratorDig $PreviousMigratorDigest -CompFile $ComposeFile -ProjName $ProjectName -IsStrictProd $IsProductionMode -RollbackManifestPath $RollbackManifestPath -RequireDbRollback $dbRollbackRequired -EnforceNginx $EffectiveRequireNginx -BackendRepo $BackendRepository -FrontendRepo $FrontendRepository -MigratorRepo $MigratorRepository
@@ -1653,6 +1792,18 @@ try {
         throw "Target release image set [gms-backend:$TargetReleaseTag, gms-frontend:$TargetReleaseTag] is not present or digest mismatched. Aborting deploy."
     }
     [void](Invoke-GmsRuntimePreflight -Context $deployCtx)
+    $deploySmokeScript = Join-Path $PSScriptRoot "prod-smoke-readonly.js"
+    $deployToolchain = Assert-GmsSmokeToolchainReady -SmokeScriptPath $deploySmokeScript
+    $script:VerifiedNodeBinary = $deployToolchain.NodeBinary
+    if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) {
+        $env:SMOKE_ACCESS_TOKEN = $SmokeAccessToken
+    }
+    if (-not [string]::IsNullOrWhiteSpace($env:SMOKE_ACCESS_TOKEN)) {
+        $tokCheckDeploy = Test-GmsJwtTokenStructure -Token $env:SMOKE_ACCESS_TOKEN -MinRemainingSeconds 60
+        if (-not $tokCheckDeploy.Valid) {
+            throw "[GMS PREFLIGHT VIOLATION] Configured SMOKE_ACCESS_TOKEN failed pre-mutation validation: $($tokCheckDeploy.Reason)"
+        }
+    }
     if ($script:LoadedRuntimeSpec) {
         $CapturedSnapshotPath = New-GmsRollbackSnapshot -Spec $script:LoadedRuntimeSpec -WorkspaceRoot $EffectiveStateRoot
         Write-Host "[GMS Preflight] Secret-sanitized ACL-restricted pre-deploy snapshot saved: $CapturedSnapshotPath" -ForegroundColor Green
