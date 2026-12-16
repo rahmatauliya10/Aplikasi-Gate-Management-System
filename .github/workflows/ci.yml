@@ -614,6 +614,11 @@ jobs:
           set -Eeuo pipefail
           pwsh -ExecutionPolicy Bypass -File scripts/test-postgres-compatibility.ps1
 
+      - name: Execute P0-01 & P0-02 Restore Metadata & Nginx Topology Regression Suite
+        run: |
+          set -Eeuo pipefail
+          pwsh -ExecutionPolicy Bypass -File scripts/test-p0-restore-and-smoke-regression.ps1
+
       - name: Verify Strict CI Drill & Target Guard Evidence (FIX-04)
         run: |
           set -Eeuo pipefail

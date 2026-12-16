@@ -143,12 +143,15 @@ function Clear-StaleGmsRestoreArtifacts {
         if ($staleDirs) {
             $dirList = $staleDirs -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -like "/tmp/gms_restore_*" }
             foreach ($d in $dirList) {
-                [string]$readMetaScript = "test -f `"$d/stage.meta.json`" && cat `"$d/stage.meta.json`" || true"
                 [string]$metaJson = ""
                 if ($CommandExecutor) {
+                    [string]$readMetaScript = "test -f `"$d/stage.meta.json`" && cat `"$d/stage.meta.json`" || true"
                     $metaJson = (& $CommandExecutor $Container $readMetaScript | Out-String).Trim()
                 } else {
-                    $metaJson = (& docker exec $Container sh -c $readMetaScript 2>$null | Out-String).Trim()
+                    $readMetaRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', 'if [ -f "$1" ]; then cat "$1"; fi', 'sh', "$d/stage.meta.json") -TimeoutMs 15000
+                    if ($readMetaRes.ExitCode -eq 0) {
+                        $metaJson = $readMetaRes.Stdout.Trim()
+                    }
                 }
 
                 [bool]$shouldPrune = $false
@@ -236,7 +239,8 @@ function Assert-RestoreStorageCapacity {
     if ($StatExecutor) {
         $sizeStr = (& $StatExecutor $Container $DumpPathInContainer | Out-String).Trim()
     } else {
-        $sizeStr = (& docker exec $Container stat -c %s "$DumpPathInContainer" 2>$null | Out-String).Trim()
+        $statRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'stat', '-c', '%s', $DumpPathInContainer) -TimeoutMs 15000
+        $sizeStr = if ($statRes.ExitCode -eq 0) { $statRes.Stdout.Trim() } else { "" }
     }
     [int64]$dumpBytes = 0
     [bool]$hasDumpSize = [int64]::TryParse($sizeStr, [ref]$dumpBytes)
@@ -248,7 +252,8 @@ function Assert-RestoreStorageCapacity {
     if ($DfExecutor) {
         $availKbStr = (& $DfExecutor $Container "/tmp" | Out-String).Trim()
     } else {
-        $availKbStr = (& docker exec $Container sh -c 'df -kP /tmp | awk ''NR==2 {print $4}''' 2>$null | Out-String).Trim()
+        $dfRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', 'df -kP /tmp | awk ''NR==2 {print $4}''') -TimeoutMs 15000
+        $availKbStr = if ($dfRes.ExitCode -eq 0) { $dfRes.Stdout.Trim() } else { "" }
     }
     [int64]$availKb = 0
     [bool]$hasAvail = [int64]::TryParse($availKbStr, [ref]$availKb)
@@ -269,29 +274,94 @@ function Assert-RestoreStorageCapacity {
     }
 }
 
-function Resolve-GmsVerifiedVolumeHelperImage {
-    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+function Resolve-GmsLocalDockerImage {
+    param(
+        [Parameter(Mandatory=$false)][string]$ContainerName = "",
+        [Parameter(Mandatory=$true)][string[]]$FallbackImages,
+        [Parameter(Mandatory=$true)][string]$PurposeLabel
+    )
     $candImages = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($ContainerName)) {
-        $liveImg = (& docker inspect --format "{{.Config.Image}}" $ContainerName 2>$null | Out-String).Trim()
-        if (-not [string]::IsNullOrWhiteSpace($liveImg)) { $candImages.Add($liveImg) }
+        $liveImgRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format', '{{.Config.Image}}', $ContainerName) -TimeoutMs 15000
+        if ($liveImgRes.ExitCode -eq 0) {
+            [string]$liveImg = $liveImgRes.Stdout.Trim()
+            if (-not [string]::IsNullOrWhiteSpace($liveImg)) { $candImages.Add($liveImg) }
+        }
     }
-    foreach ($im in @(
+    foreach ($im in $FallbackImages) {
+        if (-not [string]::IsNullOrWhiteSpace($im)) { $candImages.Add($im) }
+    }
+
+    foreach ($cand in ($candImages | Select-Object -Unique)) {
+        $imgInspectRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('image', 'inspect', '--format', '{{.Id}}', $cand) -TimeoutMs 15000
+        [string]$imgId = $imgInspectRes.Stdout.Trim()
+        if ($imgInspectRes.ExitCode -eq 0 -and $imgId -match '^sha256:[a-fA-F0-9]{64}$') {
+            return [PSCustomObject]@{ Ref = $cand; DigestId = $imgId }
+        }
+    }
+    throw "CRITICAL $PurposeLabel FAILURE: No locally verified immutable image found for [$PurposeLabel] (refusing unverified remote pull)."
+}
+
+function Resolve-GmsVerifiedVolumeHelperImage {
+    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+    return (Resolve-GmsLocalDockerImage -ContainerName $ContainerName -PurposeLabel 'VOLUME HELPER' -FallbackImages @(
         'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
         'ghcr.io/rahmatauliya10/gms-backend@sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243',
         'ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06',
         'postgres:15.12-alpine',
         'postgres:15-alpine',
         'alpine:latest'
-    )) { $candImages.Add($im) }
+    ))
+}
 
-    foreach ($cand in $candImages) {
-        $imgId = (& docker image inspect --format "{{.Id}}" $cand 2>$null | Out-String).Trim()
-        if ($LASTEXITCODE -eq 0 -and $imgId -match '^sha256:[a-fA-F0-9]{64}$') {
-            return [PSCustomObject]@{ Ref = $cand; DigestId = $imgId }
-        }
+function Resolve-GmsStagingPostgresImage {
+    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+    return (Resolve-GmsLocalDockerImage -ContainerName $ContainerName -PurposeLabel 'STAGING POSTGRES' -FallbackImages @(
+        'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
+        'postgres:15.12-alpine',
+        'postgres:15-alpine'
+    ))
+}
+
+function Set-GmsRestoreStageMetaStatus {
+    param(
+        [Parameter(Mandatory=$true)][string]$Container,
+        [Parameter(Mandatory=$true)][string]$StageDir,
+        [Parameter(Mandatory=$true)][string]$MetaFile,
+        [Parameter(Mandatory=$true)][ValidateSet('IN_PROGRESS','COMPLETED','FAILED')][string]$Status,
+        [Parameter(Mandatory=$false)][string]$OperationId = "",
+        [Parameter(Mandatory=$false)][string]$StageUniqueId = "",
+        [Parameter(Mandatory=$false)][string]$CreatedAt = "",
+        [Parameter(Mandatory=$false)][int]$OwnerPid = $PID,
+        [Parameter(Mandatory=$false)][scriptblock]$CommandExecutor = $null
+    )
+
+    [string]$effectiveCreatedAt = if (-not [string]::IsNullOrWhiteSpace($CreatedAt)) { $CreatedAt } else { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ") }
+    [string]$updatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+    $metaPayload = [ordered]@{
+        operationId   = $OperationId
+        container     = $Container
+        stageUniqueId = $StageUniqueId
+        createdAt     = $effectiveCreatedAt
+        status        = $Status
+        updatedAt     = $updatedAt
+        pid           = $OwnerPid
     }
-    throw "CRITICAL VOLUME HELPER FAILURE: No locally verified immutable helper image found for isolated uploads volume operations (refusing unverified remote pull)."
+    [string]$metaJson = ($metaPayload | ConvertTo-Json -Compress)
+
+    if ($CommandExecutor) {
+        [string]$execOut = (& $CommandExecutor $Container $StageDir $MetaFile $metaJson | Out-String)
+        if ($LASTEXITCODE -ne 0) {
+            return [PSCustomObject]@{ Success = $false; Diagnostic = $execOut.Trim() }
+        }
+        return [PSCustomObject]@{ Success = $true; Diagnostic = "" }
+    }
+
+    [string]$writeScript = 'if [ -d "$1" ]; then umask 077 && cat > "$2"; fi'
+    $writeRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $Container, 'sh', '-c', $writeScript, 'sh', $StageDir, $MetaFile) -StandardInput ($metaJson + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+    [bool]$ok = ($writeRes.ExitCode -eq 0 -and [string]::IsNullOrWhiteSpace($writeRes.StdinError) -and [string]::IsNullOrWhiteSpace($writeRes.StreamReadError))
+    [string]$diag = if ($ok) { "" } else { ConvertTo-GmsRedactedDiagnostic -Text (($writeRes.Stderr + " " + $writeRes.StdinError + " " + $writeRes.StreamReadError).Trim()) }
+    return [PSCustomObject]@{ Success = $ok; Diagnostic = $diag }
 }
 
 function Invoke-GmsVolumeVerifiedSync {
@@ -599,8 +669,8 @@ if (-not [string]::IsNullOrWhiteSpace($EffectiveFaultPhasePreflight)) {
     }
 
     # 3. Check container labels and mounts to prevent drill against production volumes
-    $rawInspectPreflight = & docker inspect $LiveContainer 2>$null
-    [string]$inspectJsonPreflight = if ($rawInspectPreflight) { [string]$rawInspectPreflight.ToString() } else { "" }
+    $preflightInspectRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', $LiveContainer) -TimeoutMs 15000
+    [string]$inspectJsonPreflight = if ($preflightInspectRes.ExitCode -eq 0 -and $preflightInspectRes.Stdout) { $preflightInspectRes.Stdout } else { "" }
     if ($inspectJsonPreflight) {
         if ($inspectJsonPreflight -like "*prod-postgres-data*" -or $inspectJsonPreflight -like "*production_postgres*") {
             throw "CRITICAL GOVERNANCE VIOLATION: Target container [$LiveContainer] is bound to production data volumes! Fault injection is unconditionally blocked."
@@ -699,9 +769,9 @@ if (Test-Path -Path $RecLedgerFile) {
 # Verify target container exists and is running
 $rawLivePreflight = ""
 try {
-    $rawOut = & docker ps -q -f "name=^/${LiveContainer}$" 2>$null
-    if ($LASTEXITCODE -eq 0 -and $rawOut) {
-        $rawLivePreflight = ([string]($rawOut | Out-String)).Trim()
+    $psPreflightRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('ps', '-q', '-f', "name=^/${LiveContainer}$") -TimeoutMs 15000
+    if ($psPreflightRes.ExitCode -eq 0 -and $psPreflightRes.Stdout) {
+        $rawLivePreflight = $psPreflightRes.Stdout.Trim()
     }
 } catch {}
 if ([string]::IsNullOrWhiteSpace($rawLivePreflight)) {
@@ -912,13 +982,14 @@ function Invoke-AtomicPostgresRestore {
             Write-Log "  PostgreSQL < 17 detected (version $serverVersionNum): Phase 1 - Generating and validating sanitized SQL dump..." -Level "INFO"
 
             # Prepare metadata JSON string
-            $metaData = @{
-                operationId = $RecoveryOperationId
-                container = $Container
+            [string]$metaCreatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+            $metaData = [ordered]@{
+                operationId   = $RecoveryOperationId
+                container     = $Container
                 stageUniqueId = $stageUniqueId
-                createdAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-                status = "IN_PROGRESS"
-                pid = $PID
+                createdAt     = $metaCreatedAt
+                status        = "IN_PROGRESS"
+                pid           = $PID
             } | ConvertTo-Json -Compress
             $encodedMeta = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($metaData))
 
@@ -994,12 +1065,16 @@ function Invoke-AtomicPostgresRestore {
             }
             
             if ($genExitCode -ne 0) {
-                & docker exec $Container sh -c "test -f `"$tempMetaFile`" && sed -i 's/\"status\":\"[A-Z_]*\"/\"status\":\"FAILED\"/g' `"$tempMetaFile`" || true" 2>$null | Out-Null
+                $genMetaFail = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                if (-not $genMetaFail.Success) {
+                    Write-Log "  [WARN] Failed updating stage metadata to FAILED after Phase 1 error in [$Container]: $($genMetaFail.Diagnostic)" -Level "WARN"
+                }
                 throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation failed for [$Context] with exit code $($genExitCode). Zero queries sent to target database. Output: $genOutput"
             }
 
             # Verify generated SQL file exists, is non-empty, and respects safe expansion bounds
-            [string]$sqlBytesStr = (& docker exec $Container stat -c %s "$tempSqlFile" 2>$null | Out-String).Trim()
+            $sqlStatRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'stat', '-c', '%s', $tempSqlFile) -TimeoutMs 15000
+            [string]$sqlBytesStr = if ($sqlStatRes.ExitCode -eq 0) { $sqlStatRes.Stdout.Trim() } else { "" }
             [int64]$sqlBytes = 0
             if (-not [int64]::TryParse($sqlBytesStr, [ref]$sqlBytes) -or $sqlBytes -le 0) {
                 throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation produced an empty or missing SQL file ($tempSqlFile). Restore aborted before database mutation."
@@ -1033,9 +1108,17 @@ function Invoke-AtomicPostgresRestore {
             $exitCode = $stageExitCode
 
             if ($stageExitCode -eq 0) {
-                & docker exec $Container sh -c "test -f `"$tempMetaFile`" && sed -i 's/\"status\":\"[A-Z_]*\"/\"status\":\"COMPLETED\"/g' `"$tempMetaFile`" || true" 2>$null | Out-Null
+                $metaCompleteRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'COMPLETED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                if (-not $metaCompleteRes.Success) {
+                    $stageExitCode = 1
+                    $exitCode = 1
+                    $restoreOutput = ($restoreOutput + "`nCRITICAL FORENSIC METADATA FAILURE: Unable to update stage.meta.json status to COMPLETED: $($metaCompleteRes.Diagnostic)").Trim()
+                }
             } else {
-                & docker exec $Container sh -c "test -f `"$tempMetaFile`" && sed -i 's/\"status\":\"[A-Z_]*\"/\"status\":\"FAILED\"/g' `"$tempMetaFile`" || true" 2>$null | Out-Null
+                $metaFailRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                if (-not $metaFailRes.Success) {
+                    Write-Log "  [WARN] Failed updating stage metadata to FAILED in [$Container]: $($metaFailRes.Diagnostic)" -Level "WARN"
+                }
             }
         } finally {
             # Explicit post-SQL retention policy (P1/P2 Remediation):
@@ -1049,8 +1132,10 @@ function Invoke-AtomicPostgresRestore {
                     [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'rm', '-f', $tempSqlFile) -TimeoutMs 15000)
                 } else {
                     Write-Log "  [FORENSIC PRESERVE] Restore not verified successful (exit code: $stageExitCode). Retaining staging directory [$tempStageDir] in container [$Container] for operator investigation." -Level "WARN"
-                    $markFailCmd = 'test -f "' + $tempMetaFile + '" && sed -i ''s/"status":"[A-Z_]*"/"status":"FAILED"/g'' "' + $tempMetaFile + '" || true'
-                    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', $markFailCmd) -TimeoutMs 15000)
+                    $finallyFailRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                    if (-not $finallyFailRes.Success) {
+                        Write-Log "  [WARN] Unable to update preserved forensic stage metadata status to FAILED in [$Container]: $($finallyFailRes.Diagnostic)" -Level "WARN"
+                    }
                 }
             }
         }
@@ -1066,7 +1151,9 @@ function Invoke-AtomicPostgresRestore {
 
 # Step 4: Isolated Staging PostgreSQL Restoration & Invariant Checks
     Write-Log "Step 3: Spawning Isolated Staging PostgreSQL Container ($StagingContainer)..."
-    $stgRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $StagingContainer, '-p', "127.0.0.1:${StagingPort}:5432", '-e', "POSTGRES_USER=$PgUser", '-e', "POSTGRES_PASSWORD=$PgPass", '-e', "POSTGRES_DB=$StagingDbName", '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', 'postgres:15-alpine') -TimeoutMs 30000
+    $stagingImg = Resolve-GmsStagingPostgresImage -ContainerName $LiveContainer
+    Write-Log "  Using locally verified PostgreSQL staging image: $($stagingImg.Ref) ($($stagingImg.DigestId))" -Level "INFO"
+    $stgRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $StagingContainer, '-p', "127.0.0.1:${StagingPort}:5432", '-e', "POSTGRES_USER=$PgUser", '-e', "POSTGRES_PASSWORD=$PgPass", '-e', "POSTGRES_DB=$StagingDbName", '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', $stagingImg.Ref) -TimeoutMs 30000
     if ($stgRunRes.ExitCode -ne 0) { throw "Failed launching isolated PostgreSQL staging container: $(ConvertTo-GmsRedactedDiagnostic -Text $stgRunRes.Stderr)" }
 
     # Wait for PostgreSQL container readiness
@@ -1354,7 +1441,8 @@ function Invoke-AtomicPostgresRestore {
 
         # Verify Docker host context
         try {
-            $dockerContext = (& docker context show 2>$null).ToString().Trim()
+            $ctxRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('context', 'show') -TimeoutMs 15000
+            [string]$dockerContext = if ($ctxRes.ExitCode -eq 0) { $ctxRes.Stdout.Trim() } else { "" }
             if ($dockerContext) {
                 Write-Log "  Verified Docker host context: $dockerContext"
             }
@@ -1386,8 +1474,8 @@ function Invoke-AtomicPostgresRestore {
             }
 
             # 4. Check container labels and mounts to prevent drill against production volumes
-            $rawInspect = & docker inspect $LiveContainer 2>$null
-            [string]$inspectJson = if ($rawInspect) { [string]$rawInspect.ToString() } else { "" }
+            $targetInspectRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', $LiveContainer) -TimeoutMs 15000
+            [string]$inspectJson = if ($targetInspectRes.ExitCode -eq 0 -and $targetInspectRes.Stdout) { $targetInspectRes.Stdout } else { "" }
             if ($inspectJson) {
                 if ($inspectJson -like "*prod-postgres-data*" -or $inspectJson -like "*production_postgres*") {
                     throw "CRITICAL GOVERNANCE VIOLATION: Target container [$LiveContainer] is bound to production data volumes! Fault injection is unconditionally blocked."
@@ -1729,8 +1817,8 @@ function Invoke-AtomicPostgresRestore {
             try {
                 Write-Log "  Attempting automatic live database rollback to pre-restore snapshot ($PreRestoreDbDump)..." -Level "WARN"
                 [string]$TmpRollbackInLive = "/tmp/rollback_$DumpFileName"
-                & docker cp $PreRestoreDbDump "${LiveContainer}:${TmpRollbackInLive}"
-                if ($LASTEXITCODE -ne 0) { throw "Failed copying rollback snapshot to live container." }
+                $cpRollbackRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $PreRestoreDbDump, "${LiveContainer}:${TmpRollbackInLive}") -TimeoutMs 60000
+                if ($cpRollbackRes.ExitCode -ne 0) { throw "Failed copying rollback snapshot to live container: $(ConvertTo-GmsRedactedDiagnostic -Text $cpRollbackRes.Stderr)" }
                 try {
                     [void](Invoke-AtomicPostgresRestore -Container $LiveContainer -DbName $LiveDbName -User $PgUser -DumpPathInContainer $TmpRollbackInLive -Pass $PgPass -Context "Live Database Rollback")
                     Write-Log "  Live database successfully rolled back to pre-restore snapshot." -Level "SUCCESS"
