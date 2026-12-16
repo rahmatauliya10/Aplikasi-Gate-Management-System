@@ -574,6 +574,13 @@ function Invoke-GmsDockerCliMigrator {
     )
     $Spec = $Context['Spec']
     $WorkspaceRoot = [string]$Context['WorkspaceRoot']
+    $EffectiveStateRoot = if ($Context.ContainsKey('StateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Context['StateRoot'])) {
+        [string]$Context['StateRoot']
+    } elseif ($Spec -and $Spec.Contains('stateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Spec['stateRoot'])) {
+        [string]$Spec['stateRoot']
+    } else {
+        $WorkspaceRoot
+    }
     $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
     $MigratorImage = if ($Context.ContainsKey('MigratorImage') -and $Context['MigratorImage']) { [string]$Context['MigratorImage'] } else { [string]$env:MIGRATOR_IMAGE }
     if ([string]::IsNullOrWhiteSpace($MigratorImage)) {
@@ -585,7 +592,7 @@ function Invoke-GmsDockerCliMigrator {
     $baseName = [string]$Spec['services']['migrator']['containerName']
     $runName = "$baseName-run-$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))"
     $envMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'migrator'
-    $tmpEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $WorkspaceRoot -EnvMap $envMap
+    $tmpEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $envMap
 
     try {
         $gitSha = if ($Context.ContainsKey('GitSha')) { [string]$Context['GitSha'] } else { '' }
@@ -737,6 +744,13 @@ function Deploy-GmsDockerCliServices {
     )
     $Spec = $Context['Spec']
     $WorkspaceRoot = [string]$Context['WorkspaceRoot']
+    $EffectiveStateRoot = if ($Context.ContainsKey('StateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Context['StateRoot'])) {
+        [string]$Context['StateRoot']
+    } elseif ($Spec -and $Spec.Contains('stateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Spec['stateRoot'])) {
+        [string]$Spec['stateRoot']
+    } else {
+        $WorkspaceRoot
+    }
     $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
 
     $BackendImage = if ($Context.ContainsKey('BackendImage') -and $Context['BackendImage']) { [string]$Context['BackendImage'] } else { [string]$env:BACKEND_IMAGE }
@@ -759,7 +773,7 @@ function Deploy-GmsDockerCliServices {
             throw "CRITICAL POSTGRES PROTECTION: Container '$pgName' is missing. Implicit creation of database container is disabled during normal deployment."
         }
         $pgEnvMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'postgres'
-        $tmpPgEnv = Write-GmsTransientEnvFile -WorkspaceRoot $WorkspaceRoot -EnvMap $pgEnvMap
+        $tmpPgEnv = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $pgEnvMap
         try {
             $pgImg = [string]$Spec['services']['postgres']['image']
             Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'postgres' -ImageRef $pgImg -EnvFilePath $tmpPgEnv
@@ -775,7 +789,7 @@ function Deploy-GmsDockerCliServices {
 
     # Deploy backend (with transient ACL-protected env-file & staged fallback container)
     $beEnvMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'backend'
-    $tmpBeEnv = Write-GmsTransientEnvFile -WorkspaceRoot $WorkspaceRoot -EnvMap $beEnvMap
+    $tmpBeEnv = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $beEnvMap
     $beName = [string]$Spec['services']['backend']['containerName']
     try {
         [void](Recreate-GmsDockerCliServiceContainer -Context $Context -ServiceName 'backend' -ImageRef $BackendImage -EnvFilePath $tmpBeEnv -HealthTimeoutSec 120)
@@ -903,6 +917,147 @@ function Test-GmsDockerCliHealth {
     }
 }
 
+function Invoke-GmsRecoverySmokeAuthBootstrap {
+    <#
+    .SYNOPSIS
+        Obtains an official recovery smoke access token from the immutable previous release
+        backend image inside an isolated, db-net-only, non-exposed ephemeral container
+        without mounting /app/maintenance or weakening operational maintenance protection.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string]$BackendImageRef,
+        [Parameter(Mandatory = $true)][string]$SmokeOperatorUser,
+        [Parameter(Mandatory = $true)][string]$SmokeOperatorPassword,
+        [Parameter(Mandatory = $false)][int]$StartupTimeoutSeconds = 45
+    )
+
+    $Spec = $Context['Spec']
+    $WorkspaceRoot = [string]$Context['WorkspaceRoot']
+    $EffectiveStateRoot = if ($Context.ContainsKey('StateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Context['StateRoot'])) {
+        [string]$Context['StateRoot']
+    } elseif ($Spec -and $Spec.Contains('stateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Spec['stateRoot'])) {
+        [string]$Spec['stateRoot']
+    } else {
+        $WorkspaceRoot
+    }
+    $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
+    $maintDir = Get-GmsLockDirectory -WorkspaceRoot $EffectiveStateRoot
+    $maintActive = Join-Path -Path $maintDir -ChildPath 'active'
+    $maintFlag = Join-Path -Path $EffectiveStateRoot -ChildPath 'maintenance.flag'
+
+    if (-not ((Test-Path -LiteralPath $maintActive) -or (Test-Path -LiteralPath $maintFlag))) {
+        throw "CRITICAL SECURITY VIOLATION: Recovery auth bootstrap is strictly prohibited when operational maintenance freeze is not active."
+    }
+    if ([string]::IsNullOrWhiteSpace($SmokeOperatorUser) -or [string]::IsNullOrWhiteSpace($SmokeOperatorPassword)) {
+        throw "CRITICAL AUTH BOOTSTRAP FAILURE: Explicit non-empty SMOKE_OPERATOR_USER and SMOKE_OPERATOR_PASSWORD are required."
+    }
+    if ([string]::IsNullOrWhiteSpace($BackendImageRef)) {
+        throw "CRITICAL AUTH BOOTSTRAP FAILURE: Previous stable BackendImageRef is required."
+    }
+
+    $imgCheck = Invoke-GmsDockerCliResult -DockerArgs @('image', 'inspect', '--format', '{{.Id}}', $BackendImageRef) -DockerExecutor $DockerExecutor -TimeoutMs 15000
+    if ($imgCheck.ExitCode -ne 0 -or $imgCheck.Stdout.Trim() -notmatch '^sha256:[a-fA-F0-9]{64}$') {
+        throw "CRITICAL AUTH BOOTSTRAP FAILURE: Verified immutable backend image '$BackendImageRef' is missing locally."
+    }
+
+    [void](Ensure-GmsDockerNetworks -Context $Context)
+
+    $beSvc = $Spec['services']['backend']
+    $beBaseName = [string]$beSvc['containerName']
+    $dbNetName = [string]$Spec['networks']['db-net']['name']
+    $authContainerName = "$beBaseName-recovery-auth-$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))"
+
+    $envMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'backend'
+    $envMap['UPLOAD_DIR'] = '/tmp'
+    $tmpEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $envMap
+
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+
+    try {
+        $runArgs = New-Object System.Collections.Generic.List[string]
+        $runArgs.Add('run')
+        $runArgs.Add('-d')
+        $runArgs.Add('--name'); $runArgs.Add($authContainerName)
+        $runArgs.Add('--network'); $runArgs.Add($dbNetName)
+        $runArgs.Add('--restart'); $runArgs.Add('no')
+        if ($beSvc.Contains('user') -and -not [string]::IsNullOrWhiteSpace([string]$beSvc['user'])) {
+            $runArgs.Add('--user'); $runArgs.Add([string]$beSvc['user'])
+        }
+        if ($beSvc.Contains('securityOpt') -and $beSvc['securityOpt']) {
+            foreach ($so in $beSvc['securityOpt']) { $runArgs.Add('--security-opt'); $runArgs.Add([string]$so) }
+        }
+        if ($beSvc.Contains('capDrop') -and $beSvc['capDrop']) {
+            foreach ($cd in $beSvc['capDrop']) { $runArgs.Add('--cap-drop'); $runArgs.Add([string]$cd) }
+        }
+        $runArgs.Add('--env-file'); $runArgs.Add($tmpEnvFile)
+        $runArgs.Add('--label'); $runArgs.Add('com.gms.managed=true')
+        $runArgs.Add('--label'); $runArgs.Add('com.gms.service=recovery-auth')
+        $runArgs.Add('--label'); $runArgs.Add("com.gms.project=$([string]$Spec['projectName'])")
+        $runArgs.Add('--label'); $runArgs.Add('com.gms.runtimeMode=DockerCli')
+        $runArgs.Add($BackendImageRef)
+        if ($beSvc.Contains('command') -and $beSvc['command']) {
+            foreach ($cmdArg in @($beSvc['command'])) { $runArgs.Add([string]$cmdArg) }
+        }
+
+        $launchRes = Invoke-GmsDockerCliResult -DockerArgs $runArgs.ToArray() -DockerExecutor $DockerExecutor -TimeoutMs 30000
+        if ($launchRes.ExitCode -ne 0) {
+            throw "Failed starting isolated recovery auth container '$authContainerName': $(ConvertTo-GmsRedactedDiagnostic -Text $launchRes.Stderr)"
+        }
+
+        $deadline = (Get-Date).AddSeconds($StartupTimeoutSeconds)
+        [bool]$listenerReady = $false
+        while ((Get-Date) -lt $deadline) {
+            $stateRes = Invoke-GmsDockerCliResult -DockerArgs @('inspect', '--format', '{{.State.Status}}', $authContainerName) -DockerExecutor $DockerExecutor -TimeoutMs 10000
+            $cState = $stateRes.Stdout.Trim()
+            if ($cState -in @('exited', 'dead')) {
+                $logTail = (Invoke-GmsDockerCliResult -DockerArgs @('logs', '--tail', '25', $authContainerName) -DockerExecutor $DockerExecutor -TimeoutMs 10000)
+                throw "Isolated recovery auth container terminated prematurely (state=$cState): $(ConvertTo-GmsRedactedDiagnostic -Text ($logTail.Stdout + "`n" + $logTail.Stderr))"
+            }
+            $probeRes = Invoke-GmsDockerCliResult -DockerArgs @(
+                'exec', $authContainerName, 'node', '-e',
+                "require('http').get('http://127.0.0.1:3001/api/health/liveness',(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))"
+            ) -DockerExecutor $DockerExecutor -TimeoutMs 5000
+            if ($probeRes.ExitCode -eq 0) {
+                $listenerReady = $true
+                break
+            }
+            Start-Sleep -Milliseconds 750
+        }
+        if (-not $listenerReady) {
+            throw "Isolated recovery auth container '$authContainerName' failed to become ready within ${StartupTimeoutSeconds}s."
+        }
+
+        $loginJs = "let b='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>b+=c);process.stdin.on('end',()=>{const h=require('http');const q=h.request({hostname:'127.0.0.1',port:3001,path:'/api/auth/login',method:'POST',headers:{'Content-Type':'application/json','Content-Length':Buffer.byteLength(b)}},(r)=>{let o='';r.setEncoding('utf8');r.on('data',d=>o+=d);r.on('end',()=>{if(r.statusCode!==200){let code='';try{const e=JSON.parse(o);code=e&&e.code?String(e.code):'';}catch{}process.stderr.write('RECOVERY_AUTH_HTTP_'+r.statusCode+(code?':'+code:''));process.exit(2);}try{const j=JSON.parse(o);const t=j&&j.data&&j.data.accessToken;const role=j&&j.data&&j.data.user&&j.data.user.role;if(!j.success||typeof t!=='string'||!t){process.stderr.write('RECOVERY_AUTH_INVALID_RESPONSE');process.exit(3);}process.stdout.write(JSON.stringify({accessToken:t,role:role||''}));process.exit(0);}catch(e){process.stderr.write('RECOVERY_AUTH_PARSE_ERR');process.exit(4);}});});q.on('error',()=>{process.stderr.write('RECOVERY_AUTH_CONN_ERR');process.exit(5);});q.write(b);q.end();});"
+        $loginPayload = (@{ identifier = $SmokeOperatorUser.Trim(); password = $SmokeOperatorPassword } | ConvertTo-Json -Compress) + "`n"
+
+        $authRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $authContainerName, 'node', '-e', $loginJs) -StandardInput $loginPayload -TimeoutMs 25000 -RequireCompleteStandardInput
+        if ($authRes.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($authRes.StdinError)) {
+            throw "Official recovery login against isolated 8050dc6 auth container failed (Exit=$($authRes.ExitCode)): $(ConvertTo-GmsRedactedDiagnostic -Text $authRes.Stderr)"
+        }
+
+        $authOut = $authRes.Stdout.Trim() | ConvertFrom-Json
+        $tok = if ($authOut -and $authOut.PSObject.Properties['accessToken']) { [string]$authOut.accessToken } else { '' }
+        $role = if ($authOut -and $authOut.PSObject.Properties['role']) { [string]$authOut.role } else { '' }
+        $jwtCheck = Test-GmsJwtTokenStructure -Token $tok -MinRemainingSeconds 60
+        if (-not $jwtCheck.Valid) {
+            throw "Recovery auth bootstrap received invalid JWT token ($($jwtCheck.Reason))."
+        }
+
+        return [PSCustomObject]@{
+            AccessToken   = $tok
+            Role          = $role
+            ExpiresAtUtc  = $jwtCheck.ExpiresAtUtc
+            ContainerName = $authContainerName
+        }
+    } finally {
+        [void](Invoke-GmsDockerCliResult -DockerArgs @('rm', '-f', $authContainerName) -DockerExecutor $DockerExecutor -TimeoutMs 15000)
+        if ($tmpEnvFile -and (Test-Path -LiteralPath $tmpEnvFile -PathType Leaf)) {
+            Remove-Item -LiteralPath $tmpEnvFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 Export-ModuleMember -Function @(
     'Set-GmsVerifiedDockerBinary',
     'ConvertTo-GmsUriComponent',
@@ -919,5 +1074,6 @@ Export-ModuleMember -Function @(
     'Invoke-GmsDockerCliMigrator',
     'Recreate-GmsDockerCliServiceContainer',
     'Deploy-GmsDockerCliServices',
-    'Test-GmsDockerCliHealth'
+    'Test-GmsDockerCliHealth',
+    'Invoke-GmsRecoverySmokeAuthBootstrap'
 )

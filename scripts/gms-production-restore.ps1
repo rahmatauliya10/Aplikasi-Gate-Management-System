@@ -764,6 +764,10 @@ if (Test-Path -Path $RecLedgerFile) {
     if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING")) {
         throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state $($recLedger.status) but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
     }
+
+    if ($recLedger.status -eq "VERIFIED" -or $recLedger.dbRestoreExecuted -eq $true) {
+        throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Previous recovery operation [$($recLedger.recoveryOperationId)] already completed live database restore (status: $($recLedger.status), dbRestoreExecuted: $($recLedger.dbRestoreExecuted)) at $($recLedger.updatedAt). A new operation ID [$RecoveryOperationId] cannot execute a duplicate live restoration; use verification-only resume."
+    }
 }
 
 # Verify target container exists and is running
@@ -777,6 +781,7 @@ try {
 if ([string]::IsNullOrWhiteSpace($rawLivePreflight)) {
     throw "HARD FAIL: Live target container [$LiveContainer] is not running or unreachable. Cannot proceed with restore."
 }
+[bool]$LiveDbFingerprintVerified = $false
 
 # Helper for live database queries
 function Exec-LiveDbQuery([string]$sql) {
@@ -857,6 +862,7 @@ if ($InitializeNewEnvironment) {
         throw "HARD FAIL: GMS_RESTORE_ALLOWED is set to '$RestoreAllowedVal' in AppSetting. Restore operation is NOT permitted on live database [$LiveDbName]. Set GMS_RESTORE_ALLOWED = TRUE in target database prior to executing restore. NO DATABASE MUTATION OCCURRED."
     }
 
+    $LiveDbFingerprintVerified = $true
     Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
 }
 
@@ -1492,7 +1498,8 @@ function Invoke-AtomicPostgresRestore {
             }
         }
 
-        Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
+        $LiveDbFingerprintVerified = $true
+    Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
     }
 
     $PreRestoreDbDump = Join-Path -Path $LocalBackupDir -ChildPath "pre_restore_live_db_${TimestampSuffix}.dump"
@@ -1692,6 +1699,9 @@ function Invoke-AtomicPostgresRestore {
     }
 
     # Physical attachment reconciliation on live uploads
+    if ($LiveAttCount -gt 0 -and (-not $AttArchivePath -or -not (Test-Path -Path $AttArchivePath))) {
+        throw "Post-Promotion Live Verification Error: Live database contains $LiveAttCount Attachment record(s), but physical attachment archive is missing. Hard failure enforced."
+    }
     if ($LiveAttCount -gt 0 -and $AttArchivePath) {
         if ($RestoredPhysicalCount -lt $LiveAttCount) {
             throw "Post-Promotion Live Verification Error: Restored physical attachments count ($RestoredPhysicalCount) is less than database attachment records ($LiveAttCount). Hard failure enforced."
@@ -1907,8 +1917,8 @@ function Invoke-AtomicPostgresRestore {
         Write-Log "Ingress traffic stays frozen until post-recovery watchdog, strict smoke probes, and authorized unfreeze are completed." -Level "INFO"
     }
 
-    # Emergency safety reset of GMS_RESTORE_ALLOWED in target database if unhandled failure occurred
-    if (-not [string]::IsNullOrWhiteSpace($LiveContainerId)) {
+    # Emergency safety reset of GMS_RESTORE_ALLOWED in target database if unhandled failure occurred after fingerprint verification
+    if ((-not [string]::IsNullOrWhiteSpace($LiveContainerId)) -or $LiveDbFingerprintVerified) {
         try {
             $resetFinallySql = 'UPDATE "AppSetting" SET value = ''FALSE'' WHERE key = ''GMS_RESTORE_ALLOWED'' OR key = ''RESTORE_ALLOWED''; SELECT value FROM "AppSetting" WHERE key = ''GMS_RESTORE_ALLOWED'' OR key = ''RESTORE_ALLOWED'' LIMIT 1;'
             $resetFinallyArgs = @('exec', '-i')

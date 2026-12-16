@@ -1499,6 +1499,89 @@ try {
     Write-Host "  [FAIL] REL-28 threw unexpected exception: $_" -ForegroundColor Red
 }
 
+# 21. REL-29: Smoke Toolchain, Token Validation, Recovery Resume Plan, & Bootstrap Auth Unit Gates
+$script:TotalTests++
+Write-Host "`n[$script:TotalTests] Testing: [REL-29] Pre-mutation smoke toolchain, JWT validation, exactly-once resume plan, & bootstrap auth flags..." -ForegroundColor Yellow
+try {
+    [bool]$nodeMissingBlocked = $false
+    try {
+        Assert-GmsSmokeToolchainReady -SmokeScriptPath (Join-Path $PSScriptRoot "prod-smoke-readonly.js") -NodeBinaryPath (Join-Path $script:TestFixtureDir "missing-node.exe") | Out-Null
+    } catch {
+        if ($_.ToString() -match "Host Node\.js .* is missing or unreachable|Node\.js binary .* failed") {
+            $nodeMissingBlocked = $true
+        }
+    }
+
+    # Build unsigned structural JWTs ONLY for client-side expiry/shape parser testing (never for backend verification)
+    $b64Url = {
+        param([string]$Text)
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Text)
+        return [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+    }
+    $hdr = & $b64Url (@{ alg = 'HS256'; typ = 'JWT' } | ConvertTo-Json -Compress)
+    $expFuture = [DateTimeOffset]::UtcNow.AddMinutes(30).ToUnixTimeSeconds()
+    $expPast   = [DateTimeOffset]::UtcNow.AddMinutes(-10).ToUnixTimeSeconds()
+    $validShapeTok   = "$hdr.$(& $b64Url (@{ sub = 'u1'; role = 'SECURITY'; exp = $expFuture } | ConvertTo-Json -Compress)).sigplaceholder"
+    $missingRoleTok  = "$hdr.$(& $b64Url (@{ sub = 'u1'; exp = $expFuture } | ConvertTo-Json -Compress)).sigplaceholder"
+    $expiredTok      = "$hdr.$(& $b64Url (@{ sub = 'u1'; role = 'SECURITY'; exp = $expPast } | ConvertTo-Json -Compress)).sigplaceholder"
+
+    $chkMalformed   = Test-GmsJwtTokenStructure -Token "not-a-jwt"
+    $chkMissingRole = Test-GmsJwtTokenStructure -Token $missingRoleTok -MinRemainingSeconds 60
+    $chkExpired     = Test-GmsJwtTokenStructure -Token $expiredTok -MinRemainingSeconds 60
+    $chkValid       = Test-GmsJwtTokenStructure -Token $validShapeTok -MinRemainingSeconds 60
+    [bool]$jwtChecksOk = (-not $chkMalformed.Valid) -and (-not $chkMissingRole.Valid) -and (-not $chkExpired.Valid) -and $chkValid.Valid
+
+    # Resume plan matrix checks
+    $resRoot = Join-Path $script:TestFixtureDir "rel29_resume_state"
+    $resMaint = Join-Path $resRoot "maintenance"
+    New-Item -Path $resMaint -ItemType Directory -Force | Out-Null
+    [string]$opA = "29f12bc441d245da979fa5105ef71cfd"
+    [string]$opB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    # Case A: PREPARED -> FullRecoveryRequired
+    @{ recoveryOperationId = $opA; status = "PREPARED"; dbRestoreExecuted = $false; backupId = "BKP-1" } | ConvertTo-Json | Set-Content (Join-Path $resMaint "recovery-state.json") -Encoding utf8
+    $planPrepared = Resolve-GmsRecoveryResumePlan -WorkspaceRoot $resRoot -OperationId $opA -RequireDbRollback $true
+    [bool]$prepOk = ($planPrepared.Mode -eq 'FullRecovery' -and -not $planPrepared.SkipDatabaseRestore)
+
+    # Case B: VERIFIED + matching opA -> VerificationOnlyResume
+    @{ recoveryOperationId = $opA; status = "VERIFIED"; dbRestoreExecuted = $true; backupId = "BKP-1"; dbRestoreVerifiedAtUtc = "2026-12-16T03:00:00Z" } | ConvertTo-Json | Set-Content (Join-Path $resMaint "recovery-state.json") -Encoding utf8
+    $planResume = Resolve-GmsRecoveryResumePlan -WorkspaceRoot $resRoot -OperationId $opA -RequireDbRollback $true
+    [bool]$resumeOk = ($planResume.Mode -eq 'VerificationOnlyResume' -and $planResume.SkipDatabaseRestore -eq $true)
+
+    # Case C: VERIFIED + mismatched opB -> Fail closed (no duplicate restore!)
+    [bool]$mismatchBlocked = $false
+    try {
+        Resolve-GmsRecoveryResumePlan -WorkspaceRoot $resRoot -OperationId $opB -RequireDbRollback $true | Out-Null
+    } catch {
+        if ($_.ToString() -match "Duplicate live restoration prevented|Duplicate recovery restore blocked") { $mismatchBlocked = $true }
+    }
+
+    # Case D: RESTORING -> Ambiguous fail closed
+    @{ recoveryOperationId = $opA; status = "RESTORING"; dbRestoreExecuted = $false } | ConvertTo-Json | Set-Content (Join-Path $resMaint "recovery-state.json") -Encoding utf8
+    [bool]$restoringBlocked = $false
+    try {
+        Resolve-GmsRecoveryResumePlan -WorkspaceRoot $resRoot -OperationId $opA -RequireDbRollback $true | Out-Null
+    } catch {
+        if ($_.ToString() -match "ambiguous/unverified state \[RESTORING\]|ambiguous state RESTORING") { $restoringBlocked = $true }
+    }
+
+    # Case E: Deploy must reject -AllowRecoveryAuthBootstrap
+    [string]$updateScriptPath = Join-Path $PSScriptRoot "Update-GMS.ps1"
+    $updRes = Invoke-GmsNativeProcess -FilePath (Get-Process -Id $PID).Path -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap') -TimeoutMs 15000
+    [bool]$deployBootstrapBlocked = ($updRes.ExitCode -ne 0 -and ($updRes.Stdout + $updRes.Stderr) -match "strictly prohibited during -Action Deploy|permitted only for authorized -Action Recover")
+
+    if ($nodeMissingBlocked -and $jwtChecksOk -and $prepOk -and $resumeOk -and $mismatchBlocked -and $restoringBlocked -and $deployBootstrapBlocked) {
+        $script:PassedTests++
+        Write-Host "  [PASS] Pre-mutation toolchain, JWT structure, resume state machine, and Update-GMS auth bootstrap scoping verified." -ForegroundColor Green
+    } else {
+        $script:FailedTests++
+        Write-Host "  [FAIL] REL-29 failed! node=$nodeMissingBlocked jwt=$jwtChecksOk (mal=$($chkMalformed.Valid), missRole=$($chkMissingRole.Valid), exp=$($chkExpired.Valid), valid=$($chkValid.Valid) reason='$($chkValid.Reason)') prep=$prepOk resume=$resumeOk mismatch=$mismatchBlocked restoring=$restoringBlocked deployBoot=$deployBootstrapBlocked" -ForegroundColor Red
+    }
+} catch {
+    $script:FailedTests++
+    Write-Host "  [FAIL] REL-29 threw unexpected exception: $_" -ForegroundColor Red
+}
+
 Write-Host "`n==============================================================================" -ForegroundColor Cyan
 Write-Host "CLI Syntax & Regression Matrix Verification Summary:" -ForegroundColor Cyan
 Write-Host "  Total:   $TotalTests" -ForegroundColor Cyan
