@@ -1156,12 +1156,21 @@ function Invoke-AtomicPostgresRestore {
     $stgRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $StagingContainer, '-p', "127.0.0.1:${StagingPort}:5432", '-e', "POSTGRES_USER=$PgUser", '-e', "POSTGRES_PASSWORD=$PgPass", '-e', "POSTGRES_DB=$StagingDbName", '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', $stagingImg.Ref) -TimeoutMs 30000
     if ($stgRunRes.ExitCode -ne 0) { throw "Failed launching isolated PostgreSQL staging container: $(ConvertTo-GmsRedactedDiagnostic -Text $stgRunRes.Stderr)" }
 
-    # Wait for PostgreSQL container readiness
+    # Wait for PostgreSQL container readiness (require 2 consecutive SELECT 1 passes to avoid entrypoint initdb restart race)
     [bool]$ready = $false
+    [int]$consecutiveReady = 0
     for ($i = 0; $i -lt 30; $i++) {
         Start-Sleep -Seconds 1
-        $pgReadyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $StagingContainer, 'pg_isready', '-U', $PgUser, '-d', $StagingDbName) -TimeoutMs 10000
-        if ($pgReadyRes.ExitCode -eq 0) { $ready = $true; break }
+        $pgReadyArgs = @('exec')
+        if ($PgPass) { $pgReadyArgs += @('-e', "PGPASSWORD=$PgPass") }
+        $pgReadyArgs += @($StagingContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $StagingDbName, '-c', 'SELECT 1;')
+        $pgReadyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $pgReadyArgs -TimeoutMs 10000
+        if ($pgReadyRes.ExitCode -eq 0 -and $pgReadyRes.Stdout.Trim() -eq '1') {
+            $consecutiveReady++
+            if ($consecutiveReady -ge 2) { $ready = $true; break }
+        } else {
+            $consecutiveReady = 0
+        }
     }
     if (-not $ready) { throw "Staging PostgreSQL container failed to become ready within 30s." }
 
