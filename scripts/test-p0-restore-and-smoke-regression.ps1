@@ -89,6 +89,27 @@ function Get-FreeLoopbackPort {
     return [int]$port
 }
 
+function Wait-PostgresContainerReady {
+    param(
+        [string]$Container,
+        [string]$User,
+        [string]$Pass,
+        [string]$DbName
+    )
+    [int]$consecutive = 0
+    for ($i = 0; $i -lt 30; $i++) {
+        Start-Sleep -Seconds 1
+        $r = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$Pass", $Container, 'psql', '-t', '-A', '-U', $User, '-d', $DbName, '-c', 'SELECT 1;') -TimeoutMs 10000
+        if ($r.ExitCode -eq 0 -and $r.Stdout.Trim() -eq '1') {
+            $consecutive++
+            if ($consecutive -ge 2) { return }
+        } else {
+            $consecutive = 0
+        }
+    }
+    throw "Container [$Container] did not become stably ready within 30s."
+}
+
 function Resolve-OrPullTestImage {
     param([string[]]$Candidates)
     foreach ($img in $Candidates) {
@@ -213,13 +234,7 @@ try {
     if ($rLive.ExitCode -ne 0) { throw "Failed starting live PG15 container: $($rLive.Stderr)" }
 
     foreach ($cWait in @($srcContainer, $liveContainer)) {
-        [bool]$ready = $false
-        for ($i = 0; $i -lt 30; $i++) {
-            Start-Sleep -Seconds 1
-            $pr = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $cWait, 'pg_isready', '-U', $pgUser, '-d', $dbName) -TimeoutMs 10000
-            if ($pr.ExitCode -eq 0) { $ready = $true; break }
-        }
-        if (-not $ready) { throw "Container [$cWait] did not become ready within 30s." }
+        Wait-PostgresContainerReady -Container $cWait -User $pgUser -Pass $pgPass -DbName $dbName
     }
 
     $schemaSql = @"
@@ -420,10 +435,7 @@ CREATE TRIGGER trg_fail_p2 AFTER INSERT ON "BadTriggerTarget" FOR EACH ROW EXECU
     $badSrcContainer = "gms-p0-badsrc-$runTag"
     $rBadSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $badSrcContainer, '--label', 'gms.test.fixture=true', '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pg15Img) -TimeoutMs 30000
     if ($rBadSrc.ExitCode -ne 0) { throw "Failed starting bad-src container: $($rBadSrc.Stderr)" }
-    for ($i = 0; $i -lt 30; $i++) {
-        Start-Sleep -Seconds 1
-        if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $badSrcContainer, 'pg_isready', '-U', $pgUser, '-d', $dbName) -TimeoutMs 10000).ExitCode -eq 0) { break }
-    }
+    Wait-PostgresContainerReady -Container $badSrcContainer -User $pgUser -Pass $pgPass -DbName $dbName
     $badMvSql = @"
 $schemaSql
 INSERT INTO "AppSetting" ("id", "key", "value") VALUES
@@ -435,11 +447,13 @@ INSERT INTO "Transaction" ("id", "code", "notes") VALUES ('tx-1', 'GSP/1', 'ok')
 INSERT INTO "ActivityLog" ("id", "action") VALUES ('a-1', 'SEEDED'), ('a-2', 'EXTRA');
 CREATE MATERIALIZED VIEW mv_fail_phase2 AS SELECT 1 / (COUNT(*) - 1) AS ratio FROM "ActivityLog" WITH DATA;
 "@
-    $null = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', '-e', "PGPASSWORD=$pgPass", $badSrcContainer, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', $pgUser, '-d', $dbName) -StandardInput ($badMvSql + "`n") -TimeoutMs 30000 -RequireCompleteStandardInput
-    # Delete a-2 and do NOT refresh MV yet, or dump WITH 1 row so source succeeds creation, then update? Wait: COUNT(*)=2 -> 2-1=1 succeeds! If we delete a-2 WITH NO DATA or create a 2nd row AFTER WITH DATA -> COUNT(*)=1 would have succeeded on CREATE MV, wait: on source, insert 2 rows (`a-1`,`a-2`) so CREATE MV (2-1=1) succeeds! No: if we want REFRESH MV in pg_dump to fail with division by zero: start with 2 rows (`COUNT(*)=2`, valid!), create MV WITH DATA, THEN delete `'a-2'` -> NOW `COUNT(*)=1` (1-1=0 -> DIVIDE BY ZERO on `REFRESH MATERIALIZED VIEW` inside restore!). Genius!
+    $seedBadRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', '-e', "PGPASSWORD=$pgPass", $badSrcContainer, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', $pgUser, '-d', $dbName) -StandardInput ($badMvSql + "`n") -TimeoutMs 30000 -RequireCompleteStandardInput
+    if ($seedBadRes.ExitCode -ne 0) { throw "Failed seeding bad-src DB: $($seedBadRes.Stderr)" }
     $delSql = 'DELETE FROM "ActivityLog" WHERE id = ''a-2'';'
-    $null = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', '-e', "PGPASSWORD=$pgPass", $badSrcContainer, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', $pgUser, '-d', $dbName) -StandardInput ($delSql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+    $delRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', '-e', "PGPASSWORD=$pgPass", $badSrcContainer, 'psql', '-v', 'ON_ERROR_STOP=1', '-U', $pgUser, '-d', $dbName) -StandardInput ($delSql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+    if ($delRes.ExitCode -ne 0) { throw "Failed deleting row in bad-src DB: $($delRes.Stderr)" }
     $badDumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $badSrcContainer, 'pg_dump', '-U', $pgUser, '-d', $dbName, '-F', 'c', '-f', "/tmp/$badDumpName") -TimeoutMs 30000
+    if ($badDumpRes.ExitCode -ne 0) { throw "Failed dumping bad-src DB: $($badDumpRes.Stderr)" }
     $null = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${badSrcContainer}:/tmp/$badDumpName", $badDumpPath) -TimeoutMs 15000
     [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $badSrcContainer) -TimeoutMs 15000)
 
