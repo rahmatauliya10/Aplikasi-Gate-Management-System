@@ -1461,6 +1461,44 @@ try {
     Write-Host "  [FAIL] REL-27 threw unexpected exception: $_" -ForegroundColor Red
 }
 
+# 20. REL-28: P0-01 Safe Stage Metadata Update & Zero Raw Docker/Sed Escaping Regression
+$script:TotalTests++
+Write-Host "`n[$script:TotalTests] Testing: [REL-28] Safe Set-GmsRestoreStageMetaStatus & zero sed-i / raw docker calls in gms-production-restore.ps1..." -ForegroundColor Yellow
+try {
+    [string]$restoreScriptPath = Join-Path $PSScriptRoot "gms-production-restore.ps1"
+    [string]$restoreContent = Get-Content -LiteralPath $restoreScriptPath -Raw
+    [bool]$hasNoSed = ($restoreContent -notmatch '\bsed\s+-i\b')
+    [bool]$hasNoRawDocker = ($restoreContent -notmatch '(?m)&\s*docker\b')
+
+    . $restoreScriptPath -ExportFunctionsOnly
+    [string]$capturedScript = ""
+    [string]$capturedJson = ""
+    $mockMetaExec = {
+        param($c, $dir, $metaFile, $jsonBody)
+        $script:capturedMetaContainer = $c
+        $script:capturedMetaDir = $dir
+        $script:capturedMetaFile = $metaFile
+        $script:capturedMetaJson = $jsonBody
+        $global:LASTEXITCODE = 0
+        return ""
+    }
+    $metaRes = Set-GmsRestoreStageMetaStatus -Container "test-pg15" -StageDir "/tmp/gms_restore_test" -MetaFile "/tmp/gms_restore_test/stage.meta.json" -Status "COMPLETED" -OperationId "op-p0-01" -StageUniqueId "abc12345" -CreatedAt "2026-12-16T01:00:00.000Z" -OwnerPid 4242 -CommandExecutor $mockMetaExec
+    $parsedMeta = $script:capturedMetaJson | ConvertFrom-Json
+    [string]$parsedCreatedIso = ([datetimeoffset]$parsedMeta.createdAt).UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+    [bool]$metaOk = ($metaRes.Success -and $parsedMeta.status -eq "COMPLETED" -and $parsedMeta.operationId -eq "op-p0-01" -and $parsedMeta.stageUniqueId -eq "abc12345" -and $parsedCreatedIso -eq "2026-12-16T01:00:00.000Z" -and $parsedMeta.pid -eq 4242)
+
+    if ($hasNoSed -and $hasNoRawDocker -and $metaOk) {
+        $script:PassedTests++
+        Write-Host "  [PASS] Stage metadata update eliminates sed/nested quoting and all docker calls use Invoke-GmsNativeProcess." -ForegroundColor Green
+    } else {
+        $script:FailedTests++
+        Write-Host "  [FAIL] REL-28 failed! hasNoSed=$hasNoSed, hasNoRawDocker=$hasNoRawDocker, metaOk=$metaOk" -ForegroundColor Red
+    }
+} catch {
+    $script:FailedTests++
+    Write-Host "  [FAIL] REL-28 threw unexpected exception: $_" -ForegroundColor Red
+}
+
 Write-Host "`n==============================================================================" -ForegroundColor Cyan
 Write-Host "CLI Syntax & Regression Matrix Verification Summary:" -ForegroundColor Cyan
 Write-Host "  Total:   $TotalTests" -ForegroundColor Cyan

@@ -24,8 +24,12 @@ const fs = require('fs');
 const path = require('path');
 const { URL } = require('url');
 
-const API_BASE_URL = process.env.PROD_API_URL || process.env.API_BASE_URL || 'http://localhost:3001';
-const FRONTEND_BASE_URL = process.env.PROD_FRONTEND_URL || 'http://localhost:8081';
+function normalizeBaseUrl(rawUrl) {
+  return String(rawUrl || '').trim().replace(/\/+$/, '');
+}
+
+const API_BASE_URL = normalizeBaseUrl(process.env.PROD_API_URL || process.env.API_BASE_URL || 'http://localhost:3001');
+const FRONTEND_BASE_URL = normalizeBaseUrl(process.env.PROD_FRONTEND_URL || 'http://localhost:8081');
 const OFFICIAL_CORS_ORIGIN = (process.env.CORS_ORIGIN || 'http://localhost:8081').split(',')[0].trim();
 
 const SMOKE_TOKEN = process.env.SMOKE_ACCESS_TOKEN || '';
@@ -43,6 +47,16 @@ function sanitize(str) {
     out = out.split(SMOKE_TOKEN).join('***REDACTED_TOKEN***');
   }
   return out.replace(/Bearer\s+[A-Za-z0-9\-_\.]+/gi, 'Bearer ***REDACTED***');
+}
+
+function assertHttpOk(res, contextLabel) {
+  if (res.statusCode >= 300 && res.statusCode < 400) {
+    const location = res.headers && res.headers.location ? ` -> Location: ${res.headers.location}` : '';
+    throw new Error(`Expected HTTP 200 for ${contextLabel}, received HTTP ${res.statusCode} redirect${location} (HTTP redirects are rejected; canonical endpoint required)`);
+  }
+  if (res.statusCode !== 200) {
+    throw new Error(`Expected HTTP 200 for ${contextLabel}, received HTTP ${res.statusCode}`);
+  }
 }
 
 function log(msg, level = 'INFO') {
@@ -141,11 +155,14 @@ async function run() {
   log(`Strict Auth Gate:    ${STRICT_AUTH}`);
   log('==============================================================================\n');
 
-  // 1. API Root Probe (Required)
+  // 1. API Root Probe (Required - Canonical Trailing-Slash Route Index)
   await recordCheck('API Hello & Route Index', async () => {
-    const res = await makeRequest(`${API_BASE_URL}/api`);
-    if (res.statusCode !== 200) {
-      throw new Error(`Expected HTTP 200, received HTTP ${res.statusCode}`);
+    const canonicalApiRoot = `${API_BASE_URL}/api/`;
+    const res = await makeRequest(canonicalApiRoot);
+    assertHttpOk(res, 'GET /api/');
+    const contentType = String(res.headers['content-type'] || '');
+    if (contentType && !contentType.toLowerCase().includes('application/json')) {
+      throw new Error(`Expected application/json for GET /api/, received Content-Type '${contentType}'`);
     }
     let json;
     try {
@@ -153,18 +170,33 @@ async function run() {
     } catch {
       throw new Error('API root response is not valid JSON');
     }
-    if (!json.success) {
+    if (!json || typeof json !== 'object' || Array.isArray(json)) {
+      throw new Error('API root response payload must be a JSON object');
+    }
+    if (json.success !== true) {
       throw new Error('API index payload did not return success: true');
     }
-    return 'API root responsive and returning documentation paths';
+    if (typeof json.message !== 'string' || !json.message.trim()) {
+      throw new Error('API index payload is missing a non-empty message string');
+    }
+    const expectedRoutes = {
+      health: '/api/health',
+      liveness: '/api/health/liveness',
+      readiness: '/api/health/readiness',
+      dependencies: '/api/health/dependencies',
+    };
+    for (const [key, expectedPath] of Object.entries(expectedRoutes)) {
+      if (json[key] !== expectedPath) {
+        throw new Error(`API index contract mismatch for '${key}': expected '${expectedPath}', got '${json[key]}'`);
+      }
+    }
+    return 'Canonical GET /api/ responsive with HTTP 200 and verified API route index contract';
   }, { isRequired: true });
 
   // 2. Liveness Probe (Required)
   await recordCheck('API Liveness Probe', async () => {
     const res = await makeRequest(`${API_BASE_URL}/api/health/liveness`);
-    if (res.statusCode !== 200) {
-      throw new Error(`Expected HTTP 200, received HTTP ${res.statusCode}`);
-    }
+    assertHttpOk(res, 'GET /api/health/liveness');
     const json = JSON.parse(res.body);
     if (json.data?.status !== 'ok') {
       throw new Error(`Liveness status not ok: ${JSON.stringify(json)}`);
@@ -175,9 +207,7 @@ async function run() {
   // 3. Readiness Probe (Required)
   await recordCheck('API Readiness Probe (Database & Storage)', async () => {
     const res = await makeRequest(`${API_BASE_URL}/api/health/readiness`);
-    if (res.statusCode !== 200) {
-      throw new Error(`Expected HTTP 200, received HTTP ${res.statusCode}`);
-    }
+    assertHttpOk(res, 'GET /api/health/readiness');
     const json = JSON.parse(res.body);
     if (json.data?.database !== 'ok') {
       throw new Error(`Database readiness check failed: status=${json.data?.database}`);
@@ -191,9 +221,7 @@ async function run() {
   // 4. Dependencies Probe (Required - Rejects DEGRADED Database)
   await recordCheck('API Dependencies Probe (Database & NAS)', async () => {
     const res = await makeRequest(`${API_BASE_URL}/api/health/dependencies`);
-    if (res.statusCode !== 200) {
-      throw new Error(`Expected HTTP 200, received HTTP ${res.statusCode}`);
-    }
+    assertHttpOk(res, 'GET /api/health/dependencies');
     const json = JSON.parse(res.body);
     const dbStatus = json.data?.database;
     const nasStatus = json.data?.nasBackupDirectory;
@@ -212,10 +240,8 @@ async function run() {
 
   // 5. Frontend Route & Content-Type Probe (Required - FAIL-CLOSED)
   await recordCheck('Frontend Route & HTML Document Structure', async () => {
-    const res = await makeRequest(FRONTEND_BASE_URL);
-    if (res.statusCode !== 200) {
-      throw new Error(`Frontend returned HTTP ${res.statusCode} (expected HTTP 200)`);
-    }
+    const res = await makeRequest(`${FRONTEND_BASE_URL}/`);
+    assertHttpOk(res, 'GET / (frontend)');
     const contentType = res.headers['content-type'] || '';
     if (!contentType.includes('text/html')) {
       throw new Error(`Frontend returned invalid Content-Type: '${contentType}' (expected text/html)`);
@@ -290,9 +316,7 @@ async function run() {
       const res = await makeRequest(`${API_BASE_URL}/api/auth/me`, {
         headers: { Authorization: `Bearer ${SMOKE_TOKEN}` },
       });
-      if (res.statusCode !== 200) {
-        throw new Error(`Authenticated GET /api/auth/me returned HTTP ${res.statusCode}`);
-      }
+      assertHttpOk(res, 'GET /api/auth/me');
       let meJson;
       try {
         meJson = JSON.parse(res.body);
@@ -337,9 +361,7 @@ async function run() {
       const res = await makeRequest(`${API_BASE_URL}/api/transactions/active`, {
         headers: { Authorization: `Bearer ${SMOKE_TOKEN}` },
       });
-      if (res.statusCode !== 200) {
-        throw new Error(`Authenticated GET /api/transactions/active returned HTTP ${res.statusCode}`);
-      }
+      assertHttpOk(res, 'GET /api/transactions/active');
       let txJson;
       try {
         txJson = JSON.parse(res.body);

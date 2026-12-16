@@ -80,8 +80,20 @@ async function runTests() {
   const defaultApiHandler = (req, res) => {
     const url = req.url || '';
     if (url === '/api') {
+      res.writeHead(301, { Location: '/api/' });
+      return res.end();
+    }
+    if (url === '/api/') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      return res.end(JSON.stringify({ success: true, message: 'GMS API' }));
+      return res.end(JSON.stringify({
+        success: true,
+        message: 'Welcome to Gate Management System API',
+        documentation: '/api/docs',
+        health: '/api/health',
+        liveness: '/api/health/liveness',
+        readiness: '/api/health/readiness',
+        dependencies: '/api/health/dependencies',
+      }));
     }
     if (url === '/api/health/liveness') {
       if (req.method === 'OPTIONS') {
@@ -147,7 +159,7 @@ async function runTests() {
     await closeServer(apiServer);
     await closeServer(frontendServer);
 
-    if (result.status === 1 && result.stdout.includes('Frontend returned HTTP 500')) {
+    if (result.status === 1 && result.stdout.includes('Frontend Route & HTML Document Structure') && result.stdout.includes('HTTP 500')) {
       console.log('  [PASS] Smoke test strictly exited 1 upon Frontend HTTP 500.\n');
     } else {
       console.error(`  [FAIL] Expected exit 1 and frontend 500 error, got code: ${result.status}\nOutput: ${result.stdout}`);
@@ -336,9 +348,63 @@ async function runTests() {
     }
   }
 
+  // ----------------------------------------------------------------------------
+  // Case 10: HTTP 301 Redirect Rejection on Canonical API Endpoint MUST exit 1
+  // ----------------------------------------------------------------------------
+  {
+    console.log('Test 10: Fail-Closed - HTTP 301 redirect on /api/ MUST be rejected with exit 1...');
+    const redirectHandler = (req, res) => {
+      if ((req.url || '') === '/api/') {
+        res.writeHead(301, { Location: 'https://redirected.example.com/api/' });
+        return res.end();
+      }
+      return defaultApiHandler(req, res);
+    };
+    const apiServer = await createMockServer(redirectHandler, 9091);
+    const frontendServer = await createMockServer(defaultFrontendHandler, 9092);
+
+    const result = await runSmokeSubprocess({ SMOKE_ACCESS_TOKEN: 'valid_token_123', PROD_API_URL: 'http://127.0.0.1:9091/' }, ['--require-passed']);
+    await closeServer(apiServer);
+    await closeServer(frontendServer);
+
+    if (result.status === 1 && result.stdout.includes('HTTP 301 redirect')) {
+      console.log('  [PASS] Smoke test explicitly rejected HTTP 301 redirect and normalized trailing slash on base URL.\n');
+    } else {
+      console.error(`  [FAIL] Expected exit 1 rejecting HTTP 301 redirect, got code: ${result.status}\nOutput: ${result.stdout}`);
+      testFailures++;
+    }
+  }
+
+  // ----------------------------------------------------------------------------
+  // Case 11: Invalid /api/ Route Contract MUST exit 1
+  // ----------------------------------------------------------------------------
+  {
+    console.log('Test 11: Fail-Closed - Incomplete /api/ contract payload MUST fail Check 1 and exit 1...');
+    const badContractHandler = (req, res) => {
+      if ((req.url || '') === '/api/') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        return res.end(JSON.stringify({ success: true, message: 'GMS API' }));
+      }
+      return defaultApiHandler(req, res);
+    };
+    const apiServer = await createMockServer(badContractHandler, 9091);
+    const frontendServer = await createMockServer(defaultFrontendHandler, 9092);
+
+    const result = await runSmokeSubprocess({ SMOKE_ACCESS_TOKEN: 'valid_token_123' });
+    await closeServer(apiServer);
+    await closeServer(frontendServer);
+
+    if (result.status === 1 && result.stdout.includes('contract mismatch')) {
+      console.log('  [PASS] Smoke test strictly rejected incomplete /api/ contract payload.\n');
+    } else {
+      console.error(`  [FAIL] Expected exit 1 for incomplete /api/ contract, got code: ${result.status}\nOutput: ${result.stdout}`);
+      testFailures++;
+    }
+  }
+
   console.log('==============================================================================');
   if (testFailures === 0) {
-    console.log('SUCCESS: All 9 mock smoke test negative & positive scenarios PASSED!');
+    console.log('SUCCESS: All 11 mock smoke test negative & positive scenarios PASSED!');
     console.log('==============================================================================\n');
     process.exit(0);
   } else {
