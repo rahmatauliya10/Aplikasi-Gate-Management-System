@@ -171,7 +171,7 @@ function Invoke-RecoveryChildPs {
 
 function ConvertTo-PlainText {
     param([string]$Text = "")
-    return ((($Text -replace '\x1b\[[0-9;]*[A-Za-z]', '') -replace '\s+', ' ').Trim())
+    return (((($Text -replace '\x1b\[[0-9;]*[A-Za-z]', '') -replace '[\r\n]+\s*\|\s*', ' ') -replace '\s+', ' ').Trim())
 }
 
 function ConvertTo-Base64Url {

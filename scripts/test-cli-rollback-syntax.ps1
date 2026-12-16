@@ -1574,7 +1574,7 @@ try {
         @('-NoProfile', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap')
     }
     $updRes = Invoke-GmsNativeProcess -FilePath $PsExe -ArgumentList $updPsArgs -TimeoutMs 15000
-    $updNormOut = (($updRes.Stdout + ' ' + $updRes.Stderr) -replace '\x1b\[[0-9;]*[A-Za-z]', '' -replace '\s+', ' ').Trim()
+    $updNormOut = (((($updRes.Stdout + "`n" + $updRes.Stderr) -replace '\x1b\[[0-9;]*[A-Za-z]', '') -replace '[\r\n]+\s*\|\s*', ' ') -replace '\s+', ' ').Trim()
     [bool]$deployBootstrapBlocked = ($updRes.ExitCode -ne 0 -and $updNormOut -match "strictly prohibited during -Action Deploy|permitted only for authorized -Action Recover")
 
     if ($nodeMissingBlocked -and $jwtChecksOk -and $prepOk -and $resumeOk -and $mismatchBlocked -and $restoringBlocked -and $deployBootstrapBlocked) {
