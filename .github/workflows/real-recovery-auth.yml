@@ -1,0 +1,27 @@
+name: Real recovery authentication integration
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+permissions:
+  contents: read
+  packages: read
+jobs:
+  real-recovery-auth:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Pull approved immutable test images (pre-test CI setup)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -Eeuo pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker pull "ghcr.io/rahmatauliya10/gms-backend@sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c"
+          docker pull "postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d"
+      - name: Exercise historical release against isolated PostgreSQL 15
+        shell: pwsh
+        run: ./scripts/test-real-recovery-auth.ps1

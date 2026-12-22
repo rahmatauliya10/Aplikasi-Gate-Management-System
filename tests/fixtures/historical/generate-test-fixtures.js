@@ -5,7 +5,7 @@
  * companion physical attachment archive, and companion manifest with exact SHA-256 hashes.
  *
  * This ensures that during CI rehearsal, running `prisma migrate deploy` tests upgrading
- * the schema and data from migration 6 to migration 18 on real historical data.
+ * the schema and data from migration 6 to the current migration head on real historical data.
  */
 
 const { execSync } = require('child_process');
@@ -335,7 +335,7 @@ async function main() {
     backupId: 'BKP-HISTORICAL-REHEARSAL-FIXTURE',
     sourceVersion: '0.5.0-historical',
     sourceMigrationCount: HISTORICAL_MIGRATIONS.length,
-    targetMigrationCount: 19,
+    targetMigrationCount: fs.readdirSync(migrationsBaseDir).filter(name => fs.existsSync(path.join(migrationsBaseDir, name, 'migration.sql'))).length,
     sourceMigrations: HISTORICAL_MIGRATIONS,
     createdAt: new Date().toISOString(),
     artifacts: {

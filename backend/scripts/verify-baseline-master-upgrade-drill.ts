@@ -53,8 +53,8 @@ async function main() {
 
   // Step 1: Create fresh isolated drill database
   console.log(`[Step 1/5] Creating isolated drill database: ${DRILL_DB_NAME}...`);
-  execSync(`docker exec -i gate-system-postgres psql -U postgres -d postgres -c "DROP DATABASE IF EXISTS \\"${DRILL_DB_NAME}\\";"`, { encoding: 'utf8' });
-  execSync(`docker exec -i gate-system-postgres psql -U postgres -d postgres -c "CREATE DATABASE \\"${DRILL_DB_NAME}\\";"`, { encoding: 'utf8' });
+  execSync(`docker exec -i gate-system-postgres psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "DROP DATABASE IF EXISTS \\"${DRILL_DB_NAME}\\";"`, { encoding: 'utf8' });
+  execSync(`docker exec -i gate-system-postgres psql -v ON_ERROR_STOP=1 -U postgres -d postgres -c "CREATE DATABASE \\"${DRILL_DB_NAME}\\";"`, { encoding: 'utf8' });
   console.log(`  ✓ Database "${DRILL_DB_NAME}" created successfully.\n`);
 
   // Step 2: Apply Baseline Master Migrations (1..20)
@@ -73,7 +73,7 @@ async function main() {
       "applied_steps_count" INTEGER NOT NULL DEFAULT 0
     );
   `;
-  execSync(`docker exec -i gate-system-postgres psql -U postgres -d ${DRILL_DB_NAME}`, {
+  execSync(`docker exec -i gate-system-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${DRILL_DB_NAME}`, {
     input: initMigrationTableSql,
     encoding: 'utf8',
   });
@@ -89,7 +89,7 @@ async function main() {
     const checksum = crypto.createHash('sha256').update(sqlContent).digest('hex');
 
     // Execute migration SQL via psql
-    execSync(`docker exec -i gate-system-postgres psql -U postgres -d ${DRILL_DB_NAME}`, {
+    execSync(`docker exec -i gate-system-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${DRILL_DB_NAME}`, {
       input: sqlContent,
       encoding: 'utf8',
     });
@@ -97,7 +97,7 @@ async function main() {
     // Record migration in _prisma_migrations
     const recordSql = `INSERT INTO "_prisma_migrations" (id, checksum, finished_at, migration_name, applied_steps_count)
        VALUES ('${crypto.randomUUID()}', '${checksum}', now(), '${migName}', 1);`;
-    execSync(`docker exec -i gate-system-postgres psql -U postgres -d ${DRILL_DB_NAME}`, {
+    execSync(`docker exec -i gate-system-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${DRILL_DB_NAME}`, {
       input: recordSql,
       encoding: 'utf8',
     });
@@ -130,7 +130,7 @@ async function main() {
     INSERT INTO "AppSetting" (id, key, value, "createdAt", "updatedAt")
     VALUES ('set-001', 'SYS_VERSION', '1.0.0-baseline', now(), now());
   `;
-  execSync(`docker exec -i gate-system-postgres psql -U postgres -d ${DRILL_DB_NAME}`, {
+  execSync(`docker exec -i gate-system-postgres psql -v ON_ERROR_STOP=1 -U postgres -d ${DRILL_DB_NAME}`, {
     input: seedSql,
     encoding: 'utf8',
   });
@@ -175,12 +175,14 @@ async function main() {
 
   const migrationRows: any = await verifyPrisma.$queryRawUnsafe(`
     SELECT migration_name, finished_at, applied_steps_count 
-    FROM "_prisma_migrations" 
+    FROM "_prisma_migrations"
+    WHERE finished_at IS NOT NULL AND rolled_back_at IS NULL
     ORDER BY started_at ASC;
   `);
-  console.log(`  ✓ Total migrations recorded in history: ${migrationRows.length}/22`);
-  if (migrationRows.length !== 22) {
-    throw new Error(`Expected exactly 22 migrations applied, found: ${migrationRows.length}`);
+  const expected = fs.readdirSync(migrationsDir).filter(name => fs.existsSync(path.join(migrationsDir, name, 'migration.sql'))).sort();
+  const applied = migrationRows.map((row: { migration_name: string }) => row.migration_name).sort();
+  if (JSON.stringify(applied) !== JSON.stringify(expected)) {
+    throw new Error('Completed migration history differs from checked-in migration files');
   }
 
   // Cryptographic Checksum Verification of all 20 Baseline Migrations against Master files

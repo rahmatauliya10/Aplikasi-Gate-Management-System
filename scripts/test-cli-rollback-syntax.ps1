@@ -38,7 +38,7 @@ function Run-DeployScript {
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $PsExe
         # Escape arguments cleanly
-        $escapedArgs = @("-ExecutionPolicy", "Bypass", "-File", "`"$DeployScript`"")
+        $escapedArgs = @("-NoProfile", "-File", "`"$DeployScript`"")
         foreach ($arg in $ScriptArguments) {
             if ($arg -match '\s') {
                 $escapedArgs += "`"$arg`""
@@ -1568,11 +1568,7 @@ try {
     # Case E: Deploy must reject -AllowRecoveryAuthBootstrap
     [string]$updateScriptPath = Join-Path $PSScriptRoot "Update-GMS.ps1"
     $isWinHost = ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT)
-    $updPsArgs = if ($isWinHost) {
-        @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap')
-    } else {
-        @('-NoProfile', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap')
-    }
+    $updPsArgs = @('-NoProfile', '-File', $updateScriptPath, '-Action', 'Deploy', '-AllowRecoveryAuthBootstrap')
     $updRes = Invoke-GmsNativeProcess -FilePath $PsExe -ArgumentList $updPsArgs -TimeoutMs 15000
     $updNormOut = (((($updRes.Stdout + "`n" + $updRes.Stderr) -replace '\x1b\[[0-9;]*[A-Za-z]', '') -replace '[\r\n]+\s*\|\s*', ' ') -replace '\s+', ' ').Trim()
     [bool]$deployBootstrapBlocked = ($updRes.ExitCode -ne 0 -and $updNormOut -match "strictly prohibited during -Action Deploy|permitted only for authorized -Action Recover")

@@ -107,6 +107,13 @@ jobs:
           GMS_ENVIRONMENT_ID: GMS-TEST-E2E-FIXTURE
         run: npm run test:cov
 
+      - name: Ensure PostgreSQL Client Tools Available for Backup/Restore E2E
+        run: |
+          if ! command -v psql &> /dev/null || ! command -v pg_dump &> /dev/null || ! command -v pg_restore &> /dev/null; then
+            sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout="10" -y
+            sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+
       - name: Execute Real Backend E2E Test Suite in CI (P1-10)
         working-directory: ./backend
         env:
@@ -624,31 +631,48 @@ jobs:
           set -Eeuo pipefail
           pwsh -ExecutionPolicy Bypass -File scripts/test-p0-recovery-auth-and-resume.ps1
 
+      - name: Execute In-Place Deployment State Machine & Decision Matrix Regression
+        run: |
+          set -Eeuo pipefail
+          pwsh -ExecutionPolicy Bypass -File scripts/test-in-place-state-machine.ps1
+
+      - name: Execute Live PG15 In-Place Migration Completion & Forward-Resume Gate
+        run: |
+          set -Eeuo pipefail
+          pwsh -ExecutionPolicy Bypass -File scripts/test-ci-in-place-migration-and-resume.ps1 -ArtifactsDir "${{ github.workspace }}/artifacts/local-qualification"
+
       - name: Verify Strict CI Drill & Target Guard Evidence (FIX-04)
         run: |
           set -Eeuo pipefail
           node -e "
             const fs = require('fs');
-            const raw = fs.readFileSync('artifacts/release-proof/dr-isolation-guard-evidence.json', 'utf8').replace(/^\uFEFF/, '');
+            const raw = fs.readFileSync('artifacts/local-qualification/dr-isolation-guard-evidence.json', 'utf8').replace(/^\uFEFF/, '');
             const drEv = JSON.parse(raw);
             if (drEv.status !== 'PASSED' || drEv.summary.failed !== 0 || drEv.summary.passed < 13) {
               throw new Error('DR isolation guard evidence not PASSED: ' + JSON.stringify(drEv.summary));
             }
             console.log('DR isolation guard evidence verified: PASSED (' + drEv.summary.passed + '/' + drEv.summary.total + ')');
 
-            const pgRaw = fs.readFileSync('artifacts/release-proof/postgres-compatibility-evidence.json', 'utf8').replace(/^\uFEFF/, '');
+            const pgRaw = fs.readFileSync('artifacts/local-qualification/postgres-compatibility-evidence.json', 'utf8').replace(/^\uFEFF/, '');
             const pgEv = JSON.parse(pgRaw);
             if (pgEv.status !== 'PASSED' || pgEv.summary.failed !== 0 || pgEv.summary.passed < 2) {
               throw new Error('PostgreSQL compatibility evidence not PASSED: ' + JSON.stringify(pgEv.summary));
             }
             console.log('PostgreSQL compatibility evidence verified: PASSED (' + pgEv.summary.passed + '/' + pgEv.summary.total + ')');
 
-            const p0AuthRaw = fs.readFileSync('artifacts/release-proof/p0-recovery-auth-and-resume-evidence.json', 'utf8').replace(/^\uFEFF/, '');
+            const p0AuthRaw = fs.readFileSync('artifacts/local-qualification/p0-recovery-auth-and-resume-evidence.json', 'utf8').replace(/^\uFEFF/, '');
             const p0AuthEv = JSON.parse(p0AuthRaw);
             if (p0AuthEv.status !== 'PASSED' || p0AuthEv.summary.failed !== 0 || p0AuthEv.summary.passed < 8) {
               throw new Error('P0 auth bootstrap & resume evidence not PASSED: ' + JSON.stringify(p0AuthEv.summary));
             }
             console.log('P0 auth bootstrap & resume evidence verified: PASSED (' + p0AuthEv.summary.passed + '/' + p0AuthEv.summary.total + ')');
+
+            const ciInPlaceRaw = fs.readFileSync('artifacts/local-qualification/ci-in-place-migration-resume-evidence.json', 'utf8').replace(/^\uFEFF/, '');
+            const ciInPlaceEv = JSON.parse(ciInPlaceRaw);
+            if (ciInPlaceEv.status !== 'PASSED' || ciInPlaceEv.passedCases < 4) {
+              throw new Error('CI live in-place migration/resume evidence not PASSED');
+            }
+            console.log('CI live in-place migration & resume evidence verified: PASSED (' + ciInPlaceEv.passedCases + '/' + ciInPlaceEv.totalCases + ')');
           "
 
       - name: Upload Restore Failure Drill Proof Artifacts (P0-02 Evidence)
@@ -656,7 +680,9 @@ jobs:
         uses: actions/upload-artifact@4cec3d8aa04e39d1a68397de0c4cd6fb9dce8ec1 # v4.6.1
         with:
           name: restore-failure-drill-evidence
-          path: artifacts/release-proof/
+          path: |
+            artifacts/release-proof/
+            artifacts/local-qualification/
           if-no-files-found: error
           retention-days: 90
 

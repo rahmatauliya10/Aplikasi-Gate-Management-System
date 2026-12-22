@@ -16,7 +16,7 @@
 
 param(
     [Parameter(Mandatory = $false)]
-    [ValidateSet("Deploy", "Rollback", "Preflight", "Plan", "Recover")]
+    [ValidateSet("Deploy", "Prepare", "Commit", "Resume", "Status", "Rollback", "Preflight", "Plan", "Recover")]
     [string]$Action = "Preflight",
 
     [Parameter(Mandatory = $false)]
@@ -111,6 +111,21 @@ param(
     [string]$SmokeOperatorPassword = "",
 
     [Parameter(Mandatory = $false)]
+    [int]$MigrationTimeoutSeconds = 600,
+
+    [Parameter(Mandatory = $false)]
+    [string]$RehearsalPostgresImage = "postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d",
+
+    [Parameter(Mandatory = $false)]
+    [string]$ReadinessReportPath = "",
+
+    [Parameter(Mandatory = $false)]
+    [switch]$SkipIsolatedRehearsal,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$NoPullImages,
+
+    [Parameter(Mandatory = $false)]
     [switch]$RequireDigest = $true
 )
 
@@ -123,7 +138,7 @@ if ($SkipBinarySignatureCheck -and $isWindowsHost) {
     throw "CRITICAL SECURITY VIOLATION (P0-08): -SkipBinarySignatureCheck is strictly prohibited in Update-GMS.ps1 on Windows hosts."
 }
 if ($AllowRecoveryAuthBootstrap -and $Action -eq "Deploy") {
-    throw "CRITICAL SECURITY VIOLATION: -AllowRecoveryAuthBootstrap is strictly prohibited during -Action Deploy. It is permitted only for authorized -Action Recover / -Action Rollback."
+    throw "CRITICAL SECURITY VIOLATION: -AllowRecoveryAuthBootstrap is strictly prohibited during -Action Deploy. It is permitted only for authorized -Action Recover / -Action Rollback (or isolated Commit/Resume bootstrap with explicit smoke credentials)."
 }
 
 $EffectiveSpec = if (-not [string]::IsNullOrWhiteSpace($RuntimeSpecPath)) {
@@ -138,17 +153,63 @@ $EffectiveEnvFile = if (-not [string]::IsNullOrWhiteSpace($EnvFilePath)) {
     Join-Path $WorkspaceRoot "backend\.env"
 }
 
+if ($SkipIsolatedRehearsal) {
+    [bool]$isStrictProdRehearsalBlock = ($EffectiveSpec -like "*gms-production.runtime.json") -or ($ProjectName -eq "aplikasigatemanagementsystem") -or ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -ne "TRUE")
+    if ($isStrictProdRehearsalBlock) {
+        throw "CRITICAL GOVERNANCE VIOLATION: -SkipIsolatedRehearsal is strictly prohibited on production targets and requires a verified isolated drill environment."
+    }
+}
+
+$specPreviewEarly = $null
+if (Test-Path -LiteralPath $EffectiveSpec -PathType Leaf) {
+    try { $specPreviewEarly = Get-Content -LiteralPath $EffectiveSpec -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}
+}
+$EarlyStateRoot = if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
+    [System.IO.Path]::GetFullPath($StateRoot)
+} elseif ($specPreviewEarly -and $specPreviewEarly.PSObject.Properties['stateRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$specPreviewEarly.stateRoot)) {
+    [System.IO.Path]::GetFullPath([string]$specPreviewEarly.stateRoot)
+} else {
+    $WorkspaceRoot
+}
+
 # MANDATORY independent release integrity & attestation gate BEFORE importing unverified runtime modules (P0-08 / FIX B)
 $defaultChecksums = if ($ChecksumsPath) { $ChecksumsPath } else { Join-Path $WorkspaceRoot "artifacts\release-proof\RELEASE_CHECKSUMS.sha256" }
 $defaultProvJson = if ($ProvenanceManifestPath) { $ProvenanceManifestPath } else { Join-Path $WorkspaceRoot "artifacts\release-proof\release_manifest_provenance.json" }
-if ($Action -eq "Deploy" -or $VerifyReleaseChecksums) {
+if ($Action -in @("Deploy", "Prepare", "Commit", "Resume") -or $VerifyReleaseChecksums) {
     $verifierScript = Join-Path $PSScriptRoot "verify-release-integrity.ps1"
     if (-not [System.IO.File]::Exists($verifierScript)) {
         throw "CRITICAL INTEGRITY FAILURE (P0-08): Independent release verifier missing at '$verifierScript'."
     }
     $verifySha = if ($TargetReleaseTag) { $TargetReleaseTag } else { "" }
+    $verifyBeDig = $BackendDigest
+    $verifyFeDig = $FrontendDigest
+    $verifyMigDig = $MigratorDigest
+    if ($Action -eq "Resume") {
+        $earlyLedgerPath = Join-Path $EarlyStateRoot "maintenance\runtime-ledger.json"
+        if (-not [System.IO.File]::Exists($earlyLedgerPath)) {
+            throw "CRITICAL RESUME HARD STOP: No runtime-ledger.json found at '$earlyLedgerPath'."
+        }
+        $earlyLedger = Get-Content -LiteralPath $earlyLedgerPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        $ledTargetSha = if ($earlyLedger.PSObject.Properties['targetReleaseTag']) { [string]$earlyLedger.targetReleaseTag } else { "" }
+        if ([string]::IsNullOrWhiteSpace($verifySha)) {
+            $verifySha = $ledTargetSha
+        } elseif (-not [string]::IsNullOrWhiteSpace($ledTargetSha) -and $verifySha.ToLowerInvariant() -ne $ledTargetSha.ToLowerInvariant()) {
+            throw "CRITICAL RESUME HARD STOP: Requested -TargetReleaseTag '$verifySha' mismatches runtime-ledger targetReleaseTag '$ledTargetSha'."
+        }
+        $ledSpecShaEarly = if ($earlyLedger.PSObject.Properties['runtimeSpecSha256']) { [string]$earlyLedger.runtimeSpecSha256 } else { "" }
+        if (-not [string]::IsNullOrWhiteSpace($ExpectedRuntimeSpecSha256) -and -not [string]::IsNullOrWhiteSpace($ledSpecShaEarly) -and $ExpectedRuntimeSpecSha256.ToLowerInvariant() -ne $ledSpecShaEarly.ToLowerInvariant()) {
+            throw "CRITICAL RESUME HARD STOP: -ExpectedRuntimeSpecSha256 '$ExpectedRuntimeSpecSha256' mismatches runtime-ledger runtimeSpecSha256 '$ledSpecShaEarly'."
+        } elseif ([string]::IsNullOrWhiteSpace($ExpectedRuntimeSpecSha256) -and -not [string]::IsNullOrWhiteSpace($ledSpecShaEarly)) {
+            $ExpectedRuntimeSpecSha256 = $ledSpecShaEarly
+        }
+        if ($earlyLedger.PSObject.Properties['targetDigests'] -and $earlyLedger.targetDigests) {
+            if ([string]::IsNullOrWhiteSpace($verifyBeDig) -and $earlyLedger.targetDigests.PSObject.Properties['backend']) { $verifyBeDig = [string]$earlyLedger.targetDigests.backend }
+            if ([string]::IsNullOrWhiteSpace($verifyFeDig) -and $earlyLedger.targetDigests.PSObject.Properties['frontend']) { $verifyFeDig = [string]$earlyLedger.targetDigests.frontend }
+            if ([string]::IsNullOrWhiteSpace($verifyMigDig) -and $earlyLedger.targetDigests.PSObject.Properties['migrator']) { $verifyMigDig = [string]$earlyLedger.targetDigests.migrator }
+        }
+    }
     if (-not ($verifySha -match '^[a-fA-F0-9]{40}$')) {
-        throw "CRITICAL INTEGRITY FAILURE (P0-08): Production Deploy/-VerifyReleaseChecksums requires full 40-character -TargetReleaseTag SHA."
+        throw "CRITICAL INTEGRITY FAILURE (P0-08): Production $Action/-VerifyReleaseChecksums requires full 40-character -TargetReleaseTag SHA."
     }
     $verifyParams = @{
         TargetReleaseSha       = $verifySha
@@ -157,14 +218,14 @@ if ($Action -eq "Deploy" -or $VerifyReleaseChecksums) {
         ProvenanceManifestPath = $defaultProvJson
         RuntimeSpecPath        = $EffectiveSpec
     }
-    if ($Action -eq "Deploy") {
+    if ($Action -in @("Deploy", "Prepare", "Commit", "Resume")) {
         $verifyParams['RequireManifest'] = $true
         $verifyParams['VerifyAttestation'] = $true
     }
     if ($TargetManifestPath) { $verifyParams['ReleaseManifestPath'] = $TargetManifestPath }
-    if ($BackendDigest) { $verifyParams['BackendDigest'] = $BackendDigest }
-    if ($FrontendDigest) { $verifyParams['FrontendDigest'] = $FrontendDigest }
-    if ($MigratorDigest) { $verifyParams['MigratorDigest'] = $MigratorDigest }
+    if ($verifyBeDig) { $verifyParams['BackendDigest'] = $verifyBeDig }
+    if ($verifyFeDig) { $verifyParams['FrontendDigest'] = $verifyFeDig }
+    if ($verifyMigDig) { $verifyParams['MigratorDigest'] = $verifyMigDig }
     if ($ExpectedRuntimeSpecSha256) { $verifyParams['ExpectedRuntimeSpecSha256'] = $ExpectedRuntimeSpecSha256 }
     if ($AttestationEvidenceDir) { $verifyParams['AttestationEvidenceDir'] = $AttestationEvidenceDir }
     & $verifierScript @verifyParams
@@ -191,19 +252,23 @@ $EffectiveStateRoot = if (-not [string]::IsNullOrWhiteSpace($StateRoot)) {
     $WorkspaceRoot
 }
 
-Write-Host "==============================================================================" -ForegroundColor Cyan
-Write-Host "GMS Deployment Entry Point (Action=$Action, RuntimeMode=$RuntimeMode)" -ForegroundColor Cyan
-Write-Host "Spec:      $EffectiveSpec" -ForegroundColor Gray
-Write-Host "StateRoot: $EffectiveStateRoot" -ForegroundColor Gray
-Write-Host "Project:   $ProjectName" -ForegroundColor Gray
-Write-Host "==============================================================================" -ForegroundColor Cyan
+if ($Action -ne 'Status') {
+    Write-Host "==============================================================================" -ForegroundColor Cyan
+    Write-Host "GMS Deployment Entry Point (Action=$Action, RuntimeMode=$RuntimeMode)" -ForegroundColor Cyan
+    Write-Host "Spec:      $EffectiveSpec" -ForegroundColor Gray
+    Write-Host "StateRoot: $EffectiveStateRoot" -ForegroundColor Gray
+    Write-Host "Project:   $ProjectName" -ForegroundColor Gray
+    Write-Host "==============================================================================" -ForegroundColor Cyan
+}
 
 # Fail-closed explicit runtime adapter verification & bind exact Docker CLI path (P0-08)
 $selected = Select-GmsRuntimeAdapter -RuntimeMode $RuntimeMode
 if ($RuntimeMode -eq "DockerCli" -and $selected.DockerBinary) {
     Set-GmsVerifiedDockerBinary -BinaryPath ([string]$selected.DockerBinary)
 }
-Write-Host "[GMS Entry] Verified explicit runtime adapter: $($selected.Mode) ($($selected.DockerBinary))" -ForegroundColor Green
+if ($Action -ne 'Status') {
+    Write-Host "[GMS Entry] Verified explicit runtime adapter: $($selected.Mode) ($($selected.DockerBinary))" -ForegroundColor Green
+}
 
 $dotEnv = Read-GmsDotEnv -EnvFilePath $EffectiveEnvFile
 $allowUnresolved = ($Action -in @('Preflight', 'Plan') -and $RuntimeMode -eq 'Compose')
@@ -241,6 +306,11 @@ if ($AllowRecoveryAuthBootstrap) { $deployParams['AllowRecoveryAuthBootstrap'] =
 if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) { $deployParams['SmokeAccessToken'] = $SmokeAccessToken }
 if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorUser)) { $deployParams['SmokeOperatorUser'] = $SmokeOperatorUser }
 if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorPassword)) { $deployParams['SmokeOperatorPassword'] = $SmokeOperatorPassword }
+$deployParams['MigrationTimeoutSeconds'] = $MigrationTimeoutSeconds
+if (-not [string]::IsNullOrWhiteSpace($RehearsalPostgresImage)) { $deployParams['RehearsalPostgresImage'] = $RehearsalPostgresImage }
+if (-not [string]::IsNullOrWhiteSpace($ReadinessReportPath)) { $deployParams['ReadinessReportPath'] = $ReadinessReportPath }
+if ($SkipIsolatedRehearsal) { $deployParams['SkipIsolatedRehearsal'] = $true }
+if ($NoPullImages) { $deployParams['NoPullImages'] = $true }
 
 switch ($Action) {
     "Preflight" {
@@ -248,6 +318,25 @@ switch ($Action) {
     }
     "Plan" {
         $deployParams['PlanOnly'] = $true
+    }
+    "Status" {
+        $deployParams['StatusOnly'] = $true
+    }
+    "Prepare" {
+        if ([string]::IsNullOrWhiteSpace($TargetReleaseTag)) {
+            throw "-TargetReleaseTag (40-character commit SHA) is required for -Action Prepare."
+        }
+        $deployParams['PrepareOnly'] = $true
+    }
+    "Commit" {
+        if ([string]::IsNullOrWhiteSpace($TargetReleaseTag)) {
+            throw "-TargetReleaseTag (40-character commit SHA) is required for -Action Commit."
+        }
+        $deployParams['CommitPrepared'] = $true
+    }
+    "Resume" {
+        $deployParams['ResumeDeployment'] = $true
+        $deployParams['RecoverInterrupted'] = $true
     }
     "Deploy" {
         if ([string]::IsNullOrWhiteSpace($TargetReleaseTag)) {

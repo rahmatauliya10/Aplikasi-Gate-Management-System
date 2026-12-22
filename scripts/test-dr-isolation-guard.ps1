@@ -31,7 +31,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 [string]$ProjectRootDir = (Get-Item (Join-Path $PSScriptRoot "..")).FullName
 if (-not $ArtifactsDir) {
-    $ArtifactsDir = Join-Path -Path $ProjectRootDir -ChildPath "artifacts/release-proof"
+    $ArtifactsDir = Join-Path -Path $ProjectRootDir -ChildPath "artifacts/local-qualification"
 }
 if (-not (Test-Path -Path $ArtifactsDir -PathType Container)) {
     New-Item -Path $ArtifactsDir -ItemType Directory -Force | Out-Null
@@ -66,13 +66,17 @@ function Assert-GuardFailure {
     [int]$exitCode = 0
     [bool]$threwException = $false
 
+    $oldEap = $ErrorActionPreference
     try {
+        $ErrorActionPreference = "Continue"
         $rawOutput = & $Action 2>&1 | Out-String
         $exitCode = $LASTEXITCODE
     } catch {
         $threwException = $true
         $rawOutput = $_.ToString()
         $exitCode = 1
+    } finally {
+        $ErrorActionPreference = $oldEap
     }
 
     [bool]$hasAllKeywords = $true
@@ -150,7 +154,7 @@ try {
         -Description "Reject drill restore targeting operational container 'gate-system-postgres'" `
         -Action {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gate-system-postgres" `
                 -LiveDbName "gms_fixture_db" `
@@ -169,7 +173,7 @@ try {
         -Description "Reject drill restore targeting operational database 'gms'" `
         -Action {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms" `
@@ -189,7 +193,7 @@ try {
         -Action {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
             [string]$realUploads = Join-Path $ProjectRootDir "uploads"
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms_fixture_db" `
@@ -209,7 +213,7 @@ try {
         -Action {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
             [string]$realMaint = Join-Path $ProjectRootDir "maintenance"
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms_fixture_db" `
@@ -228,7 +232,7 @@ try {
         -Description "Reject fault injection when target database contains 'prod'" `
         -Action {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -FaultInjectionPhase "PRE_PROMOTION" `
                 -LiveContainer "gms-fixture-container" `
@@ -248,7 +252,7 @@ try {
         -Description "Reject fault injection when GMS_ISOLATED_DRILL_ENVIRONMENT is absent" `
         -Action {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = ""
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -FaultInjectionPhase "PRE_PROMOTION" `
                 -ExpectedEnvironmentId "GMS-DRILL-SJA-01" `
@@ -268,7 +272,7 @@ try {
         -ScenarioId "GUARD-07" `
         -Description "Reject drill runner invocation when custom prefix attempts to match operational target" `
         -Action {
-            & $PsExe -ExecutionPolicy Bypass -File $DrillScript `
+            & $PsExe -NoProfile -File $DrillScript `
                 -CustomFixturePrefix "gate-system-postgres" 2>&1
         } `
         -ExpectedKeywords @("CRITICAL GOVERNANCE VIOLATION", "Ephemeral fixture identity")
@@ -291,7 +295,7 @@ try {
             }
             Set-Content -Path (Join-Path $TempMaintDir "recovery-state.json") -Value ($ledgerData | ConvertTo-Json) -Encoding utf8
 
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms_fixture_db" `
@@ -321,7 +325,7 @@ try {
             }
             Set-Content -Path (Join-Path $TempMaintDir "recovery-state.json") -Value ($ledgerData | ConvertTo-Json) -Encoding utf8
 
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms_fixture_db" `
@@ -343,7 +347,7 @@ try {
             $env:GMS_ISOLATED_DRILL_ENVIRONMENT = "TRUE"
             Set-Content -Path (Join-Path $TempMaintDir "recovery-state.json") -Value "{ CORRUPTED_JSON_DATA_WITHOUT_CLOSING_BRACKET" -Encoding utf8
 
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms_fixture_db" `
@@ -364,7 +368,7 @@ try {
         -Action {
             $env:DOCKER_HOST = "tcp://192.168.1.100:2375"
             try {
-                & $PsExe -ExecutionPolicy Bypass -File $DrillScript 2>&1
+                & $PsExe -NoProfile -File $DrillScript 2>&1
             } finally {
                 $env:DOCKER_HOST = ""
             }
@@ -382,7 +386,7 @@ try {
             [string]$lockFile = Join-Path $TempMaintDir "recovery.lock"
             $lockStream = [System.IO.File]::Open($lockFile, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
             try {
-                & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+                & $PsExe -NoProfile -File $RestoreScript `
                     -ManifestPath $TempManifestPath `
                     -LiveContainer "gms-fixture-container" `
                     -LiveDbName "gms_fixture_db" `
@@ -417,7 +421,7 @@ try {
             }
             Set-Content -Path (Join-Path $TempMaintDir "recovery-state.json") -Value ($ledgerData | ConvertTo-Json) -Encoding utf8
 
-            & $PsExe -ExecutionPolicy Bypass -File $RestoreScript `
+            & $PsExe -NoProfile -File $RestoreScript `
                 -ManifestPath $TempManifestPath `
                 -LiveContainer "gms-fixture-container" `
                 -LiveDbName "gms_fixture_db" `

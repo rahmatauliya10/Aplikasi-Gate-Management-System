@@ -29,8 +29,27 @@ $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $false
 
 [string]$ProjectRootDir = (Get-Item (Join-Path $PSScriptRoot "..")).FullName
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force -DisableNameChecking
+
+function Invoke-CompatPgSql {
+    param(
+        [string]$Container,
+        [string]$User,
+        [string]$Pass,
+        [string]$DbName,
+        [string]$Sql,
+        [string]$FieldSeparator = ""
+    )
+    $pgArgs = @('exec', '-i', '-e', "PGPASSWORD=$Pass", $Container, 'psql', '-h', '127.0.0.1', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-U', $User, '-d', $DbName)
+    if ($FieldSeparator) { $pgArgs += @('-F', $FieldSeparator) }
+    $res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $pgArgs -StandardInput ($Sql + "`n") -TimeoutMs 30000 -RequireCompleteStandardInput
+    if ($res.ExitCode -ne 0) {
+        return @{ ExitCode = $res.ExitCode; Output = ($res.Stdout + "`n" + $res.Stderr).Trim() }
+    }
+    return @{ ExitCode = 0; Output = $res.Stdout.Trim() }
+}
 if (-not $ArtifactsDir) {
-    $ArtifactsDir = Join-Path -Path $ProjectRootDir -ChildPath "artifacts/release-proof"
+    $ArtifactsDir = Join-Path -Path $ProjectRootDir -ChildPath "artifacts/local-qualification"
 }
 if (-not (Test-Path -Path $ArtifactsDir -PathType Container)) {
     New-Item -Path $ArtifactsDir -ItemType Directory -Force | Out-Null
@@ -86,12 +105,12 @@ function Get-AvailablePort {
 [array]$Engines = @(
     @{
         Version = 15
-        Image = "postgres:15-alpine"
+        Image = "postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d"
         Mode = "COPY-aware awk streaming pipeline"
     },
     @{
         Version = 17
-        Image = "postgres:17-alpine"
+        Image = "postgres@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32"
         Mode = "Native atomic --single-transaction --exit-on-error"
     }
 )
@@ -324,6 +343,8 @@ foreach ($engine in $Engines) {
         # Launch container with isolated network, trust auth, and no host port exposure
         Write-Host "  Starting isolated ephemeral container $cName ($($engine.Image))..."
         $runOut = & docker run -d `
+            --pull=never `
+            --restart=no `
             --name $cName `
             --label "gms.test.fixture=true" `
             --label "gms.test.run_id=$RunId" `
@@ -338,14 +359,20 @@ foreach ($engine in $Engines) {
             throw "Failed starting container $($cName): $runOut"
         }
 
-        # Wait for PostgreSQL container readiness with actual query test
+        # Wait for PostgreSQL container readiness with actual TCP query test (2 consecutive passes)
         [bool]$ready = $false
+        [int]$consecutiveReady = 0
         for ($i = 0; $i -lt 45; $i++) {
             Start-Sleep -Seconds 1
-            $probe = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -U $dbUser -d $sourceDb -c "SELECT 1;" 2>&1 | Out-String
-            if ($LASTEXITCODE -eq 0 -and $probe -match "1") {
-                $ready = $true
-                break
+            $probeRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'psql', '-h', '127.0.0.1', '-U', $dbUser, '-d', $sourceDb, '-t', '-A', '-c', 'SELECT 1;') -TimeoutMs 10000
+            if ($probeRes.ExitCode -eq 0 -and $probeRes.Stdout.Trim() -eq '1') {
+                $consecutiveReady++
+                if ($consecutiveReady -ge 2) {
+                    $ready = $true
+                    break
+                }
+            } else {
+                $consecutiveReady = 0
             }
         }
         if (-not $ready) {
@@ -404,8 +431,9 @@ foreach ($engine in $Engines) {
             $tempSqlInContainer = "/tmp/compat_stage_${RunId}_pg${vNum}.sql"
             $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && /^SET[ \t]+transaction_timeout/ { next } { print }'
             $genScript = "set -e -o pipefail; rm -f `"$tempSqlInContainer`"; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$dumpFileInContainer`" | awk '$awkScript' > `"$tempSqlInContainer`""
-            $genOutput = & docker exec -e "PGPASSWORD=$dbPass" $cName sh -c $genScript 2>&1 | Out-String
-            $genExit = $LASTEXITCODE
+            $genRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'sh', '-c', $genScript) -TimeoutMs 60000
+            $genOutput = ($genRes.Stdout + "`n" + $genRes.Stderr).Trim()
+            $genExit = [int]$genRes.ExitCode
             if ($genExit -ne 0) {
                 & docker exec $cName rm -f $tempSqlInContainer 2>&1 | Out-Null
                 throw "Phase 1 SQL generation failed on PostgreSQL $vNum with exit code $($genExit): $genOutput"
@@ -431,9 +459,10 @@ foreach ($engine in $Engines) {
         [bool]$allCountsMatch = $true
         foreach ($tableName in $ExpectedCounts.Keys) {
             $qSql = "SELECT COUNT(*) FROM `"$tableName`";"
-            [string]$qOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $qSql 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) {
-                throw "Count query failed for table $($tableName) with exit code $($LASTEXITCODE): $qOut"
+            $qRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $qSql
+            [string]$qOut = $qRes.Output
+            if ($qRes.ExitCode -ne 0) {
+                throw "Count query failed for table $($tableName) with exit code $($qRes.ExitCode): $qOut"
             }
             [int]$cnt = -1
             if (-not [int]::TryParse($qOut.Trim(), [ref]$cnt)) {
@@ -453,9 +482,10 @@ foreach ($engine in $Engines) {
         # Verification 2: Literal 'transaction_timeout' preservation in data rows (fail-closed)
         Write-Host "  Verifying literal 'transaction_timeout' preservation..."
         $ttSql = "SELECT COUNT(*) FROM ""ActivityLog"" WHERE ""details"" LIKE '%transaction_timeout%';"
-        [string]$ttOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $ttSql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
-            throw "Query for transaction_timeout in ActivityLog failed with exit code $($LASTEXITCODE): $ttOut"
+        $ttRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $ttSql
+        [string]$ttOut = $ttRes.Output
+        if ($ttRes.ExitCode -ne 0) {
+            throw "Query for transaction_timeout in ActivityLog failed with exit code $($ttRes.ExitCode): $ttOut"
         }
         [int]$ttCount = -1
         if (-not [int]::TryParse($ttOut.Trim(), [ref]$ttCount) -or $ttCount -ne 2) {
@@ -465,9 +495,10 @@ foreach ($engine in $Engines) {
         # Verification 3: Literal 'SET transaction_timeout = 0;' in AppSetting value (fail-closed)
         Write-Host "  Verifying 'SET transaction_timeout = 0;' preservation..."
         $setSql = "SELECT COUNT(*) FROM ""AppSetting"" WHERE ""value"" = 'SET transaction_timeout = 0;';"
-        [string]$setOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $setSql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) {
-            throw "Query for SET transaction_timeout in AppSetting failed with exit code $($LASTEXITCODE): $setOut"
+        $setRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $setSql
+        [string]$setOut = $setRes.Output
+        if ($setRes.ExitCode -ne 0) {
+            throw "Query for SET transaction_timeout in AppSetting failed with exit code $($setRes.ExitCode): $setOut"
         }
         [int]$setCount = -1
         if (-not [int]::TryParse($setOut.Trim(), [ref]$setCount) -or $setCount -ne 1) {
@@ -477,12 +508,14 @@ foreach ($engine in $Engines) {
         # Verification 4: Exact Unicode string and emojis match via full byte MD5 and Hex comparison
         Write-Host "  Verifying multi-byte Unicode and emoji exact byte match (Source vs Target)..."
         $hashSql = "SELECT md5(""notes""), encode(""notes""::bytea, 'hex'), ""notes"" FROM ""Transaction"" WHERE ""id"" = 'tx-1';"
-        [string]$srcHashOut = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -F '|' -U $dbUser -d $sourceDb -c $hashSql 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($srcHashOut)) {
+        $srcH = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $sourceDb -Sql $hashSql -FieldSeparator '|'
+        [string]$srcHashOut = $srcH.Output
+        if ($srcH.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($srcHashOut)) {
             throw "Failed querying source Unicode byte hash: $srcHashOut"
         }
-        [string]$tgtHashOut = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -F '|' -U $dbUser -d $targetDb -c $hashSql 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($tgtHashOut)) {
+        $tgtH = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $hashSql -FieldSeparator '|'
+        [string]$tgtHashOut = $tgtH.Output
+        if ($tgtH.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($tgtHashOut)) {
             throw "Failed querying target Unicode byte hash: $tgtHashOut"
         }
 
@@ -506,9 +539,10 @@ foreach ($engine in $Engines) {
 
         # Verify multi-byte UTF-8 character storage (octet_length > char_length confirms multi-byte characters)
         $lenSql = "SELECT char_length(""notes""), octet_length(""notes"") FROM ""Transaction"" WHERE ""id"" = 'tx-1';"
-        [string]$lenOut = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -F ',' -U $dbUser -d $targetDb -c $lenSql 2>&1 | Out-String).Trim()
-        if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($lenOut)) {
-            throw "Length query failed with exit code $($LASTEXITCODE): $lenOut"
+        $lenR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $lenSql -FieldSeparator ','
+        [string]$lenOut = $lenR.Output
+        if ($lenR.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($lenOut)) {
+            throw "Length query failed with exit code $($lenR.ExitCode): $lenOut"
         }
         $lens = $lenOut -split ','
         if ($lens.Length -ne 2) {
@@ -541,9 +575,10 @@ foreach ($engine in $Engines) {
         )
         foreach ($rel in $fkRelations) {
             $orphanSql = "SELECT COUNT(*) FROM `"$($rel.Table)`" WHERE `"$($rel.Fk)`" NOT IN (SELECT `"$($rel.Pk)`" FROM `"$($rel.Parent)`");"
-            [string]$orphanOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $orphanSql 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) {
-                throw "Foreign key check query failed for $($rel.Table).$($rel.Fk) -> $($rel.Parent).$($rel.Pk) with exit code $($LASTEXITCODE): $orphanOut"
+            $oR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $orphanSql
+            [string]$orphanOut = $oR.Output
+            if ($oR.ExitCode -ne 0) {
+                throw "Foreign key check query failed for $($rel.Table).$($rel.Fk) -> $($rel.Parent).$($rel.Pk) with exit code $($oR.ExitCode): $orphanOut"
             }
             [int]$orphanCount = -1
             if (-not [int]::TryParse($orphanOut.Trim(), [ref]$orphanCount)) {
@@ -559,10 +594,12 @@ foreach ($engine in $Engines) {
         Write-Host "  Verifying deterministic source vs restored data parity..."
         foreach ($tableName in $ExpectedCounts.Keys) {
             $paritySql = "SELECT COUNT(*) FROM `"$tableName`";"
-            [string]$sOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $sourceDb -c $paritySql 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) { throw "Source parity query failed for $($tableName): $sOut" }
-            [string]$tOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $paritySql 2>&1 | Out-String
-            if ($LASTEXITCODE -ne 0) { throw "Target parity query failed for $($tableName): $tOut" }
+            $sR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $sourceDb -Sql $paritySql
+            [string]$sOut = $sR.Output
+            if ($sR.ExitCode -ne 0) { throw "Source parity query failed for $($tableName): $sOut" }
+            $tR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $paritySql
+            [string]$tOut = $tR.Output
+            if ($tR.ExitCode -ne 0) { throw "Target parity query failed for $($tableName): $tOut" }
             if ($sOut.Trim() -ne $tOut.Trim()) {
                 throw "Data parity mismatch on table $tableName! Source: $($sOut.Trim()), Restored: $($tOut.Trim())"
             }
@@ -571,8 +608,9 @@ foreach ($engine in $Engines) {
         # Verification 7: Live PostgreSQL Rollback Guarantee on Upstream Producer Failure
         Write-Host "  Verifying real PostgreSQL rollback guarantee when upstream SQL generator fails mid-stream..."
         $baseTxSql = "SELECT COUNT(*) FROM ""Transaction"";"
-        [string]$baseTxOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $baseTxSql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Failed querying baseline Transaction count for failure drill: $baseTxOut" }
+        $baseR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $baseTxSql
+        [string]$baseTxOut = $baseR.Output
+        if ($baseR.ExitCode -ne 0) { throw "Failed querying baseline Transaction count for failure drill: $baseTxOut" }
         [int]$baseTxCount = -1
         if (-not [int]::TryParse($baseTxOut.Trim(), [ref]$baseTxCount) -or $baseTxCount -le 0) {
             throw "Invalid pre-drill Transaction count: '$baseTxOut'"
@@ -584,8 +622,9 @@ foreach ($engine in $Engines) {
         
         $drillTempSql = "/tmp/gms_drill_fail_${RunId}_${vNum}.sql"
         $drillGenCmd = "set -e -o pipefail; rm -f `"$drillTempSql`"; ($failSqlCmd) > `"$drillTempSql`""
-        $drillGenOut = & docker exec -e "PGPASSWORD=$dbPass" $cName sh -c $drillGenCmd 2>&1 | Out-String
-        $drillGenExit = $LASTEXITCODE
+        $drillGenRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'sh', '-c', $drillGenCmd) -TimeoutMs 30000
+        $drillGenOut = ($drillGenRes.Stdout + "`n" + $drillGenRes.Stderr).Trim()
+        $drillGenExit = [int]$drillGenRes.ExitCode
 
         if ($drillGenExit -eq 0) {
             throw "Failure injection test error: Failing producer unexpectedly exited with 0!"
@@ -596,16 +635,18 @@ foreach ($engine in $Engines) {
 
         # Assert target database state is 100% UNCHANGED
         $checkCanarySql = "SELECT COUNT(*) FROM ""Transaction"" WHERE ""id"" = '$injectedCanaryId';"
-        [string]$canaryOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $checkCanarySql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Failed querying canary record: $canaryOut" }
+        $canR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $checkCanarySql
+        [string]$canaryOut = $canR.Output
+        if ($canR.ExitCode -ne 0) { throw "Failed querying canary record: $canaryOut" }
         [int]$canaryCount = -1
         if (-not [int]::TryParse($canaryOut.Trim(), [ref]$canaryCount) -or $canaryCount -ne 0) {
             throw "DATA SAFETY VIOLATION! Canary record '$injectedCanaryId' was committed to targetDb despite upstream producer failure!"
         }
 
         $postTxSql = "SELECT COUNT(*) FROM ""Transaction"";"
-        [string]$postTxOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $postTxSql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Failed querying post-drill Transaction count: $postTxOut" }
+        $postR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $postTxSql
+        [string]$postTxOut = $postR.Output
+        if ($postR.ExitCode -ne 0) { throw "Failed querying post-drill Transaction count: $postTxOut" }
         [int]$postTxCount = -1
         if (-not [int]::TryParse($postTxOut.Trim(), [ref]$postTxCount) -or $postTxCount -ne $baseTxCount) {
             throw "DATA SAFETY VIOLATION! Transaction count changed after failed restore drill! Expected: $baseTxCount, got: $postTxCount"
@@ -627,10 +668,11 @@ INSERT INTO "Transaction" ("id", "plateNumber", "status", "notes", "createdById"
         $encodedFlightSql = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($flightSqlContent))
         & docker exec $cName sh -c "echo '$encodedFlightSql' | base64 -d > '$drillFlightSql'" 2>&1 | Out-Null
 
-        # Execute under single transaction with ON_ERROR_STOP=1
+        # Execute under single transaction with ON_ERROR_STOP=1 (expected to fail on FK violation)
         $flightExecCmd = "psql -U `"$dbUser`" -d `"$targetDb`" -v ON_ERROR_STOP=1 --single-transaction -f `"$drillFlightSql`""
-        $flightExecOut = & docker exec -e "PGPASSWORD=$dbPass" $cName sh -c $flightExecCmd 2>&1 | Out-String
-        $flightExecExit = $LASTEXITCODE
+        $flightExecRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'sh', '-c', $flightExecCmd) -TimeoutMs 30000
+        $flightExecOut = ($flightExecRes.Stdout + "`n" + $flightExecRes.Stderr).Trim()
+        $flightExecExit = [int]$flightExecRes.ExitCode
 
         # Always remove drill sql
         & docker exec $cName rm -f $drillFlightSql 2>&1 | Out-Null
@@ -641,15 +683,17 @@ INSERT INTO "Transaction" ("id", "plateNumber", "status", "notes", "createdById"
 
         # Assert zero canary rows committed (transaction rolled back completely)
         $checkFlightSql = "SELECT COUNT(*) FROM ""Transaction"" WHERE ""id"" IN ('$canaryFlight1', '$canaryFlight2');"
-        [string]$flightCanaryOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $checkFlightSql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Failed querying flight canary count: $flightCanaryOut" }
+        $flR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $checkFlightSql
+        [string]$flightCanaryOut = $flR.Output
+        if ($flR.ExitCode -ne 0) { throw "Failed querying flight canary count: $flightCanaryOut" }
         [int]$flightCanaryCount = -1
         if (-not [int]::TryParse($flightCanaryOut.Trim(), [ref]$flightCanaryCount) -or $flightCanaryCount -ne 0) {
             throw "DATA SAFETY VIOLATION! In-flight canary records were committed ($flightCanaryCount found) despite transaction abort!"
         }
 
-        $postFlightTxOut = & docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $targetDb -c $baseTxSql 2>&1 | Out-String
-        if ($LASTEXITCODE -ne 0) { throw "Failed querying post-flight Transaction count: $postFlightTxOut" }
+        $postFlightR = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $targetDb -Sql $baseTxSql
+        $postFlightTxOut = $postFlightR.Output
+        if ($postFlightR.ExitCode -ne 0) { throw "Failed querying post-flight Transaction count: $postFlightTxOut" }
         [int]$postFlightCount = -1
         if (-not [int]::TryParse($postFlightTxOut.Trim(), [ref]$postFlightCount) -or $postFlightCount -ne $baseTxCount) {
             throw "DATA SAFETY VIOLATION! Transaction count altered after aborted in-flight transaction! Expected: $baseTxCount, got: $postFlightCount"
@@ -689,26 +733,25 @@ CREATE TABLE IF NOT EXISTS "_prisma_migrations" (
     "applied_steps_count" INTEGER NOT NULL DEFAULT 1
 );
 "@
-                $encodedPrismaSql = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($createPrismaMigrationsSql))
-                & docker exec -i -e "PGPASSWORD=$dbPass" $cName sh -c "echo '$encodedPrismaSql' | base64 -d | psql -U `"$dbUser`" -d `"$actualSrcDb`" -v ON_ERROR_STOP=1" 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "Failed creating _prisma_migrations table in $actualSrcDb!" }
+                $createRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualSrcDb -Sql $createPrismaMigrationsSql
+                if ($createRes.ExitCode -ne 0) { throw "Failed creating _prisma_migrations table in $($actualSrcDb): $($createRes.Output)" }
 
-                # Apply each migration sequentially via psql
+                # Apply each migration sequentially via Invoke-CompatPgSql
                 foreach ($mDir in $migrationDirs) {
                     $mSqlFile = Join-Path $mDir.FullName "migration.sql"
                     if (-not (Test-Path $mSqlFile)) { continue }
                     $sqlContent = [System.IO.File]::ReadAllText($mSqlFile, [System.Text.Encoding]::UTF8)
-                    $encodedSql = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($sqlContent))
-                    & docker exec -i -e "PGPASSWORD=$dbPass" $cName sh -c "echo '$encodedSql' | base64 -d | psql -U `"$dbUser`" -d `"$actualSrcDb`" -v ON_ERROR_STOP=1" 2>&1 | Out-Null
-                    if ($LASTEXITCODE -ne 0) {
-                        throw "Failed applying Prisma migration [$($mDir.Name)] on PostgreSQL 15!"
+                    $migRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualSrcDb -Sql $sqlContent
+                    if ($migRes.ExitCode -ne 0) {
+                        throw "Failed applying Prisma migration [$($mDir.Name)] on PostgreSQL 15: $($migRes.Output)"
                     }
 
                     # Register in _prisma_migrations with authentic SHA-256 checksum matching migration.sql file content
                     $mId = [guid]::NewGuid().ToString()
                     $mChecksum = (Get-FileHash -Path $mSqlFile -Algorithm SHA256).Hash.ToLowerInvariant()
                     $regSql = "INSERT INTO `"_prisma_migrations`" (`"id`", `"checksum`", `"finished_at`", `"migration_name`") VALUES ('$mId', '$mChecksum', now(), '$($mDir.Name)');"
-                    & docker exec -e "PGPASSWORD=$dbPass" $cName psql -U $dbUser -d $actualSrcDb -c $regSql 2>&1 | Out-Null
+                    $regRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualSrcDb -Sql $regSql
+                    if ($regRes.ExitCode -ne 0) { throw "Failed registering migration [$($mDir.Name)]: $($regRes.Output)" }
                 }
 
                 # Seed representative production entities across GBB, GSP, GBJ workflows
@@ -762,28 +805,29 @@ VALUES ('app-1', 'DEFAULT_LANGUAGE', 'id-ID', now(), now());
 INSERT INTO "ActivityLog" ("id", "userId", "action", "module", "status", "description", "createdAt")
 VALUES ('act-1', 'usr-admin', 'CREATE', 'TRANSACTION', 'SUCCESS', 'Audit transaction seeded', now());
 "@
-                $encodedSeedSql = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($seedActualSql))
-                $seedOut = & docker exec -i -e "PGPASSWORD=$dbPass" $cName sh -c "echo '$encodedSeedSql' | base64 -d | psql -U `"$dbUser`" -d `"$actualSrcDb`" -v ON_ERROR_STOP=1" 2>&1 | Out-String
-                if ($LASTEXITCODE -ne 0) { throw "Failed seeding representative GMS schema entities into $actualSrcDb! Error: $seedOut" }
+                $seedRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualSrcDb -Sql $seedActualSql
+                if ($seedRes.ExitCode -ne 0) { throw "Failed seeding representative GMS schema entities into $actualSrcDb! Error: $($seedRes.Output)" }
 
                 # Dump actual schema database via pg_dump
-                & docker exec -e "PGPASSWORD=$dbPass" $cName pg_dump -Fc -U $dbUser -d $actualSrcDb -f $actualDumpInCont 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "Failed dumping actual schema source database $actualSrcDb!" }
+                $dumpActRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'pg_dump', '-Fc', '-U', $dbUser, '-d', $actualSrcDb, '-f', $actualDumpInCont) -TimeoutMs 30000
+                if ($dumpActRes.ExitCode -ne 0) { throw "Failed dumping actual schema source database $($actualSrcDb): $($dumpActRes.Stderr)" }
 
                 # Create actual target database
-                & docker exec -e "PGPASSWORD=$dbPass" $cName psql -U $dbUser -d "postgres" -c "CREATE DATABASE `"$actualTgtDb`";" 2>&1 | Out-Null
-                if ($LASTEXITCODE -ne 0) { throw "Failed creating target database $actualTgtDb!" }
+                $crtActRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'psql', '-U', $dbUser, '-d', 'postgres', '-c', "CREATE DATABASE `"$actualTgtDb`";") -TimeoutMs 15000
+                if ($crtActRes.ExitCode -ne 0) { throw "Failed creating target database $($actualTgtDb): $($crtActRes.Stderr)" }
 
                 # Execute two-phase PG15 atomic restore pipeline
                 $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && /^SET[ \t]+transaction_timeout/ { next } { print }'
                 $pipeCmd = "set -e -o pipefail; mkdir -m 700 -p `"$actualStageDir`"; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$actualDumpInCont`" | awk '$awkScript' > `"$actualStageSql`"; psql -U `"$dbUser`" -d `"$actualTgtDb`" -v ON_ERROR_STOP=1 --single-transaction -f `"$actualStageSql`""
-                $pipeOut = & docker exec -e "PGPASSWORD=$dbPass" $cName sh -c $pipeCmd 2>&1 | Out-String
-                if ($LASTEXITCODE -ne 0) {
-                    throw "Actual schema restore pipeline failed on PG15 with exit code $($LASTEXITCODE): $pipeOut"
+                $pipeRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'sh', '-c', $pipeCmd) -TimeoutMs 60000
+                $pipeOut = ($pipeRes.Stdout + "`n" + $pipeRes.Stderr).Trim()
+                if ($pipeRes.ExitCode -ne 0) {
+                    throw "Actual schema restore pipeline failed on PG15 with exit code $($pipeRes.ExitCode): $pipeOut"
                 }
 
                 # Verify _prisma_migrations count in target
-                [string]$migCountOut = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $actualTgtDb -c "SELECT COUNT(*) FROM ""_prisma_migrations"" WHERE finished_at IS NOT NULL;" 2>&1 | Out-String).Trim()
+                $migCountRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualTgtDb -Sql 'SELECT COUNT(*) FROM "_prisma_migrations" WHERE finished_at IS NOT NULL;'
+                [string]$migCountOut = $migCountRes.Output
                 [int]$restoredMigCount = 0
                 [bool]$parsedMig = [int]::TryParse($migCountOut, [ref]$restoredMigCount)
                 if (-not $parsedMig -or $restoredMigCount -ne $migrationDirs.Count) {
@@ -797,7 +841,8 @@ VALUES ('act-1', 'usr-admin', 'CREATE', 'TRANSACTION', 'SUCCESS', 'Audit transac
                     $mSqlFile = Join-Path $mDir.FullName "migration.sql"
                     if (-not (Test-Path $mSqlFile)) { continue }
                     $expectedHash = (Get-FileHash -Path $mSqlFile -Algorithm SHA256).Hash.ToLowerInvariant()
-                    $actualDbChecksum = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $actualTgtDb -c "SELECT checksum FROM ""_prisma_migrations"" WHERE migration_name = '$($mDir.Name)';" 2>&1 | Out-String).Trim()
+                    $dbCksumRes = Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualTgtDb -Sql "SELECT checksum FROM `"_prisma_migrations`" WHERE migration_name = '$($mDir.Name)';"
+                    $actualDbChecksum = $dbCksumRes.Output
                     if ($actualDbChecksum -ne $expectedHash) {
                         $checksumMismatchCount++
                         Write-Host "    [CHECKSUM MISMATCH] $($mDir.Name): expected $expectedHash, got '$actualDbChecksum'" -ForegroundColor Red
@@ -811,8 +856,8 @@ VALUES ('act-1', 'usr-admin', 'CREATE', 'TRANSACTION', 'SUCCESS', 'Audit transac
                 # Verify core entity counts match
                 $entitiesToCheck = @("User", "UserWarehouseAccess", "ProductCatalog", "Transaction", "TransactionStatusHistory", "WeighbridgeRecord", "WarehouseProcess", "QcVehicleCheck", "IncomingMaterialCheck", "Attachment", "TransactionCorrection", "TransactionCorrectionItem", "AppSetting", "ActivityLog")
                 foreach ($ent in $entitiesToCheck) {
-                    [string]$sCnt = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $actualSrcDb -c "SELECT COUNT(*) FROM `"$ent`";" 2>&1 | Out-String).Trim()
-                    [string]$tCnt = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $actualTgtDb -c "SELECT COUNT(*) FROM `"$ent`";" 2>&1 | Out-String).Trim()
+                    [string]$sCnt = (Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualSrcDb -Sql "SELECT COUNT(*) FROM `"$ent`";").Output
+                    [string]$tCnt = (Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualTgtDb -Sql "SELECT COUNT(*) FROM `"$ent`";").Output
                     if ($sCnt -ne $tCnt -or [int]$sCnt -le 0) {
                         throw "Entity parity mismatch on actual schema table $ent! Source: $sCnt, Restored: $tCnt"
                     }
@@ -833,7 +878,7 @@ VALUES ('act-1', 'usr-admin', 'CREATE', 'TRANSACTION', 'SUCCESS', 'Audit transac
                 )
                 foreach ($chk in $actualFkChecks) {
                     $chkSql = "SELECT COUNT(*) FROM `"$($chk.Table)`" WHERE `"$($chk.Fk)`" NOT IN (SELECT `"$($chk.Pk)`" FROM `"$($chk.Parent)`");"
-                    [string]$chkOut = (& docker exec -e "PGPASSWORD=$dbPass" $cName psql -t -A -U $dbUser -d $actualTgtDb -c $chkSql 2>&1 | Out-String).Trim()
+                    [string]$chkOut = (Invoke-CompatPgSql -Container $cName -User $dbUser -Pass $dbPass -DbName $actualTgtDb -Sql $chkSql).Output
                     if ([int]$chkOut -ne 0) {
                         throw "Foreign key orphan violation in actual schema rehearsal! Table $($chk.Table) has $chkOut orphan records!"
                     }
@@ -841,9 +886,9 @@ VALUES ('act-1', 'usr-admin', 'CREATE', 'TRANSACTION', 'SUCCESS', 'Audit transac
 
                 Write-Host "    [ACTUAL SCHEMA REHEARSAL 100%] All $($migrationDirs.Count) Prisma migrations and 14 representative business entities restored with 0 orphan FKs and 100% parity." -ForegroundColor Green
             } finally {
-                # Cleanup actual rehearsal artifacts
-                & docker exec $cName rm -rf $actualDumpInCont $actualStageDir 2>&1 | Out-Null
-                & docker exec -e "PGPASSWORD=$dbPass" $cName psql -U $dbUser -d "postgres" -c "DROP DATABASE IF EXISTS `"$actualSrcDb`"; DROP DATABASE IF EXISTS `"$actualTgtDb`";" 2>&1 | Out-Null
+                # Cleanup actual rehearsal artifacts (separate autocommit -c commands for DROP DATABASE)
+                [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $cName, 'rm', '-rf', $actualDumpInCont, $actualStageDir) -TimeoutMs 15000)
+                [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$dbPass", $cName, 'psql', '-U', $dbUser, '-d', 'postgres', '-c', "DROP DATABASE IF EXISTS `"$actualSrcDb`";", '-c', "DROP DATABASE IF EXISTS `"$actualTgtDb`";") -TimeoutMs 15000)
             }
         }
 
@@ -878,7 +923,7 @@ VALUES ('act-1', 'usr-admin', 'CREATE', 'TRANSACTION', 'SUCCESS', 'Audit transac
         Write-Host "  [FAIL] PostgreSQL $vNum failed: $engineError" -ForegroundColor Red
     } finally {
         Write-Host "  Cleaning up ephemeral container $cName..."
-        & docker rm -f $cName 2>&1 | Out-Null
+        & docker rm -f -v $cName 2>&1 | Out-Null
     }
 
     [double]$duration = [math]::Round(((Get-Date) - $startTime).TotalSeconds, 2)

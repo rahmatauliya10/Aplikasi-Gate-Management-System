@@ -200,7 +200,7 @@ try {
         # Watchdog in VerifyOnly mode without valid OrchestratorOperationId MUST fail closed!
         $oldEapWd = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         try {
-            $wdVerifyFailOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $wdScript -EnvFilePath $envDummy -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -StateRoot $lockRoot -VerifyOnlyFromOrchestrator -OrchestratorOperationId "wrong-id" 2>&1
+            $wdVerifyFailOut = & $psExe -NoProfile -File $wdScript -EnvFilePath $envDummy -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -StateRoot $lockRoot -VerifyOnlyFromOrchestrator -OrchestratorOperationId "wrong-id" 2>&1
             $wdVerifyFailExit = $LASTEXITCODE
         } finally { $ErrorActionPreference = $oldEapWd }
         Assert-TestCondition -Name "4d. [P0-05] Watchdog -VerifyOnlyFromOrchestrator rejects mismatched OperationId" -Condition ($wdVerifyFailExit -ne 0 -and (($wdVerifyFailOut | Out-String) -match "CRITICAL WATCHDOG GOVERNANCE VIOLATION"))
@@ -209,7 +209,7 @@ try {
         $skipSigBool = -not (Test-GmsIsWindows)
         $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
         try {
-            $wdOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $wdScript -EnvFilePath $envDummy -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -StateRoot $lockRoot -SkipBinarySignatureCheck:$skipSigBool 2>&1
+            $wdOut = & $psExe -NoProfile -File $wdScript -EnvFilePath $envDummy -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -StateRoot $lockRoot -SkipBinarySignatureCheck:$skipSigBool 2>&1
             $wdExit = $LASTEXITCODE
         } finally { $ErrorActionPreference = $oldEap }
         Assert-TestCondition -Name "4e. Watchdog refuses writer startup during held deployment.lock (Exit=3)" -Condition ($wdExit -eq 3 -and (($wdOut | Out-String) -match "WATCHDOG WRITER STARTUP BLOCKED"))
@@ -255,7 +255,7 @@ try {
     $skipSigBoolDeploy = -not (Test-GmsIsWindows)
     $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $doubleRunOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $deployScript -TargetReleaseTag ('c' * 40) -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $envLedger -StateRoot $ledgerRoot -SkipBinarySignatureCheck:$skipSigBoolDeploy 2>&1
+        $doubleRunOut = & $psExe -NoProfile -File $deployScript -TargetReleaseTag ('c' * 40) -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $envLedger -StateRoot $ledgerRoot -SkipBinarySignatureCheck:$skipSigBoolDeploy 2>&1
         $doubleRunExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEap }
     Assert-TestCondition -Name "5b. Double-run over interrupted ledger fails closed without -RecoverInterrupted" -Condition ($doubleRunExit -ne 0 -and (($doubleRunOut | Out-String) -match "CRITICAL RECOVERY GUARD")) -Details "Exit=$doubleRunExit"
@@ -264,7 +264,7 @@ try {
     Set-Content -LiteralPath $fakeRbManifest -Value '{"backupId":"TAMPERED"}' -Encoding UTF8
     $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $recTamperOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "Update-GMS.ps1") -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $envLedger -StateRoot $ledgerRoot 2>&1
+        $recTamperOut = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $envLedger -StateRoot $ledgerRoot 2>&1
         $recTamperExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEap }
     Assert-TestCondition -Name "5c. [P0-04] Update-GMS -Action Recover HARD STOPS when migrationStarted=true and manifest SHA-256 tampered" -Condition ($recTamperExit -ne 0 -and (($recTamperOut | Out-String) -match "SHA-256 mismatch"))
@@ -272,7 +272,7 @@ try {
     Remove-Item -LiteralPath $fakeRbManifest -Force
     $oldEap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $recMissingOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "Update-GMS.ps1") -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $envLedger -StateRoot $ledgerRoot 2>&1
+        $recMissingOut = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "Update-GMS.ps1") -Action Recover -RuntimeMode DockerCli -RuntimeSpecPath (Join-Path $RepoRoot "deploy\runtime\gms-localbackup.runtime.json") -EnvFilePath $envLedger -StateRoot $ledgerRoot 2>&1
         $recMissingExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEap }
     Assert-TestCondition -Name "5d. [P0-04] Update-GMS -Action Recover HARD STOPS when migrationStarted=true and manifest missing (no fallback to pre-migration)" -Condition ($recMissingExit -ne 0 -and (($recMissingOut | Out-String) -match "CRITICAL RECOVERY HARD STOP"))
@@ -518,7 +518,7 @@ try {
     Set-Content -LiteralPath $tamperProvPath -Value ($tamperProv | ConvertTo-Json -Depth 6) -Encoding UTF8
     $oldEapV = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
     try {
-        $tamperOut = & $psExe -NoProfile -ExecutionPolicy Bypass -File $verifierPath -TargetReleaseSha $proofSha -WorkspaceRoot $RepoRoot -ChecksumsPath (Join-Path $proofTestDir "RELEASE_CHECKSUMS.sha256") -ProvenanceManifestPath $tamperProvPath 2>&1
+        $tamperOut = & $psExe -NoProfile -File $verifierPath -TargetReleaseSha $proofSha -WorkspaceRoot $RepoRoot -ChecksumsPath (Join-Path $proofTestDir "RELEASE_CHECKSUMS.sha256") -ProvenanceManifestPath $tamperProvPath 2>&1
         $tamperExit = $LASTEXITCODE
     } finally { $ErrorActionPreference = $oldEapV }
     Assert-TestCondition -Name "8c. [P0-08] verify-release-integrity.ps1 rejects mismatched provenance SHA-256" -Condition ($tamperExit -ne 0 -and (($tamperOut | Out-String) -match "Cross-artifact hash mismatch"))
@@ -532,6 +532,13 @@ try {
         New-Item -Path (Join-Path $liveWork "maintenance") -ItemType Directory -Force | Out-Null
         New-Item -Path (Join-Path $liveWork "backups\local") -ItemType Directory -Force | Out-Null
         New-Item -Path (Join-Path $liveWork "nginx\conf.d") -ItemType Directory -Force | Out-Null
+
+        $liveHttpListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $liveHttpListener.Start(); $liveHttpPort = $liveHttpListener.LocalEndpoint.Port; $liveHttpListener.Stop()
+        $uPgListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $uPgListener.Start(); $uPgPort = $uPgListener.LocalEndpoint.Port; $uPgListener.Stop()
+        $uStgListener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0); $uStgListener.Start(); $uStagePort = $uStgListener.LocalEndpoint.Port; $uStgListener.Stop()
+        $livePgDigest = "postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d"
+        $liveNodeDigest = "node@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498"
+        $liveNginxDigest = "nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8"
 
         $utf8NoBom5 = New-Object System.Text.UTF8Encoding($false)
         $liveEnv = Join-Path $liveWork "test.env"
@@ -548,7 +555,7 @@ GMS_BACKUP_PASSWORD=liveBkp@Pass#123
 JWT_ACCESS_SECRET=liveJwtAccess1234567890
 JWT_REFRESH_SECRET=liveJwtRefresh1234567890
 BACKUP_SIGNATURE_SECRET=liveBkpSig1234567890
-CORS_ORIGIN=http://127.0.0.1:18088
+CORS_ORIGIN=http://127.0.0.1:${liveHttpPort}
 "@, $utf8NoBom5)
 
         # Create Preserved Existing Nginx HTTP-8080 gateway config
@@ -580,7 +587,7 @@ server {
             envFile       = $liveEnv
             gateway       = [ordered]@{
                 mode                     = "nginx-proxy-existing-http-8080"
-                httpPort                 = 18088
+                httpPort                 = $liveHttpPort
                 httpsPort                = 443
                 requireNginx             = $true
                 preserveExistingNginx    = $true
@@ -605,7 +612,7 @@ server {
             services = [ordered]@{
                 postgres = [ordered]@{
                     containerName  = "${livePrefix}-pg"
-                    image          = "postgres:15.12-alpine"
+                    image          = $livePgDigest
                     networks       = @("db-net")
                     networkAliases = [ordered]@{ "db-net" = "postgres" }
                     ports          = @()
@@ -670,10 +677,10 @@ server {
                 }
                 "nginx-proxy" = [ordered]@{
                     containerName    = "${livePrefix}-nginx"
-                    image            = "nginx:1.27.4-alpine"
+                    image            = $liveNginxDigest
                     networks         = @("proxy-net")
                     networkAliases   = [ordered]@{ "proxy-net" = "nginx-proxy" }
-                    ports            = @("18088:80")
+                    ports            = @("127.0.0.1:${liveHttpPort}:80")
                     mounts           = @(@{ volumeKey = "ng_conf"; target = "/etc/nginx/conf.d"; readOnly = $true })
                     restartPolicy    = "unless-stopped"
                     preserveExisting = $true
@@ -703,21 +710,21 @@ server {
                 EnvFilePath                = $liveEnv
                 Spec                       = $loadedLive
                 DotEnvMap                  = (Read-GmsDotEnv -EnvFilePath $liveEnv)
-                BackendImage               = 'node:22-alpine'
-                FrontendImage              = 'nginx:1.27.4-alpine'
-                MigratorImage              = 'node:22-alpine'
+                BackendImage               = $liveNodeDigest
+                FrontendImage              = $liveNginxDigest
+                MigratorImage              = $liveNodeDigest
                 GitSha                     = ('e' * 40)
                 AllowCreateMissingPostgres = $true
             }
 
-            foreach ($img in @('postgres:15.12-alpine', 'node:22-alpine', 'nginx:1.27.4-alpine')) {
-                $present = (& docker images -q $img 2>$null | Out-String).Trim()
-                if (-not $present) { & docker pull $img | Out-Null }
+            foreach ($img in @($livePgDigest, $liveNodeDigest, $liveNginxDigest)) {
+                $present = (& docker image inspect --format '{{.Id}}' $img 2>$null | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0 -or -not $present) { throw "Approved local digest missing: $img (refusing pull)" }
             }
 
             [void](Ensure-GmsDockerNetworks -Context $liveCtx)
             # Pre-create Existing Preserved Nginx container (simulates FMS-SKD gate-system-nginx already running on 8080/443!)
-            $ngArgs = New-GmsDockerContainerArgs -Spec $loadedLive -ServiceName 'nginx-proxy' -ImageRef 'nginx:1.27.4-alpine' -PrimaryNetworkKey 'proxy-net' -GitSha '8050dc6'
+            $ngArgs = New-GmsDockerContainerArgs -Spec $loadedLive -ServiceName 'nginx-proxy' -ImageRef $liveNginxDigest -PrimaryNetworkKey 'proxy-net' -GitSha '8050dc6'
             & docker @ngArgs | Out-Null
             & docker start "${livePrefix}-nginx" | Out-Null
             $ngIdBefore = (& docker inspect --format '{{.Id}}' "${livePrefix}-nginx" | Out-String).Trim()
@@ -744,11 +751,11 @@ server {
             Assert-TestCondition -Name "9b. [P0-01] Live DockerCli preserves existing Nginx container ID without recreating it" -Condition ($ngIdBefore -eq $ngIdAfter)
 
             $healthRes = Test-GmsDockerCliHealth -Context $liveCtx -RequireFrontend:$true -RequireNginx:$true
-            $rawContent = (Invoke-WebRequest -Uri "http://127.0.0.1:18088/api/health" -UseBasicParsing -TimeoutSec 5).Content
+            $rawContent = (Invoke-WebRequest -Uri "http://127.0.0.1:${liveHttpPort}/api/health" -UseBasicParsing -TimeoutSec 5).Content
             $apiBody = if ($rawContent -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($rawContent) } else { [string]$rawContent }
             $bePortOut = (& docker port "${livePrefix}-be" 2>$null | Out-String).Trim()
             $fePortOut = (& docker port "${livePrefix}-fe" 2>$null | Out-String).Trim()
-            Assert-TestCondition -Name "9c. [P0-01] Preserved Nginx resolves new backend/frontend DNS & serves 18088 with backend & frontend ports unexposed" -Condition ($healthRes.DnsVerified -and ($apiBody.Trim() -eq 'API_OK') -and [string]::IsNullOrWhiteSpace($bePortOut) -and [string]::IsNullOrWhiteSpace($fePortOut))
+            Assert-TestCondition -Name "9c. [P0-01] Preserved Nginx resolves new backend/frontend DNS & serves loopback port with backend & frontend ports unexposed" -Condition ($healthRes.DnsVerified -and ($apiBody.Trim() -eq 'API_OK') -and [string]::IsNullOrWhiteSpace($bePortOut) -and [string]::IsNullOrWhiteSpace($fePortOut))
 
             # P0-09 staged fallback restore check: try replacing backend with non-existent image -> MUST fail BEFORE touching existing running backend!
             $badCtx = $liveCtx.Clone()
@@ -761,7 +768,7 @@ server {
 
             # Stop backend -> test Watchdog cold-boot recovery holding shared lock (and verify watchdog exits 3 on active freeze)
             & docker stop "${livePrefix}-be" | Out-Null
-            $wdLiveOut = & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1") -EnvFilePath $liveEnv -ProjectName $livePrefix -RuntimeMode DockerCli -RuntimeSpecPath $liveSpecPath -StateRoot $liveWork 2>&1
+            $wdLiveOut = & $psExe -NoProfile -File (Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1") -EnvFilePath $liveEnv -ProjectName $livePrefix -RuntimeMode DockerCli -RuntimeSpecPath $liveSpecPath -StateRoot $liveWork 2>&1
             $wdExit = $LASTEXITCODE
             $wdText = ($wdLiveOut | Out-String).Trim()
             Assert-TestCondition -Name "9e. [P0-05] Watchdog DockerCli cold-boot recovers stopped backend cleanly with preserved Nginx" -Condition ($wdExit -eq 0 -and $wdText -match 'DockerCli Watchdog verification PASSED') -Detail "Exit=$wdExit Out=$wdText"
@@ -788,13 +795,13 @@ server {
                 try {
                     & docker network create $uNet | Out-Null
                     & docker volume create $uVol | Out-Null
-                    & docker run -d --name $uPg --network $uNet -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=drillpw -e POSTGRES_DB=gms_uplo_drill -p 127.0.0.1:15499:5432 "postgres:15.12-alpine" | Out-Null
+                    & docker run -d --pull=never --restart=no --name $uPg --network $uNet -e POSTGRES_USER=postgres -e POSTGRES_PASSWORD=drillpw -e POSTGRES_DB=gms_uplo_drill -p "127.0.0.1:${uPgPort}:5432" $livePgDigest | Out-Null
                     for ($uw = 0; $uw -lt 20; $uw++) {
                         & docker exec $uPg pg_isready -U postgres -d gms_uplo_drill 2>$null | Out-Null
                         if ($LASTEXITCODE -eq 0) { break }
                         Start-Sleep -Seconds 1
                     }
-                    & docker run --rm --network $uNet -e "DATABASE_URL=postgresql://postgres:drillpw@${uPg}:5432/gms_uplo_drill?schema=public" $uMigImg sh -c "npx prisma migrate deploy" | Out-Null
+                    & docker run --rm --pull=never --restart=no --network $uNet -e "DATABASE_URL=postgresql://postgres:drillpw@${uPg}:5432/gms_uplo_drill?schema=public" $uMigImg sh -c "npx prisma migrate deploy" | Out-Null
                     if ($LASTEXITCODE -ne 0) { throw "FIX C drill failed baseline prisma migrate deploy" }
                     "INSERT INTO `"AppSetting`" (id, key, value, `"updatedAt`") VALUES (gen_random_uuid()::text, 'GMS_ENVIRONMENT_ID', 'GMS-STAGING-UPLOADS-DRILL', NOW()), (gen_random_uuid()::text, 'GMS_INSTALLATION_UUID', '$uUuid', NOW()), (gen_random_uuid()::text, 'GMS_RESTORE_ALLOWED', 'TRUE', NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, `"updatedAt`" = NOW();" | & docker exec -i -e PGPASSWORD=drillpw $uPg psql -U postgres -d gms_uplo_drill -v ON_ERROR_STOP=1 | Out-Null
                     if ($LASTEXITCODE -ne 0) { throw "FIX C drill failed AppSetting insert" }
@@ -860,11 +867,11 @@ server {
 
                     $helperSeedCmd = {
                         param([string]$volName, [string]$markerText)
-                        $null = & docker run --rm --network none -v "${volName}:/vol" --entrypoint sh "postgres:15.12-alpine" -c "find /vol -mindepth 1 -delete && mkdir -p /vol/orig && printf '%s' '$markerText' > /vol/orig/sentinel.txt && chown -R 1000:1000 /vol" 2>&1
+                        $null = & docker run --rm --pull=never --network none -v "${volName}:/vol" --entrypoint sh $livePgDigest -c "find /vol -mindepth 1 -delete && mkdir -p /vol/orig && printf '%s' '$markerText' > /vol/orig/sentinel.txt && chown -R 1000:1000 /vol" 2>&1
                     }
                     $readVolFileCmd = {
                         param([string]$volName, [string]$relPath)
-                        $resRead = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--network', 'none', '-v', "${volName}:/vol", '--entrypoint', 'cat', 'postgres:15.12-alpine', "/vol/$relPath") -TimeoutMs 15000
+                        $resRead = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--pull=never', '--network', 'none', '-v', "${volName}:/vol", '--entrypoint', 'cat', $livePgDigest, "/vol/$relPath") -TimeoutMs 15000
                         if ($resRead.ExitCode -ne 0) { return '' }
                         return $resRead.Stdout.Trim()
                     }
@@ -877,7 +884,7 @@ server {
                         $rArgs = @(
                             "-NoProfile", "-File", (Join-Path $PSScriptRoot "gms-production-restore.ps1"),
                             "-ManifestPath", $uManHost,
-                            "-StagingPort", "15599",
+                            "-StagingPort", $uStagePort.ToString(),
                             "-LiveDbName", "gms_uplo_drill",
                             "-StagingDbName", "gms_uplo_stg",
                             "-PgUser", "postgres",
@@ -894,7 +901,7 @@ server {
                         if ($phase) { $rArgs += @("-FaultInjectionPhase", $phase) }
                         $oldE = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
                         try {
-                            $rOut = & pwsh @rArgs 2>&1
+                            $rOut = & $psExe @rArgs 2>&1
                             $rCode = $LASTEXITCODE
                         } finally { $ErrorActionPreference = $oldE }
                         $evPath = Join-Path $uLog "restore_evidence.json"
@@ -935,19 +942,19 @@ server {
                     & $helperSeedCmd $uVol "ORIGINAL_SENTINEL_V1"
                     $r9f8 = & $runRestoreDrillScenario ""
                     $s9f8Text = & $readVolFileCmd $uVol "gate/restored-proof.txt"
-                    $uOwner = (& docker run --rm --network none -v "${uVol}:/vol" --entrypoint stat "postgres:15.12-alpine" -c '%u:%g' /vol/gate/restored-proof.txt 2>$null | Out-String).Trim()
+                    $uOwner = (& docker run --rm --pull=never --network none -v "${uVol}:/vol" --entrypoint stat $livePgDigest -c '%u:%g' /vol/gate/restored-proof.txt 2>$null | Out-String).Trim()
                     $uOldExists = & $readVolFileCmd $uVol "orig/sentinel.txt"
                     Assert-TestCondition -Name "9m. [FIX C] Named-volume uploads happy-path restore verifies content, removes old files, and sets 1000:1000 ownership" -Condition ($r9f8.ExitCode -eq 0 -and $s9f8Text -eq $uRestoredContent -and [string]::IsNullOrWhiteSpace($uOldExists) -and $uOwner -eq "1000:1000") -Detail "Exit=$($r9f8.ExitCode) Owner=$uOwner"
                 } finally {
                     if ($null -eq $oldDrillEnv) { Remove-Item Env:GMS_ISOLATED_DRILL_ENVIRONMENT -ErrorAction SilentlyContinue } else { $env:GMS_ISOLATED_DRILL_ENVIRONMENT = $oldDrillEnv }
-                    & docker rm -f $uPg 2>$null | Out-Null
+                    & docker rm -f -v $uPg 2>$null | Out-Null
                     & docker network rm $uNet 2>$null | Out-Null
                     & docker volume rm $uVol 2>$null | Out-Null
                 }
             }
         } finally {
             foreach ($cn in @("${livePrefix}-nginx", "${livePrefix}-fe", "${livePrefix}-be", "${livePrefix}-mig", "${livePrefix}-pg")) {
-                & docker rm -f $cn 2>$null | Out-Null
+                & docker rm -f -v $cn 2>$null | Out-Null
             }
             foreach ($nn in @("${livePrefix}_proxy-net", "${livePrefix}_db-net")) {
                 & docker network rm $nn 2>$null | Out-Null

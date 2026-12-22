@@ -226,12 +226,14 @@ function Write-GmsTransientEnvFile {
 function Ensure-GmsDockerNetworks {
     param(
         [Parameter(Mandatory = $true)][hashtable]$Context,
-        [Parameter(Mandatory = $false)][switch]$DryRun
+        [Parameter(Mandatory = $false)][switch]$DryRun,
+        [Parameter(Mandatory = $false)][string[]]$NetworkKeys = @('db-net', 'proxy-net')
     )
     $Spec = $Context['Spec']
     $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
 
-    foreach ($netKey in @('db-net', 'proxy-net')) {
+    foreach ($netKey in $NetworkKeys) {
+        if (-not $Spec['networks'].Contains($netKey)) { continue }
         $netSpec = $Spec['networks'][$netKey]
         $netName = [string]$netSpec['name']
         $mustBeInternal = [bool]$netSpec['internal']
@@ -463,7 +465,9 @@ function New-GmsDockerContainerArgs {
         [Parameter(Mandatory = $false)][string]$ContainerNameOverride = '',
         [Parameter(Mandatory = $false)][string]$EnvFilePath = '',
         [Parameter(Mandatory = $false)][string]$GitSha = '',
-        [Parameter(Mandatory = $false)][switch]$IsRunRm
+        [Parameter(Mandatory = $false)][switch]$IsRunRm,
+        [Parameter(Mandatory = $false)][switch]$IsDetachedRun,
+        [Parameter(Mandatory = $false)][hashtable]$ExtraLabels = $null
     )
     $svc = $Spec['services'][$ServiceName]
     $cname = if ($ContainerNameOverride) { $ContainerNameOverride } else { [string]$svc['containerName'] }
@@ -473,6 +477,12 @@ function New-GmsDockerContainerArgs {
     if ($IsRunRm) {
         $args.Add('run')
         $args.Add('--rm')
+    } elseif ($IsDetachedRun) {
+        $args.Add('run')
+        $args.Add('-d')
+        $args.Add('--pull=never')
+        $args.Add('--restart')
+        $args.Add('no')
     } else {
         $args.Add('create')
     }
@@ -489,7 +499,7 @@ function New-GmsDockerContainerArgs {
         $args.Add($primaryAlias)
     }
 
-    if (-not $IsRunRm -and $svc.Contains('restartPolicy') -and $svc['restartPolicy']) {
+    if (-not $IsRunRm -and -not $IsDetachedRun -and $svc.Contains('restartPolicy') -and $svc['restartPolicy']) {
         $args.Add('--restart'); $args.Add([string]$svc['restartPolicy'])
     }
     if ($svc.Contains('user') -and -not [string]::IsNullOrWhiteSpace([string]$svc['user'])) {
@@ -557,9 +567,14 @@ function New-GmsDockerContainerArgs {
     foreach ($lk in $labels.Keys) {
         $args.Add('--label'); $args.Add("$lk=$($labels[$lk])")
     }
+    if ($null -ne $ExtraLabels) {
+        foreach ($elk in $ExtraLabels.Keys) {
+            $args.Add('--label'); $args.Add("$elk=$($ExtraLabels[$elk])")
+        }
+    }
 
     $args.Add($ImageRef)
-    if (-not $IsRunRm -and $svc.Contains('command') -and $svc['command']) {
+    if (-not $IsRunRm -and -not $IsDetachedRun -and $svc.Contains('command') -and $svc['command']) {
         foreach ($cmdArg in @($svc['command'])) {
             $args.Add([string]$cmdArg)
         }
@@ -587,7 +602,7 @@ function Invoke-GmsDockerCliMigrator {
         throw "MigratorImage reference is required for DockerCli migrator execution."
     }
 
-    [void](Ensure-GmsDockerNetworks -Context $Context)
+    [void](Ensure-GmsDockerNetworks -Context $Context -NetworkKeys @('db-net'))
 
     $baseName = [string]$Spec['services']['migrator']['containerName']
     $runName = "$baseName-run-$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))"
@@ -612,6 +627,595 @@ function Invoke-GmsDockerCliMigrator {
             Remove-Item -LiteralPath $tmpEnvFile -Force -ErrorAction SilentlyContinue
         }
     }
+}
+
+function Invoke-GmsPostgresQueryInternal {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string]$Sql,
+        [Parameter(Mandatory = $false)][int]$TimeoutMs = 20000
+    )
+    $Spec = $Context['Spec']
+    $pgName = [string]$Spec['services']['postgres']['containerName']
+    $DotEnvMap = if ($Context.ContainsKey('DotEnvMap') -and $Context['DotEnvMap']) { $Context['DotEnvMap'] } else { Read-GmsDotEnv -EnvFilePath ([string]$Context['EnvFilePath']) }
+    $pgUser = ConvertFrom-GmsEnvValue -Key 'POSTGRES_USER' -DotEnvMap $DotEnvMap -DefaultValue 'postgres'
+    $pgDb = ConvertFrom-GmsEnvValue -Key 'POSTGRES_DB' -DotEnvMap $DotEnvMap -DefaultValue 'gms'
+    $pgPass = ConvertFrom-GmsEnvValue -Key 'POSTGRES_PASSWORD' -DotEnvMap $DotEnvMap -DefaultValue ''
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    $envArg = @{}
+    if (-not [string]::IsNullOrWhiteSpace($pgPass)) { $envArg['PGPASSWORD'] = $pgPass }
+    return (Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $pgName, 'psql', '-h', '127.0.0.1', '-U', $pgUser, '-d', $pgDb, '-t', '-A', '-v', 'ON_ERROR_STOP=1') -Environment $envArg -StandardInput ($Sql + "`n") -TimeoutMs $TimeoutMs -RequireCompleteStandardInput)
+}
+
+function Test-GmsPostgresAdvisoryLockActive {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $sql = "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND granted = true;"
+    $r = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $sql -TimeoutMs 10000
+    if ($r.ExitCode -ne 0) {
+        return [PSCustomObject]@{ Active = $false; AdvisoryLockCount = -1; Error = $r.Stderr }
+    }
+    $cnt = 0
+    [void][int]::TryParse($r.Stdout.Trim(), [ref]$cnt)
+    return [PSCustomObject]@{ Active = ($cnt -gt 0); AdvisoryLockCount = $cnt; Error = '' }
+}
+
+function Get-GmsMigratorContainerRuntimeState {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $false)][string]$ContainerName = ''
+    )
+    $Spec = $Context['Spec']
+    $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
+    $proj = [string]$Spec['projectName']
+    $baseName = [string]$Spec['services']['migrator']['containerName']
+
+    $candidates = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::IsNullOrWhiteSpace($ContainerName)) {
+        $candidates.Add($ContainerName)
+    } else {
+        $psByLabel = Invoke-GmsDockerCliResult -DockerArgs @('ps', '-a', '--filter', "label=com.gms.project=$proj", '--filter', 'label=com.gms.role=migrator', '--format', '{{.Names}}') -DockerExecutor $DockerExecutor -TimeoutMs 10000
+        if ($psByLabel.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($psByLabel.Stdout)) {
+            foreach ($n in ($psByLabel.Stdout -split "`r?`n")) {
+                $t = $n.Trim()
+                if ($t -and -not $candidates.Contains($t)) { $candidates.Add($t) }
+            }
+        }
+        $psByName = Invoke-GmsDockerCliResult -DockerArgs @('ps', '-a', '--filter', "name=^/${baseName}-mig-", '--format', '{{.Names}}') -DockerExecutor $DockerExecutor -TimeoutMs 10000
+        if ($psByName.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($psByName.Stdout)) {
+            foreach ($n in ($psByName.Stdout -split "`r?`n")) {
+                $t = $n.Trim()
+                if ($t -and -not $candidates.Contains($t)) { $candidates.Add($t) }
+            }
+        }
+    }
+
+    $items = New-Object System.Collections.Generic.List[object]
+    foreach ($cn in $candidates) {
+        $ins = Invoke-GmsDockerCliResult -DockerArgs @('inspect', '--format', '{{.State.Status}}|{{.State.ExitCode}}|{{.State.OOMKilled}}|{{.State.FinishedAt}}|{{.Id}}|{{index .Config.Labels "com.gms.operation-id"}}', $cn) -DockerExecutor $DockerExecutor -TimeoutMs 10000
+        if ($ins.ExitCode -eq 0 -and $ins.Stdout.Contains('|')) {
+            $p = $ins.Stdout.Trim().Split('|')
+            $exitInt = 0
+            [void][int]::TryParse($p[1].Trim(), [ref]$exitInt)
+            $oomBool = ($p[2].Trim() -eq 'true')
+            $st = $p[0].Trim().ToLowerInvariant()
+            $items.Add([PSCustomObject]@{
+                ContainerName = $cn
+                Status        = $st
+                Running       = ($st -eq 'running')
+                ExitCode      = $exitInt
+                OOMKilled     = $oomBool
+                FinishedAt    = $p[3].Trim()
+                ContainerId   = $p[4].Trim()
+                OperationId   = if ($p.Length -ge 6) { $p[5].Trim() } else { '' }
+            })
+        }
+    }
+    return $items.ToArray()
+}
+
+function Wait-GmsDockerCliResilientMigrator {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string]$ContainerName,
+        [Parameter(Mandatory = $true)][string]$OperationId,
+        [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
+        [Parameter(Mandatory = $false)][int]$MonitorTimeoutSeconds = 600,
+        [Parameter(Mandatory = $false)][int]$PollIntervalSeconds = 2,
+        [Parameter(Mandatory = $false)][bool]$KeepContainerOnExit = $false
+    )
+    $Spec = $Context['Spec']
+    $WorkspaceRoot = [string]$Context['WorkspaceRoot']
+    $EffectiveStateRoot = if ($Context.ContainsKey('StateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Context['StateRoot'])) {
+        [string]$Context['StateRoot']
+    } elseif ($Spec -and $Spec.Contains('stateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Spec['stateRoot'])) {
+        [string]$Spec['stateRoot']
+    } else {
+        $WorkspaceRoot
+    }
+    $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
+    $logDir = Join-Path (Get-GmsLockDirectory -WorkspaceRoot $EffectiveStateRoot) 'logs'
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) {
+        New-Item -Path $logDir -ItemType Directory -Force | Out-Null
+    }
+    $logPath = Join-Path $logDir "migrator-${OperationId}.log"
+    $deadline = (Get-Date).AddSeconds($MonitorTimeoutSeconds)
+
+    while ($true) {
+        $states = @(Get-GmsMigratorContainerRuntimeState -Context $Context -ContainerName $ContainerName)
+        if ($states.Count -eq 0) {
+            throw "CRITICAL MIGRATION STATE MISSING: Expected detached migrator container '$ContainerName' disappeared before inspection! Inspect PostgreSQL _prisma_migrations before proceeding."
+        }
+        $st = $states[0]
+        $logSnap = Invoke-GmsDockerCliResult -DockerArgs @('logs', $ContainerName) -DockerExecutor $DockerExecutor -TimeoutMs 15000
+        $combinedLog = ($logSnap.Stdout + $(if ($logSnap.Stderr) { "`n" + $logSnap.Stderr } else { '' })).Trim()
+        if ($combinedLog) {
+            [System.IO.File]::WriteAllText($logPath, (ConvertTo-GmsRedactedDiagnostic -Text $combinedLog), [System.Text.UTF8Encoding]::new($false))
+        }
+
+        if (-not $st.Running -and ($st.Status -in @('exited', 'dead'))) {
+            $finalStatus = if ($st.ExitCode -eq 0 -and -not $st.OOMKilled) { 'COMPLETED' } else { 'FAILED' }
+            [void](Write-GmsMigratorExecutionState -WorkspaceRoot $EffectiveStateRoot -MigratorState ([ordered]@{
+                operationId      = $OperationId
+                containerName    = $ContainerName
+                containerId      = $st.ContainerId
+                targetReleaseTag = $TargetReleaseTag
+                status           = $finalStatus
+                exitCode         = $st.ExitCode
+                oomKilled        = $st.OOMKilled
+                finishedAt       = $st.FinishedAt
+                logFilePath      = $logPath
+                containerRemoved = (-not $KeepContainerOnExit)
+                updatedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
+            }))
+            if (-not $KeepContainerOnExit) {
+                [void](Invoke-GmsDockerCliResult -DockerArgs @('rm', '-f', $ContainerName) -DockerExecutor $DockerExecutor -TimeoutMs 15000)
+            }
+            return [PSCustomObject]@{
+                Status           = $finalStatus
+                ContainerRunning = $false
+                ExitCode         = $st.ExitCode
+                OOMKilled        = $st.OOMKilled
+                ContainerName    = $ContainerName
+                ContainerId      = $st.ContainerId
+                LogFilePath      = $logPath
+                Logs             = $combinedLog
+            }
+        }
+
+        if ((Get-Date) -ge $deadline) {
+            # CRITICAL LIFECYCLE PROTECTION: NEVER kill a still-running migration container on monitor timeout!
+            [void](Write-GmsMigratorExecutionState -WorkspaceRoot $EffectiveStateRoot -MigratorState ([ordered]@{
+                operationId      = $OperationId
+                containerName    = $ContainerName
+                containerId      = $st.ContainerId
+                targetReleaseTag = $TargetReleaseTag
+                status           = 'MONITOR_TIMEOUT'
+                exitCode         = $null
+                oomKilled        = $false
+                finishedAt       = ''
+                logFilePath      = $logPath
+                containerRemoved = $false
+                updatedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
+            }))
+            return [PSCustomObject]@{
+                Status           = 'RUNNING_TIMEOUT'
+                ContainerRunning = $true
+                ExitCode         = 125
+                OOMKilled        = $false
+                ContainerName    = $ContainerName
+                ContainerId      = $st.ContainerId
+                LogFilePath      = $logPath
+                Logs             = $combinedLog
+            }
+        }
+
+        Start-Sleep -Seconds $PollIntervalSeconds
+    }
+}
+
+function Invoke-GmsDockerCliResilientMigrator {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string[]]$CommandArgs,
+        [Parameter(Mandatory = $true)][string]$OperationId,
+        [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
+        [Parameter(Mandatory = $false)][int]$MonitorTimeoutSeconds = 600,
+        [Parameter(Mandatory = $false)][int]$PollIntervalSeconds = 2
+    )
+    $Spec = $Context['Spec']
+    $WorkspaceRoot = [string]$Context['WorkspaceRoot']
+    $EffectiveStateRoot = if ($Context.ContainsKey('StateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Context['StateRoot'])) {
+        [string]$Context['StateRoot']
+    } elseif ($Spec -and $Spec.Contains('stateRoot') -and -not [string]::IsNullOrWhiteSpace([string]$Spec['stateRoot'])) {
+        [string]$Spec['stateRoot']
+    } else {
+        $WorkspaceRoot
+    }
+    $DockerExecutor = if ($Context.ContainsKey('DockerExecutor')) { $Context['DockerExecutor'] } else { $null }
+    $MigratorImage = if ($Context.ContainsKey('MigratorImage') -and $Context['MigratorImage']) { [string]$Context['MigratorImage'] } else { [string]$env:MIGRATOR_IMAGE }
+    if ([string]::IsNullOrWhiteSpace($MigratorImage)) {
+        throw "MigratorImage reference is required for DockerCli resilient migrator execution."
+    }
+
+    # Check active detached migrator containers FIRST (never launch duplicate migrator!)
+    $activeContainers = @(Get-GmsMigratorContainerRuntimeState -Context $Context | Where-Object { $_.Running })
+    if ($activeContainers.Count -gt 0) {
+        $existing = $activeContainers[0]
+        if ($existing.OperationId -eq $OperationId) {
+            Write-Host "[GMS Migrator Lifecycle] Re-attaching to running migrator container '$($existing.ContainerName)' for Op '$OperationId'..." -ForegroundColor Yellow
+            return (Wait-GmsDockerCliResilientMigrator -Context $Context -ContainerName $existing.ContainerName -OperationId $OperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $MonitorTimeoutSeconds -PollIntervalSeconds $PollIntervalSeconds)
+        }
+        throw "CRITICAL MIGRATOR CONCURRENCY VIOLATION: Active migrator container '$($existing.ContainerName)' (Op='$($existing.OperationId)') is still running. Refusing to start a second migrator or kill the active migration."
+    }
+
+    $advLock = Test-GmsPostgresAdvisoryLockActive -Context $Context
+    if ($advLock.Active) {
+        throw "CRITICAL MIGRATOR CONCURRENCY VIOLATION: PostgreSQL holds $($advLock.AdvisoryLockCount) active advisory lock(s). Refusing to launch concurrent migration."
+    }
+
+    [void](Ensure-GmsDockerNetworks -Context $Context -NetworkKeys @('db-net'))
+
+    $baseName = [string]$Spec['services']['migrator']['containerName']
+    $runName = "$baseName-mig-$($OperationId.Substring(0, [Math]::Min(8, $OperationId.Length)))-$([System.Guid]::NewGuid().ToString('N').Substring(0, 6))"
+    $envMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'migrator'
+    $tmpEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $envMap
+
+    try {
+        $gitSha = if ($Context.ContainsKey('GitSha')) { [string]$Context['GitSha'] } else { '' }
+        $createRunArgs = New-GmsDockerContainerArgs `
+            -Spec $Spec `
+            -ServiceName 'migrator' `
+            -ImageRef $MigratorImage `
+            -PrimaryNetworkKey 'db-net' `
+            -ContainerNameOverride $runName `
+            -EnvFilePath $tmpEnvFile `
+            -GitSha $gitSha `
+            -IsDetachedRun `
+            -ExtraLabels @{ 'com.gms.role' = 'migrator'; 'com.gms.operation-id' = $OperationId }
+        $fullArgs = $createRunArgs + $CommandArgs
+        $launch = Invoke-GmsDockerCliResult -DockerArgs $fullArgs -DockerExecutor $DockerExecutor -TimeoutMs 30000
+        if ($launch.ExitCode -ne 0) {
+            throw "Failed launching detached migrator '$runName': $(ConvertTo-GmsRedactedDiagnostic -Text ($launch.Stderr + "`n" + $launch.Stdout))"
+        }
+        $cid = $launch.Stdout.Trim()
+        [void](Write-GmsMigratorExecutionState -WorkspaceRoot $EffectiveStateRoot -MigratorState ([ordered]@{
+            operationId      = $OperationId
+            containerName    = $runName
+            containerId      = $cid
+            targetReleaseTag = $TargetReleaseTag
+            command          = ($CommandArgs -join ' ')
+            status           = 'RUNNING'
+            startedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
+            updatedAtUtc     = (Get-Date).ToUniversalTime().ToString('o')
+        }))
+    } finally {
+        if ($tmpEnvFile -and (Test-Path -LiteralPath $tmpEnvFile -PathType Leaf)) {
+            Remove-Item -LiteralPath $tmpEnvFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    return (Wait-GmsDockerCliResilientMigrator -Context $Context -ContainerName $runName -OperationId $OperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $MonitorTimeoutSeconds -PollIntervalSeconds $PollIntervalSeconds)
+}
+
+function Get-GmsDatabaseMigrationState {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$ExpectedMigrationChecksums = $null
+    )
+    $tblRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql "SELECT CASE WHEN to_regclass('public.""_prisma_migrations""') IS NOT NULL THEN '1' ELSE '0' END;"
+    if ($tblRes.ExitCode -ne 0 -or $tblRes.Stdout.Trim() -ne '1') {
+        return [ordered]@{
+            HasTable          = $false
+            AppliedMigrations = @()
+            Unfinished        = @()
+            UnfinishedCount   = -1
+            MatchesExpected   = $false
+            ChecksumMismatches = @()
+            MissingExpected   = @()
+            UnexpectedApplied = @()
+        }
+    }
+
+    $q = @"
+SELECT migration_name || '|' || COALESCE(checksum, '') || '|' ||
+       CASE WHEN finished_at IS NOT NULL THEN 'FINISHED'
+            WHEN rolled_back_at IS NOT NULL THEN 'ROLLED_BACK'
+            ELSE 'UNFINISHED' END
+FROM "_prisma_migrations"
+ORDER BY started_at ASC, migration_name ASC;
+"@
+    $r = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $q
+    if ($r.ExitCode -ne 0) {
+        throw "Failed querying _prisma_migrations: $($r.Stderr)"
+    }
+    $appliedMap = @{}
+    $unfinished = New-Object System.Collections.Generic.List[string]
+    $appliedNames = New-Object System.Collections.Generic.List[string]
+    foreach ($line in ($r.Stdout -split "`r?`n")) {
+        $t = $line.Trim()
+        if (-not $t -or -not $t.Contains('|')) { continue }
+        $p = $t.Split('|')
+        $mName = $p[0].Trim()
+        $mSum = $p[1].Trim().ToLowerInvariant()
+        $mState = $p[2].Trim()
+        if ($mState -eq 'UNFINISHED') {
+            $unfinished.Add($mName)
+        } elseif ($mState -eq 'FINISHED') {
+            $appliedNames.Add($mName)
+            $appliedMap[$mName] = $mSum
+        }
+    }
+
+    $missing = New-Object System.Collections.Generic.List[string]
+    $unexpected = New-Object System.Collections.Generic.List[string]
+    $mismatches = New-Object System.Collections.Generic.List[string]
+    [bool]$matchesExpected = ($unfinished.Count -eq 0 -and $appliedNames.Count -gt 0)
+
+    if ($null -ne $ExpectedMigrationChecksums -and $ExpectedMigrationChecksums.Count -gt 0) {
+        foreach ($ek in ($ExpectedMigrationChecksums.Keys | Sort-Object)) {
+            if (-not $appliedMap.ContainsKey($ek)) {
+                $missing.Add($ek)
+            } else {
+                $expHash = ([string]$ExpectedMigrationChecksums[$ek]).ToLowerInvariant()
+                if ($expHash -notmatch '^[a-f0-9]{64}$' -or $appliedMap[$ek] -ne $expHash) {
+                    $mismatches.Add("$ek (expected=$expHash, actual=$($appliedMap[$ek]))")
+                }
+            }
+        }
+        foreach ($ak in $appliedNames) {
+            if (-not $ExpectedMigrationChecksums.Contains($ak)) {
+                $unexpected.Add($ak)
+            }
+        }
+        $matchesExpected = ($unfinished.Count -eq 0 -and $missing.Count -eq 0 -and $unexpected.Count -eq 0 -and $mismatches.Count -eq 0)
+    }
+
+    return [ordered]@{
+        HasTable           = $true
+        AppliedCount       = $appliedNames.Count
+        AppliedMigrations  = $appliedNames.ToArray()
+        AppliedChecksums   = $appliedMap
+        Unfinished         = $unfinished.ToArray()
+        UnfinishedCount    = $unfinished.Count
+        MissingExpected    = $missing.ToArray()
+        UnexpectedApplied  = $unexpected.ToArray()
+        ChecksumMismatches = $mismatches.ToArray()
+        MatchesExpected    = $matchesExpected
+    }
+}
+
+function Assert-GmsMigrationCompletionGate {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$ExpectedMigrationChecksums = $null,
+        [Parameter(Mandatory = $false)][int]$MigratorExitCode = -1,
+        [Parameter(Mandatory = $false)][bool]$MigratorOomKilled = $false,
+        [Parameter(Mandatory = $false)][switch]$AllowMissingExitCodeForLegacySchemaOnly,
+        [Parameter(Mandatory = $false)][switch]$RunMigratorInvariantScripts,
+        [Parameter(Mandatory = $false)][switch]$VerifyCoreTablesAndConstraints,
+        [Parameter(Mandatory = $false)][switch]$RequireDatabaseRoleGrants
+    )
+    [string]$verificationSource = 'MigratorExitCodeVerified'
+    if ($MigratorOomKilled) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Migrator OOMKilled=$MigratorOomKilled. Migration NOT verified."
+    }
+    if ($MigratorExitCode -gt 0) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Migrator exit code was $MigratorExitCode. Migration NOT verified."
+    }
+    if ($MigratorExitCode -lt 0) {
+        if (-not $AllowMissingExitCodeForLegacySchemaOnly) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Missing verified migrator exit code (MigratorExitCode=$MigratorExitCode). Refusing to fabricate exit code 0."
+        }
+        $verificationSource = 'LegacySchemaVerificationWithoutExitCode'
+        Write-Warning "[GMS Migration Gate] Resuming without reliable migrator-state exit code; enforcing full schema, checksum, constraint, index, FK, role, and invariant verification (LEGACY_SCHEMA_VERIFICATION)."
+    }
+
+    $adv = Test-GmsPostgresAdvisoryLockActive -Context $Context
+    if ($adv.Active) {
+        throw "CRITICAL MIGRATION GATE FAILURE: PostgreSQL still holds $($adv.AdvisoryLockCount) active advisory lock(s)."
+    }
+
+    $migState = Get-GmsDatabaseMigrationState -Context $Context -ExpectedMigrationChecksums $ExpectedMigrationChecksums
+    if (-not $migState.HasTable) {
+        throw "CRITICAL MIGRATION GATE FAILURE: _prisma_migrations table missing in database."
+    }
+    if ($migState.UnfinishedCount -gt 0) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Detected $($migState.UnfinishedCount) unfinished migration(s): [$($migState.Unfinished -join ', ')]."
+    }
+    if ($migState.MissingExpected.Count -gt 0) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Missing expected migration(s): [$($migState.MissingExpected -join ', ')]."
+    }
+    if ($migState.UnexpectedApplied.Count -gt 0) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Unexpected forward migration(s) found in DB: [$($migState.UnexpectedApplied -join ', ')]."
+    }
+    if ($migState.ChecksumMismatches.Count -gt 0) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Migration checksum mismatch(es): [$($migState.ChecksumMismatches -join '; ')]."
+    }
+    if ($migState.AppliedCount -le 0) {
+        throw "CRITICAL MIGRATION GATE FAILURE: Applied migration count is 0."
+    }
+
+    if ($VerifyCoreTablesAndConstraints) {
+        $coreTables = @(
+            'User', 'Transaction', 'WeighbridgeRecord', 'WarehouseProcess', 'QcVehicleCheck',
+            'IncomingMaterialCheck', 'Attachment', 'FraudCheck', 'ActivityLog', 'AppSetting',
+            'Announcement', 'SystemIssue', 'TransactionCorrection', 'TransactionCorrectionItem',
+            'TransactionStatusHistory', 'UserWarehouseAccess', '_prisma_migrations'
+        )
+        $listSql = ($coreTables | ForEach-Object { "'$_'" }) -join ','
+        $tblCheckSql = @"
+SELECT expected_tbl
+FROM unnest(ARRAY[$listSql]) AS expected_tbl
+WHERE to_regclass('public."' || expected_tbl || '"') IS NULL;
+"@
+        $tblRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $tblCheckSql
+        if ($tblRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Failed verifying schema tables: $($tblRes.Stderr)"
+        }
+        $missingTbls = @($tblRes.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($missingTbls.Count -gt 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Missing required schema table(s): [$($missingTbls -join ', ')]."
+        }
+
+        $orphanSql = @"
+SELECT COALESCE((
+  (SELECT COUNT(*) FROM "WeighbridgeRecord" w LEFT JOIN "Transaction" t ON w."transactionId" = t.id WHERE t.id IS NULL) +
+  (SELECT COUNT(*) FROM "WarehouseProcess" wp LEFT JOIN "Transaction" t ON wp."transactionId" = t.id WHERE t.id IS NULL) +
+  (SELECT COUNT(*) FROM "QcVehicleCheck" qc LEFT JOIN "Transaction" t ON qc."transactionId" = t.id WHERE t.id IS NULL) +
+  (SELECT COUNT(*) FROM "IncomingMaterialCheck" inc LEFT JOIN "Transaction" t ON inc."transactionId" = t.id WHERE t.id IS NULL) +
+  (SELECT COUNT(*) FROM "Attachment" a LEFT JOIN "Transaction" t ON a."transactionId" = t.id WHERE t.id IS NULL) +
+  (SELECT COUNT(*) FROM "TransactionStatusHistory" h LEFT JOIN "Transaction" t ON h."transactionId" = t.id WHERE t.id IS NULL) +
+  (SELECT COUNT(*) FROM "UserWarehouseAccess" uwa LEFT JOIN "User" u ON uwa."userId" = u.id WHERE u.id IS NULL) +
+  (SELECT COUNT(*) FROM "Transaction" t LEFT JOIN "User" u ON t."createdById" = u.id WHERE t."createdById" IS NOT NULL AND u.id IS NULL)
+), 0);
+"@
+        $orpRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $orphanSql
+        if ($orpRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Referential integrity query failed: $($orpRes.Stderr)"
+        }
+        $orphanCnt = 0
+        [void][int]::TryParse($orpRes.Stdout.Trim(), [ref]$orphanCnt)
+        if ($orphanCnt -gt 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Detected $orphanCnt referential integrity orphan row(s)."
+        }
+
+        $pkCheckSql = @"
+SELECT COUNT(*) FROM pg_constraint con
+JOIN pg_class rel ON rel.oid = con.conrelid
+JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+WHERE nsp.nspname = 'public' AND rel.relname IN ($listSql) AND con.contype = 'p';
+"@
+        $pkRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $pkCheckSql
+        if ($pkRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Failed verifying primary key constraints: $($pkRes.Stderr)"
+        }
+        $pkCnt = 0
+        [void][int]::TryParse($pkRes.Stdout.Trim(), [ref]$pkCnt)
+        if ($pkCnt -lt $coreTables.Count) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Expected >= $($coreTables.Count) primary key constraints across core tables, found $pkCnt."
+        }
+
+        # Verify critical physical columns, types, FKs, and unique indexes
+        $colCheckSql = @"
+WITH expected(tbl, col, dt_pattern) AS (
+  VALUES
+    ('User', 'id', 'text|character varying|uuid'),
+    ('User', 'username', 'text|character varying'),
+    ('User', 'password', 'text|character varying'),
+    ('User', 'role', 'USER-DEFINED|text|character varying'),
+    ('User', 'isActive', 'boolean'),
+    ('Transaction', 'id', 'text|character varying|uuid'),
+    ('Transaction', 'transactionNumber', 'text|character varying'),
+    ('Transaction', 'status', 'USER-DEFINED|text|character varying'),
+    ('Transaction', 'grossWeight', 'double precision|numeric|real'),
+    ('Transaction', 'tareWeight', 'double precision|numeric|real'),
+    ('Transaction', 'netWeight', 'double precision|numeric|real'),
+    ('Transaction', 'isVoided', 'boolean'),
+    ('Transaction', 'updatedAt', 'timestamp'),
+    ('WeighbridgeRecord', 'id', 'text|character varying|uuid'),
+    ('WeighbridgeRecord', 'transactionId', 'text|character varying|uuid'),
+    ('WeighbridgeRecord', 'weight', 'double precision|numeric|real'),
+    ('WeighbridgeRecord', 'type', 'USER-DEFINED|text|character varying'),
+    ('Attachment', 'id', 'text|character varying|uuid'),
+    ('Attachment', 'transactionId', 'text|character varying|uuid'),
+    ('Attachment', 'size', 'integer|bigint'),
+    ('Attachment', 'filePath', 'text|character varying'),
+    ('ActivityLog', 'id', 'text|character varying|uuid'),
+    ('ActivityLog', 'action', 'text|character varying'),
+    ('ActivityLog', 'createdAt', 'timestamp'),
+    ('AppSetting', 'key', 'text|character varying'),
+    ('AppSetting', 'value', 'text|character varying')
+)
+SELECT e.tbl || '.' || e.col || ':' || COALESCE(c.data_type, 'MISSING')
+FROM expected e
+LEFT JOIN information_schema.columns c
+  ON c.table_schema = 'public' AND c.table_name = e.tbl AND c.column_name = e.col
+WHERE c.column_name IS NULL OR c.data_type !~* ('^(' || e.dt_pattern || ')');
+"@
+        $colRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $colCheckSql
+        if ($colRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Failed verifying schema columns and types: $($colRes.Stderr)"
+        }
+        $badCols = @($colRes.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($badCols.Count -gt 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Required column/type mismatch(es): [$($badCols -join ', ')]."
+        }
+
+        $fkCheckSql = @"
+SELECT req_tbl
+FROM unnest(ARRAY['WeighbridgeRecord','WarehouseProcess','QcVehicleCheck','IncomingMaterialCheck','Attachment','TransactionStatusHistory','UserWarehouseAccess']) AS req_tbl
+WHERE NOT EXISTS (
+  SELECT 1 FROM pg_constraint con
+  JOIN pg_class rel ON rel.oid = con.conrelid
+  JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+  WHERE nsp.nspname = 'public' AND rel.relname = req_tbl AND con.contype = 'f'
+);
+"@
+        $fkRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $fkCheckSql
+        if ($fkRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Failed verifying foreign keys: $($fkRes.Stderr)"
+        }
+        $missingFks = @($fkRes.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($missingFks.Count -gt 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Missing foreign key constraint(s) on table(s): [$($missingFks -join ', ')]."
+        }
+
+        $idxCheckSql = @"
+SELECT req_idx_tbl
+FROM unnest(ARRAY['User','Transaction','AppSetting']) AS req_idx_tbl
+WHERE NOT EXISTS (
+  SELECT 1 FROM pg_index idx
+  JOIN pg_class rel ON rel.oid = idx.indrelid
+  JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace
+  WHERE nsp.nspname = 'public' AND rel.relname = req_idx_tbl AND idx.indisunique AND NOT idx.indisprimary
+);
+"@
+        $idxRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $idxCheckSql
+        if ($idxRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Failed verifying unique indexes: $($idxRes.Stderr)"
+        }
+        $missingIdx = @($idxRes.Stdout -split "`r?`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($missingIdx.Count -gt 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Missing unique index(es) on table(s): [$($missingIdx -join ', ')]."
+        }
+    }
+
+    if ($RequireDatabaseRoleGrants) {
+        $dot = if ($Context.ContainsKey('DotEnvMap') -and $null -ne $Context['DotEnvMap']) { $Context['DotEnvMap'] } else { @{} }
+        $appUser = if ($dot.Contains('GMS_APP_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_APP_USER'])) { [string]$dot['GMS_APP_USER'] } else { 'gms_app' }
+        $ownerUser = if ($dot.Contains('GMS_OWNER_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_OWNER_USER'])) { [string]$dot['GMS_OWNER_USER'] } else { 'gms_owner' }
+        $bkpUser = if ($dot.Contains('GMS_BACKUP_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_BACKUP_USER'])) { [string]$dot['GMS_BACKUP_USER'] } else { 'gms_backup' }
+        $privSql = @"
+SELECT
+  (SELECT COUNT(*) FROM pg_roles WHERE rolname IN ('$appUser','$ownerUser','$bkpUser') AND NOT rolsuper AND rolcanlogin) || '|' ||
+  has_table_privilege('$appUser', 'public."Transaction"', 'SELECT')::text || '|' ||
+  has_table_privilege('$appUser', 'public."Transaction"', 'INSERT')::text || '|' ||
+  has_table_privilege('$appUser', 'public."Transaction"', 'UPDATE')::text || '|' ||
+  has_table_privilege('$bkpUser', 'public."Transaction"', 'SELECT')::text;
+"@
+        $privRes = Invoke-GmsPostgresQueryInternal -Context $Context -Sql $privSql
+        if ($privRes.ExitCode -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: Database role grant check failed: $($privRes.Stderr)"
+        }
+        $pParts = $privRes.Stdout.Trim().Split('|')
+        if ($pParts.Count -lt 5 -or [int]$pParts[0] -lt 3 -or $pParts[1] -notmatch '^(t|true)$' -or $pParts[2] -notmatch '^(t|true)$' -or $pParts[3] -notmatch '^(t|true)$' -or $pParts[4] -notmatch '^(t|true)$') {
+            throw "CRITICAL MIGRATION GATE FAILURE: Database least-privilege roles or table grants incomplete (raw=$($privRes.Stdout.Trim()))."
+        }
+    }
+
+    if ($RunMigratorInvariantScripts) {
+        $invOut = Invoke-GmsDockerCliMigrator -Context $Context -CommandArgs @('node', 'scripts/verify-migration-invariants.js')
+        if ($LASTEXITCODE -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: verify-migration-invariants.js failed (Exit=$LASTEXITCODE): $($invOut | Out-String)"
+        }
+        $audOut = Invoke-GmsDockerCliMigrator -Context $Context -CommandArgs @('node', 'scripts/enforce-audit-immutability.js')
+        if ($LASTEXITCODE -ne 0) {
+            throw "CRITICAL MIGRATION GATE FAILURE: enforce-audit-immutability.js failed (Exit=$LASTEXITCODE): $($audOut | Out-String)"
+        }
+    }
+
+    $migState['VerificationSource'] = $verificationSource
+    return $migState
 }
 
 function Wait-GmsDockerCliContainerHealthy {
@@ -761,7 +1365,7 @@ function Deploy-GmsDockerCliServices {
     $Context['BackendImage'] = $BackendImage
     $Context['FrontendImage'] = $FrontendImage
 
-    [void](Ensure-GmsDockerNetworks -Context $Context)
+    [void](Ensure-GmsDockerNetworks -Context $Context -NetworkKeys @('db-net'))
     [void](Assert-GmsDockerCliPreMutationReady -Context $Context -CheckImages)
 
     # CRITICAL POSTGRES PROTECTION: Existing running postgres container & volume are NEVER removed/recreated.
@@ -961,7 +1565,7 @@ function Invoke-GmsRecoverySmokeAuthBootstrap {
         throw "CRITICAL AUTH BOOTSTRAP FAILURE: Verified immutable backend image '$BackendImageRef' is missing locally."
     }
 
-    [void](Ensure-GmsDockerNetworks -Context $Context)
+    [void](Ensure-GmsDockerNetworks -Context $Context -NetworkKeys @('db-net'))
 
     $beSvc = $Spec['services']['backend']
     $beBaseName = [string]$beSvc['containerName']
@@ -978,6 +1582,7 @@ function Invoke-GmsRecoverySmokeAuthBootstrap {
         $runArgs = New-Object System.Collections.Generic.List[string]
         $runArgs.Add('run')
         $runArgs.Add('-d')
+        $runArgs.Add('--pull=never')
         $runArgs.Add('--name'); $runArgs.Add($authContainerName)
         $runArgs.Add('--network'); $runArgs.Add($dbNetName)
         $runArgs.Add('--restart'); $runArgs.Add('no')
@@ -995,6 +1600,11 @@ function Invoke-GmsRecoverySmokeAuthBootstrap {
         $runArgs.Add('--label'); $runArgs.Add('com.gms.service=recovery-auth')
         $runArgs.Add('--label'); $runArgs.Add("com.gms.project=$([string]$Spec['projectName'])")
         $runArgs.Add('--label'); $runArgs.Add('com.gms.runtimeMode=DockerCli')
+        if ($beSvc.Contains('labels') -and $beSvc['labels']) {
+            foreach ($lk in $beSvc['labels'].Keys) {
+                $runArgs.Add('--label'); $runArgs.Add("$lk=$($beSvc['labels'][$lk])")
+            }
+        }
         $runArgs.Add($BackendImageRef)
         if ($beSvc.Contains('command') -and $beSvc['command']) {
             foreach ($cmdArg in @($beSvc['command'])) { $runArgs.Add([string]$cmdArg) }
@@ -1064,6 +1674,7 @@ Export-ModuleMember -Function @(
     'Invoke-GmsDockerCliResult',
     'Invoke-GmsDockerCliRaw',
     'Build-GmsServiceEnvironmentMap',
+    'Write-GmsTransientEnvFile',
     'Ensure-GmsDockerNetworks',
     'Assert-GmsContainerOwnership',
     'Assert-GmsDockerCliPreMutationReady',
@@ -1072,6 +1683,12 @@ Export-ModuleMember -Function @(
     'Stop-GmsDockerCliWriters',
     'New-GmsDockerContainerArgs',
     'Invoke-GmsDockerCliMigrator',
+    'Test-GmsPostgresAdvisoryLockActive',
+    'Get-GmsMigratorContainerRuntimeState',
+    'Wait-GmsDockerCliResilientMigrator',
+    'Invoke-GmsDockerCliResilientMigrator',
+    'Get-GmsDatabaseMigrationState',
+    'Assert-GmsMigrationCompletionGate',
     'Recreate-GmsDockerCliServiceContainer',
     'Deploy-GmsDockerCliServices',
     'Test-GmsDockerCliHealth',

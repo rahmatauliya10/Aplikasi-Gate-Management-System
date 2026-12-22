@@ -10,70 +10,70 @@
 # ==============================================================================
 
 param(
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$ManifestPath = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$StagingPort = "5435",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$LiveDbName = "gms",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$StagingDbName = "gms_restore_staging",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$PgUser = "postgres",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$PgPass = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$PgHost = "localhost",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$LiveContainer = "gate-system-postgres",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$ExpectedEnvironmentId = "GMS-PROD-SJA-01",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$ExpectedInstallationUuid = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [switch]$InitializeNewEnvironment,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$FaultInjectionPhase = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$MaintenanceDir = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$UploadsDirectory = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$UploadsVolumeName = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$LogDirectory = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$RecoveryOperationId = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$PgPort = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [switch]$PreserveMaintenanceFlag,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [switch]$ManagedByOrchestrator,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [switch]$Force,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [switch]$ExportFunctionsOnly
 )
 
@@ -93,7 +93,8 @@ Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force
 if (-not (Test-Path -Path $LogDir -PathType Container)) {
     try {
         New-Item -Path $LogDir -ItemType Directory -Force | Out-Null
-    } catch {
+    }
+    catch {
         $LogDir = Join-Path -Path $ProjectRootDir -ChildPath "artifacts/logs"
         $LogFile = Join-Path -Path $LogDir -ChildPath "production_restore.log"
         $RestoreEvidencePath = Join-Path -Path $LogDir -ChildPath "restore_evidence.json"
@@ -108,7 +109,8 @@ function Write-Log {
     [string]$Timestamp = (Get-Date).ToString("yyyy-MM-dd HH:mm:ss")
     [string]$SafeMsg = if (Get-Command ConvertTo-GmsRedactedDiagnostic -ErrorAction SilentlyContinue) {
         ConvertTo-GmsRedactedDiagnostic -Text $Message
-    } else {
+    }
+    else {
         $Message
     }
     [string]$LogEntry = "[$Timestamp] [$Level] $SafeMsg"
@@ -118,11 +120,11 @@ function Write-Log {
 
 function Clear-StaleGmsRestoreArtifacts {
     param(
-        [Parameter(Mandatory=$true)][string]$Container,
-        [Parameter(Mandatory=$false)][string]$CurrentOperationId = "",
-        [Parameter(Mandatory=$false)][string]$LedgerPath = "",
-        [Parameter(Mandatory=$false)][scriptblock]$LedgerInspector = $null,
-        [Parameter(Mandatory=$false)][scriptblock]$CommandExecutor = $null
+        [Parameter(Mandatory = $true)][string]$Container,
+        [Parameter(Mandatory = $false)][string]$CurrentOperationId = "",
+        [Parameter(Mandatory = $false)][string]$LedgerPath = "",
+        [Parameter(Mandatory = $false)][scriptblock]$LedgerInspector = $null,
+        [Parameter(Mandatory = $false)][scriptblock]$CommandExecutor = $null
     )
     try {
         # Securely sweep GMS restore staging directories based on strict forensic retention governance.
@@ -136,7 +138,8 @@ function Clear-StaleGmsRestoreArtifacts {
         [string]$staleDirs = ""
         if ($CommandExecutor) {
             $staleDirs = (& $CommandExecutor $Container $findScript | Out-String).Trim()
-        } else {
+        }
+        else {
             $findRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', $findScript) -TimeoutMs 15000
             $staleDirs = $findRes.Stdout.Trim()
         }
@@ -147,7 +150,8 @@ function Clear-StaleGmsRestoreArtifacts {
                 if ($CommandExecutor) {
                     [string]$readMetaScript = "test -f `"$d/stage.meta.json`" && cat `"$d/stage.meta.json`" || true"
                     $metaJson = (& $CommandExecutor $Container $readMetaScript | Out-String).Trim()
-                } else {
+                }
+                else {
                     $readMetaRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', 'if [ -f "$1" ]; then cat "$1"; fi', 'sh', "$d/stage.meta.json") -TimeoutMs 15000
                     if ($readMetaRes.ExitCode -eq 0) {
                         $metaJson = $readMetaRes.Stdout.Trim()
@@ -178,12 +182,14 @@ function Clear-StaleGmsRestoreArtifacts {
                         if ($status -in @("FAILED", "IN_PROGRESS", "RESTORING")) {
                             # Strict forensic retention: Never delete failed or incomplete operations by age
                             Write-Log "  [FORENSIC PRESERVE] Preserving unreconciled recovery artifact: $d (Op: $opId, Status: $status, Age: ${ageHours}h). Incomplete/failed artifacts are strictly preserved for operator review." -Level "INFO"
-                        } elseif ($status -eq "COMPLETED") {
+                        }
+                        elseif ($status -eq "COMPLETED") {
                             # Completed operations may only be pruned if confirmed VERIFIED in the recovery ledger
                             [bool]$isVerified = $false
                             if ($LedgerInspector) {
                                 $isVerified = [bool](& $LedgerInspector $opId)
-                            } elseif ($LedgerPath -and (Test-Path -Path $LedgerPath -PathType Leaf)) {
+                            }
+                            elseif ($LedgerPath -and (Test-Path -Path $LedgerPath -PathType Leaf)) {
                                 try {
                                     $ledgerContent = Get-Content -Path $LedgerPath -Raw -ErrorAction SilentlyContinue
                                     if ($ledgerContent) {
@@ -192,22 +198,27 @@ function Clear-StaleGmsRestoreArtifacts {
                                             $isVerified = $true
                                         }
                                     }
-                                } catch {}
+                                }
+                                catch {}
                             }
 
                             if ($isVerified) {
                                 $shouldPrune = $true
                                 $pruneReason = "reconciled and verified operation [$opId]"
-                            } else {
+                            }
+                            else {
                                 Write-Log "  [FORENSIC PRESERVE] Preserving completed recovery artifact: $d (Op: $opId, Age: ${ageHours}h) pending terminal VERIFIED status in ledger." -Level "INFO"
                             }
-                        } else {
+                        }
+                        else {
                             Write-Log "  [FORENSIC PRESERVE] Preserving recovery artifact with unknown status: $d (Op: $opId, Status: $status)." -Level "WARN"
                         }
-                    } catch {
+                    }
+                    catch {
                         Write-Log "  [FORENSIC PRESERVE] Preserving recovery directory due to metadata parse note: $d" -Level "WARN"
                     }
-                } else {
+                }
+                else {
                     # Untagged legacy directory: strictly preserve for operator inspection
                     Write-Log "  [FORENSIC PRESERVE] Preserving untagged legacy recovery directory: $d for operator investigation." -Level "WARN"
                 }
@@ -216,29 +227,32 @@ function Clear-StaleGmsRestoreArtifacts {
                     Write-Log "  [CLEANUP] Pruning reconciled recovery staging directory: $d ($pruneReason)..." -Level "INFO"
                     if ($CommandExecutor) {
                         & $CommandExecutor $Container "rm -rf `"$d`"" | Out-Null
-                    } else {
+                    }
+                    else {
                         [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'rm', '-rf', $d) -TimeoutMs 15000)
                     }
                 }
             }
         }
-    } catch {
+    }
+    catch {
         Write-Log "  [WARN] Note during scoped restore artifact sweep: $_" -Level "WARN"
     }
 }
 
 function Assert-RestoreStorageCapacity {
     param(
-        [Parameter(Mandatory=$true)][string]$Container,
-        [Parameter(Mandatory=$true)][string]$DumpPathInContainer,
-        [Parameter(Mandatory=$false)][scriptblock]$StatExecutor = $null,
-        [Parameter(Mandatory=$false)][scriptblock]$DfExecutor = $null
+        [Parameter(Mandatory = $true)][string]$Container,
+        [Parameter(Mandatory = $true)][string]$DumpPathInContainer,
+        [Parameter(Mandatory = $false)][scriptblock]$StatExecutor = $null,
+        [Parameter(Mandatory = $false)][scriptblock]$DfExecutor = $null
     )
     Write-Log "  PostgreSQL < 17: Checking container storage capacity in /tmp before SQL generation..." -Level "INFO"
     [string]$sizeStr = ""
     if ($StatExecutor) {
         $sizeStr = (& $StatExecutor $Container $DumpPathInContainer | Out-String).Trim()
-    } else {
+    }
+    else {
         $statRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'stat', '-c', '%s', $DumpPathInContainer) -TimeoutMs 15000
         $sizeStr = if ($statRes.ExitCode -eq 0) { $statRes.Stdout.Trim() } else { "" }
     }
@@ -251,7 +265,8 @@ function Assert-RestoreStorageCapacity {
     [string]$availKbStr = ""
     if ($DfExecutor) {
         $availKbStr = (& $DfExecutor $Container "/tmp" | Out-String).Trim()
-    } else {
+    }
+    else {
         $dfRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'sh', '-c', 'df -kP /tmp | awk ''NR==2 {print $4}''') -TimeoutMs 15000
         $availKbStr = if ($dfRes.ExitCode -eq 0) { $dfRes.Stdout.Trim() } else { "" }
     }
@@ -268,17 +283,17 @@ function Assert-RestoreStorageCapacity {
     }
     Write-Log "  Storage preflight verified: $([Math]::Round($availBytes / 1MB, 2))MB available in /tmp (Required: $([Math]::Round($requiredBytes / 1MB, 2))MB) [PASS]" -Level "INFO"
     return @{
-        DumpBytes = $dumpBytes
-        AvailBytes = $availBytes
+        DumpBytes     = $dumpBytes
+        AvailBytes    = $availBytes
         RequiredBytes = $requiredBytes
     }
 }
 
 function Resolve-GmsLocalDockerImage {
     param(
-        [Parameter(Mandatory=$false)][string]$ContainerName = "",
-        [Parameter(Mandatory=$true)][string[]]$FallbackImages,
-        [Parameter(Mandatory=$true)][string]$PurposeLabel
+        [Parameter(Mandatory = $false)][string]$ContainerName = "",
+        [Parameter(Mandatory = $true)][string[]]$FallbackImages,
+        [Parameter(Mandatory = $true)][string]$PurposeLabel
     )
     $candImages = New-Object System.Collections.Generic.List[string]
     if (-not [string]::IsNullOrWhiteSpace($ContainerName)) {
@@ -303,37 +318,40 @@ function Resolve-GmsLocalDockerImage {
 }
 
 function Resolve-GmsVerifiedVolumeHelperImage {
-    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+    param([Parameter(Mandatory = $false)][string]$ContainerName = "")
     return (Resolve-GmsLocalDockerImage -ContainerName $ContainerName -PurposeLabel 'VOLUME HELPER' -FallbackImages @(
-        'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
-        'ghcr.io/rahmatauliya10/gms-backend@sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243',
-        'ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06',
-        'postgres:15.12-alpine',
-        'postgres:15-alpine',
-        'alpine:latest'
-    ))
+            'postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d',
+            'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
+            'ghcr.io/rahmatauliya10/gms-backend@sha256:58a3321922a98c12f9e49604e4e04f5e3f45d94dde815e2f78d533b6d307f66c',
+            'ghcr.io/rahmatauliya10/gms-backend@sha256:09a74340329577976572651f6130c31f34c620139f502ce7381aa97e4c6d3243',
+            'ghcr.io/rahmatauliya10/gms-backend-migrator@sha256:eda1915f2c4fb921b07c8e1bac5bde53f50173efa4abbb6bd1f176898499fd06',
+            'postgres:15.12-alpine',
+            'postgres:15-alpine',
+            'alpine:latest'
+        ))
 }
 
 function Resolve-GmsStagingPostgresImage {
-    param([Parameter(Mandatory=$false)][string]$ContainerName = "")
+    param([Parameter(Mandatory = $false)][string]$ContainerName = "")
     return (Resolve-GmsLocalDockerImage -ContainerName $ContainerName -PurposeLabel 'STAGING POSTGRES' -FallbackImages @(
-        'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
-        'postgres:15.12-alpine',
-        'postgres:15-alpine'
-    ))
+            'postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d',
+            'postgres@sha256:3d0f7584ed7d04e27fa050d6683a74746608faf21f202be78460d679cc56461f',
+            'postgres:15.12-alpine',
+            'postgres:15-alpine'
+        ))
 }
 
 function Set-GmsRestoreStageMetaStatus {
     param(
-        [Parameter(Mandatory=$true)][string]$Container,
-        [Parameter(Mandatory=$true)][string]$StageDir,
-        [Parameter(Mandatory=$true)][string]$MetaFile,
-        [Parameter(Mandatory=$true)][ValidateSet('IN_PROGRESS','COMPLETED','FAILED')][string]$Status,
-        [Parameter(Mandatory=$false)][string]$OperationId = "",
-        [Parameter(Mandatory=$false)][string]$StageUniqueId = "",
-        [Parameter(Mandatory=$false)][string]$CreatedAt = "",
-        [Parameter(Mandatory=$false)][int]$OwnerPid = $PID,
-        [Parameter(Mandatory=$false)][scriptblock]$CommandExecutor = $null
+        [Parameter(Mandatory = $true)][string]$Container,
+        [Parameter(Mandatory = $true)][string]$StageDir,
+        [Parameter(Mandatory = $true)][string]$MetaFile,
+        [Parameter(Mandatory = $true)][ValidateSet('IN_PROGRESS', 'COMPLETED', 'FAILED')][string]$Status,
+        [Parameter(Mandatory = $false)][string]$OperationId = "",
+        [Parameter(Mandatory = $false)][string]$StageUniqueId = "",
+        [Parameter(Mandatory = $false)][string]$CreatedAt = "",
+        [Parameter(Mandatory = $false)][int]$OwnerPid = $PID,
+        [Parameter(Mandatory = $false)][scriptblock]$CommandExecutor = $null
     )
 
     [string]$effectiveCreatedAt = if (-not [string]::IsNullOrWhiteSpace($CreatedAt)) { $CreatedAt } else { (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ") }
@@ -366,13 +384,13 @@ function Set-GmsRestoreStageMetaStatus {
 
 function Invoke-GmsVolumeVerifiedSync {
     param(
-        [Parameter(Mandatory=$true)][string]$HelperImageRef,
-        [Parameter(Mandatory=$true)][string]$SourceSpec,
-        [Parameter(Mandatory=$true)][string]$DestSpec,
-        [Parameter(Mandatory=$false)][switch]$ClearDestFirst,
-        [Parameter(Mandatory=$false)][switch]$SimulatePartialDest,
-        [Parameter(Mandatory=$false)][string]$ExpectedOwnerUidGid = "",
-        [Parameter(Mandatory=$false)][string]$OperationLabel = "Volume Sync"
+        [Parameter(Mandatory = $true)][string]$HelperImageRef,
+        [Parameter(Mandatory = $true)][string]$SourceSpec,
+        [Parameter(Mandatory = $true)][string]$DestSpec,
+        [Parameter(Mandatory = $false)][switch]$ClearDestFirst,
+        [Parameter(Mandatory = $false)][switch]$SimulatePartialDest,
+        [Parameter(Mandatory = $false)][string]$ExpectedOwnerUidGid = "",
+        [Parameter(Mandatory = $false)][string]$OperationLabel = "Volume Sync"
     )
     $clearFlag = if ($ClearDestFirst) { "1" } else { "0" }
     $partialFlag = if ($SimulatePartialDest) { "1" } else { "0" }
@@ -446,19 +464,20 @@ echo "VERIFIED_SYNC files=$src_count bytes=$src_bytes inv_sha256=$inv_sha"
 
 function Exec-LiveDbQueryInternal {
     param(
-        [Parameter(Mandatory=$true)][string]$Container,
-        [Parameter(Mandatory=$true)][string]$DbName,
-        [Parameter(Mandatory=$true)][string]$User,
-        [Parameter(Mandatory=$false)][string]$Pass = "",
-        [Parameter(Mandatory=$true)][string]$Sql = "",
-        [Parameter(Mandatory=$false)][scriptblock]$CommandExecutor = $null
+        [Parameter(Mandatory = $true)][string]$Container,
+        [Parameter(Mandatory = $true)][string]$DbName,
+        [Parameter(Mandatory = $true)][string]$User,
+        [Parameter(Mandatory = $false)][string]$Pass = "",
+        [Parameter(Mandatory = $true)][string]$Sql = "",
+        [Parameter(Mandatory = $false)][scriptblock]$CommandExecutor = $null
     )
     $LASTEXITCODE = 0
     [string]$raw = ""
     [int]$exitCode = 0
     if ($CommandExecutor) {
         $raw = (& $CommandExecutor $Container $Sql | Out-String)
-    } else {
+    }
+    else {
         $execArgs = @("exec")
         if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
         $execArgs += @($Container, "psql", "-v", "ON_ERROR_STOP=1", "-t", "-A", "-U", $User, "-d", $DbName, "-c", $Sql)
@@ -482,13 +501,13 @@ function Exec-LiveDbQueryInternal {
 
 function Get-LiveTableCountSafe {
     param(
-        [Parameter(Mandatory=$true)][string]$TableName,
-        [Parameter(Mandatory=$false)][string]$Container = "",
-        [Parameter(Mandatory=$false)][string]$DbName = "",
-        [Parameter(Mandatory=$false)][string]$User = "",
-        [Parameter(Mandatory=$false)][string]$Pass = "",
-        [Parameter(Mandatory=$false)][bool]$AllowMissingIfHistorical = $false,
-        [Parameter(Mandatory=$false)][scriptblock]$QueryExecutor = $null
+        [Parameter(Mandatory = $true)][string]$TableName,
+        [Parameter(Mandatory = $false)][string]$Container = "",
+        [Parameter(Mandatory = $false)][string]$DbName = "",
+        [Parameter(Mandatory = $false)][string]$User = "",
+        [Parameter(Mandatory = $false)][string]$Pass = "",
+        [Parameter(Mandatory = $false)][bool]$AllowMissingIfHistorical = $false,
+        [Parameter(Mandatory = $false)][scriptblock]$QueryExecutor = $null
     )
     if ([string]::IsNullOrWhiteSpace($TableName)) {
         throw "CRITICAL RESTORE VERIFICATION: TableName cannot be null or empty. Fail-closed."
@@ -499,7 +518,8 @@ function Get-LiveTableCountSafe {
         param([string]$sql)
         if ($QueryExecutor) {
             return (& $QueryExecutor $sql)
-        } else {
+        }
+        else {
             return (Exec-LiveDbQueryInternal -Container $Container -DbName $DbName -User $User -Pass $Pass -Sql $sql)
         }
     }
@@ -546,6 +566,7 @@ Write-Log "=====================================================================
 [string]$LiveContainerId = ""
 [string]$PromotionPhase = "BEFORE_LIVE_PROMOTION"
 [bool]$RestoreSucceeded = $false
+[bool]$LiveDbFingerprintVerified = $false
 [bool]$UploadsRollbackSucceeded = $false
 [string]$PreRestoreUploadsDir = ""
 [string]$EffectiveFaultPhaseStored = ""
@@ -563,603 +584,623 @@ $script:StandaloneDeployLockHandle = $null
 [string]$PreRestoreUploadsDir = ""
 
 try {
-# Step 0.5: Mutual Exclusion Guard (P1 Operation Lock + Persistent Shared Deployment Lock)
-if (-not (Test-Path -Path $MaintDir -PathType Container)) {
-    New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
-}
-if (-not $ManagedByOrchestrator) {
-    $lockRootParent = Split-Path -Path $MaintDir -Parent
-    $script:StandaloneDeployLockHandle = Enter-GmsDeploymentLock -WorkspaceRoot $lockRootParent -Operation 'StandaloneRestore' -RuntimeMode 'Restore'
-}
-try {
-    $script:RecoveryLockStream = [System.IO.File]::Open($LockFilePath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
-    $lockBytes = [System.Text.Encoding]::UTF8.GetBytes("PID=$PID`nRecoveryOperationId=$RecoveryOperationId`nTimestamp=$((Get-Date).ToUniversalTime().ToString('o'))`n")
-    $script:RecoveryLockStream.SetLength(0)
-    $script:RecoveryLockStream.Write($lockBytes, 0, $lockBytes.Length)
-    $script:RecoveryLockStream.Flush()
-} catch {
-    throw "CRITICAL CONCURRENCY VIOLATION: Another disaster recovery operation is actively holding the lock at [$LockFilePath]. Concurrent recovery executions are strictly prohibited."
-}
-
-# Step 1: Resolve Backup Manifest & Artifact Paths
-[string]$LocalBackupDir = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
-    Split-Path -Path ([System.IO.Path]::GetFullPath($ManifestPath)) -Parent
-} else {
-    Join-Path -Path $ProjectRootDir -ChildPath "backups/local"
-}
-if (-not (Test-Path -Path $LocalBackupDir -PathType Container)) {
-    New-Item -Path $LocalBackupDir -ItemType Directory -Force | Out-Null
-}
-if (-not $ManifestPath) {
-    $LatestManifest = Get-ChildItem -Path $LocalBackupDir -Filter "*_manifest.json" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if (-not $LatestManifest) {
-        throw "No backup manifest JSON files found in $LocalBackupDir to perform restore."
-    }
-    $ManifestPath = $LatestManifest.FullName
-}
-
-if (-not (Test-Path -Path $ManifestPath)) {
-    throw "Manifest File Not Found: $ManifestPath"
-}
-
-Write-Log "Reading Backup Manifest: $ManifestPath"
-$ManifestData = Get-Content -Path $ManifestPath -Raw | ConvertFrom-Json
-$BackupId = [string]$ManifestData.backupId
-[string]$BackupTimestamp = $ManifestData.createdAt
-
-# Locate companion pg_dump binary file
-[string]$DumpFileName = $ManifestData.artifacts.dump
-[string]$DumpFilePath = Join-Path -Path (Split-Path -Path $ManifestPath -Parent) -ChildPath $DumpFileName
-if (-not (Test-Path -Path $DumpFilePath)) {
-    throw "Companion PostgreSQL dump file ($DumpFileName) not found in backup directory."
-}
-
-# Step 2: Validate Manifest & Artifact SHA-256 Checksums
-Write-Log "Step 1: Validating Backup Artifact Checksums against Manifest..."
-if (-not $ManifestData.checksums -or -not $ManifestData.checksums.dump) {
-    throw "Security Violation: Manifest missing mandatory dump SHA-256 checksum field."
-}
-
-$ActualDumpHash = (Get-FileHash -Path $DumpFilePath -Algorithm SHA256).Hash.ToLower()
-[string]$ExpectedDumpHash = $ManifestData.checksums.dump.ToLower()
-if ($ActualDumpHash -ne $ExpectedDumpHash) {
-    throw "Dump File Checksum Mismatch! Expected: $ExpectedDumpHash, Actual: $ActualDumpHash. Aborting restore."
-}
-Write-Log "  Dump file SHA-256 checksum verified [PASS] ($ActualDumpHash)" -Level "SUCCESS"
-
-[string]$AttArchiveFileName = ""
-if ($ManifestData.artifacts.PSObject.Properties['attachmentsArchive']) {
-    $AttArchiveFileName = [string]$ManifestData.artifacts.attachmentsArchive
-}
-if ($AttArchiveFileName) {
-    $AttArchivePath = Join-Path -Path (Split-Path -Path $ManifestPath -Parent) -ChildPath $AttArchiveFileName
-    if (-not (Test-Path -Path $AttArchivePath)) {
-        throw "Companion physical attachment archive ($AttArchiveFileName) missing from backup directory."
-    }
-    [string]$ActualAttArchiveHash = (Get-FileHash -Path $AttArchivePath -Algorithm SHA256).Hash.ToLower()
-    [string]$ExpectedAttArchiveHash = if ($ManifestData.checksums.PSObject.Properties['attachmentsArchive']) { [string]$ManifestData.checksums.attachmentsArchive.ToLower() } else { "" }
-    if ($ExpectedAttArchiveHash -and $ActualAttArchiveHash -ne $ExpectedAttArchiveHash) {
-        throw "Attachment Archive SHA-256 Checksum Mismatch! Expected: $ExpectedAttArchiveHash, Actual: $ActualAttArchiveHash. Aborting restore."
-    }
-    Write-Log "  Attachment archive SHA-256 checksum verified [PASS] ($ActualAttArchiveHash)" -Level "SUCCESS"
-}
-
-if (-not $PgPass) {
-    if ($env:PGPASSWORD) {
-        $PgPass = $env:PGPASSWORD
-    } elseif ($env:POSTGRES_PASSWORD) {
-        $PgPass = $env:POSTGRES_PASSWORD
-    } else {
-        $PgPass = "gms_ephemeral_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 16)
-    }
-}
-
-# Step 1.5: Target Environment & Fault-Injection Preflight Validation
-Write-Log "Step 1.5: Validating Target Infrastructure & Security Governance Preflight..."
-[string]$EffectiveFaultPhasePreflight = if ($FaultInjectionPhase) { $FaultInjectionPhase } else { $env:GMS_FAULT_INJECTION_PHASE }
-if (-not [string]::IsNullOrWhiteSpace($EffectiveFaultPhasePreflight)) {
-    # 1. Unconditional rejection of production targets
-    if ($LiveDbName -like "*prod*" -or $LiveContainer -like "*prod*" -or ($ExpectedEnvironmentId -and $ExpectedEnvironmentId -like "*PROD*")) {
-        throw "CRITICAL GOVERNANCE VIOLATION: Target database [$LiveDbName] or container [$LiveContainer] is identified as PRODUCTION. Fault injection (-FaultInjectionPhase '$EffectiveFaultPhasePreflight') is UNCONDITIONALLY PROHIBITED on production targets under ALL circumstances. CI or drill flags cannot override this."
-    }
-
-    # 2. Require verified isolated drill environment
-    if ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -ne "TRUE") {
-        throw "CRITICAL GOVERNANCE VIOLATION: Fault injection (-FaultInjectionPhase '$EffectiveFaultPhasePreflight') requires verified isolated drill environment (GMS_ISOLATED_DRILL_ENVIRONMENT=TRUE). Target environment is not authorized."
-    }
-
-    # 3. Check container labels and mounts to prevent drill against production volumes
-    $preflightInspectRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', $LiveContainer) -TimeoutMs 15000
-    [string]$inspectJsonPreflight = if ($preflightInspectRes.ExitCode -eq 0 -and $preflightInspectRes.Stdout) { $preflightInspectRes.Stdout } else { "" }
-    if ($inspectJsonPreflight) {
-        if ($inspectJsonPreflight -like "*prod-postgres-data*" -or $inspectJsonPreflight -like "*production_postgres*") {
-            throw "CRITICAL GOVERNANCE VIOLATION: Target container [$LiveContainer] is bound to production data volumes! Fault injection is unconditionally blocked."
-        }
-    }
-}
-
-# 4. In isolated drill mode, strictly forbid operational paths, databases, and containers
-if ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -eq "TRUE") {
-    if ($LiveContainer -eq "gate-system-postgres") {
-        throw "CRITICAL GOVERNANCE VIOLATION: Target container [$LiveContainer] is the operational container name! Drill must use an isolated fixture container."
-    }
-    if ($LiveDbName -eq "gms") {
-        throw "CRITICAL GOVERNANCE VIOLATION: Target database [$LiveDbName] is the operational database name! Drill must use an isolated fixture database."
-    }
-    if ([string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
-        [string]$realProjectUploads = Join-Path -Path $ProjectRootDir -ChildPath "uploads"
-        if ($UploadDir -eq $realProjectUploads) {
-            throw "CRITICAL GOVERNANCE VIOLATION: Target uploads directory [$UploadDir] points to operational project uploads! Drill must use an isolated fixture uploads directory."
-        }
-    }
-    [string]$realMaintDir = Join-Path -Path $ProjectRootDir -ChildPath "maintenance"
-    [string]$realMaintFlag = Join-Path -Path $ProjectRootDir -ChildPath "maintenance.flag"
-    [string]$realMaintActive = Join-Path -Path $ProjectRootDir -ChildPath "maintenance/active"
-    if ($MaintDir -eq $realMaintDir -or $MaintFlagPath -eq $realMaintFlag -or $MaintActivePath -eq $realMaintActive) {
-        throw "CRITICAL GOVERNANCE VIOLATION: Maintenance directory or flag path points to operational project root! Drill must use an isolated fixture maintenance directory."
-    }
-}
-
-# 5. Persistent Exactly-Once Recovery Enforcement (P1-04 Crash-Resilient 4-State Machine)
-if (-not $RecoveryOperationId) {
-    $RecoveryOperationId = "REC-OP-" + [guid]::NewGuid().ToString("N").Substring(0, 12).ToUpper()
-}
-
-[string]$RecLedgerFile = Join-Path -Path $MaintDir -ChildPath "recovery-state.json"
-
-function Update-RecoveryLedger {
-    param(
-        [Parameter(Mandatory=$true)]
-        [ValidateSet("PREPARED", "RESTORING", "RESTORED", "UPLOADS_PROMOTING", "VERIFIED")]
-        [string]$State,
-        [hashtable]$Extra = @{}
-    )
-    if (-not $MaintDir) { return }
+    # Step 0.5: Mutual Exclusion Guard (P1 Operation Lock + Persistent Shared Deployment Lock)
     if (-not (Test-Path -Path $MaintDir -PathType Container)) {
         New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
     }
-    [string]$recTarget = Join-Path -Path $MaintDir -ChildPath "recovery-state.json"
-    [string]$recTmp = $recTarget + ".tmp"
-    $obj = @{
-        recoveryOperationId = $RecoveryOperationId
-        backupId = $BackupId
-        status = $State
-        updatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        dbRestoreExecuted = ($State -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED"))
+    if (-not $ManagedByOrchestrator) {
+        $lockRootParent = Split-Path -Path $MaintDir -Parent
+        $script:StandaloneDeployLockHandle = Enter-GmsDeploymentLock -WorkspaceRoot $lockRootParent -Operation 'StandaloneRestore' -RuntimeMode 'Restore'
     }
-    foreach ($k in $Extra.Keys) {
-        $obj[$k] = $Extra[$k]
-    }
-    Set-Content -Path $recTmp -Value ($obj | ConvertTo-Json -Depth 5) -Encoding utf8
-    Move-Item -Path $recTmp -Destination $recTarget -Force
-    Write-Log "  [GMS RECOVERY LEDGER] Persisted state: [$State] (op: $RecoveryOperationId, backup: $BackupId)" -Level "INFO"
-}
-
-if (Test-Path -Path $RecLedgerFile) {
-    [object]$recLedger = $null
     try {
-        $recRaw = Get-Content -Path $RecLedgerFile -Raw
-        if ([string]::IsNullOrWhiteSpace($recRaw)) {
-            throw "Recovery ledger file is empty"
+        $script:RecoveryLockStream = [System.IO.File]::Open($LockFilePath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        $lockBytes = [System.Text.Encoding]::UTF8.GetBytes("PID=$PID`nRecoveryOperationId=$RecoveryOperationId`nTimestamp=$((Get-Date).ToUniversalTime().ToString('o'))`n")
+        $script:RecoveryLockStream.SetLength(0)
+        $script:RecoveryLockStream.Write($lockBytes, 0, $lockBytes.Length)
+        $script:RecoveryLockStream.Flush()
+    }
+    catch {
+        throw "CRITICAL CONCURRENCY VIOLATION: Another disaster recovery operation is actively holding the lock at [$LockFilePath]. Concurrent recovery executions are strictly prohibited."
+    }
+
+    # Step 1: Resolve Backup Manifest & Artifact Paths
+    [string]$LocalBackupDir = if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
+        Split-Path -Path ([System.IO.Path]::GetFullPath($ManifestPath)) -Parent
+    }
+    else {
+        Join-Path -Path $ProjectRootDir -ChildPath "backups/local"
+    }
+    if (-not (Test-Path -Path $LocalBackupDir -PathType Container)) {
+        New-Item -Path $LocalBackupDir -ItemType Directory -Force | Out-Null
+    }
+    if (-not $ManifestPath) {
+        $LatestManifest = Get-ChildItem -Path $LocalBackupDir -Filter "*_manifest.json" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if (-not $LatestManifest) {
+            throw "No backup manifest JSON files found in $LocalBackupDir to perform restore."
         }
-        $recLedger = $recRaw | ConvertFrom-Json
-    } catch {
-        throw "CRITICAL RECOVERY VIOLATION: Corrupted recovery ledger at [$RecLedgerFile]! Manual inspection required: $_"
+        $ManifestPath = $LatestManifest.FullName
     }
 
-    if (-not $recLedger -or -not $recLedger.recoveryOperationId) {
-        throw "CRITICAL RECOVERY VIOLATION: Corrupted recovery ledger at [$RecLedgerFile] (missing recoveryOperationId)! Manual inspection required."
+    if (-not (Test-Path -Path $ManifestPath)) {
+        throw "Manifest File Not Found: $ManifestPath"
     }
 
-    if ($recLedger.status -eq "RESTORING") {
-        throw "CRITICAL RECOVERY VIOLATION: Recovery operation [$($recLedger.recoveryOperationId)] was interrupted while in state RESTORING. Automatic retry is prohibited to prevent double-restore. Manual database reconciliation is required."
+    Write-Log "Reading Backup Manifest: $ManifestPath"
+    $ManifestData = Get-Content -Path $ManifestPath -Raw | ConvertFrom-Json
+    $BackupId = [string]$ManifestData.backupId
+    [string]$BackupTimestamp = $ManifestData.createdAt
+
+    # Locate companion pg_dump binary file
+    [string]$DumpFileName = $ManifestData.artifacts.dump
+    [string]$DumpFilePath = Join-Path -Path (Split-Path -Path $ManifestPath -Parent) -ChildPath $DumpFileName
+    if (-not (Test-Path -Path $DumpFilePath)) {
+        throw "Companion PostgreSQL dump file ($DumpFileName) not found in backup directory."
     }
 
-    if ($recLedger.recoveryOperationId -eq $RecoveryOperationId) {
-        if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED") -or $recLedger.dbRestoreExecuted -eq $true) {
-            throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Recovery operation [$RecoveryOperationId] already executed (status: $($recLedger.status)) at $($recLedger.updatedAt)."
+    # Step 2: Validate Manifest & Artifact SHA-256 Checksums
+    Write-Log "Step 1: Validating Backup Artifact Checksums against Manifest..."
+    if (-not $ManifestData.checksums -or -not $ManifestData.checksums.dump) {
+        throw "Security Violation: Manifest missing mandatory dump SHA-256 checksum field."
+    }
+
+    $ActualDumpHash = (Get-FileHash -Path $DumpFilePath -Algorithm SHA256).Hash.ToLower()
+    [string]$ExpectedDumpHash = $ManifestData.checksums.dump.ToLower()
+    if ($ActualDumpHash -ne $ExpectedDumpHash) {
+        throw "Dump File Checksum Mismatch! Expected: $ExpectedDumpHash, Actual: $ActualDumpHash. Aborting restore."
+    }
+    Write-Log "  Dump file SHA-256 checksum verified [PASS] ($ActualDumpHash)" -Level "SUCCESS"
+
+    [string]$AttArchiveFileName = ""
+    if ($ManifestData.artifacts.PSObject.Properties['attachmentsArchive']) {
+        $AttArchiveFileName = [string]$ManifestData.artifacts.attachmentsArchive
+    }
+    if ($AttArchiveFileName) {
+        $AttArchivePath = Join-Path -Path (Split-Path -Path $ManifestPath -Parent) -ChildPath $AttArchiveFileName
+        if (-not (Test-Path -Path $AttArchivePath)) {
+            throw "Companion physical attachment archive ($AttArchiveFileName) missing from backup directory."
+        }
+        [string]$ActualAttArchiveHash = (Get-FileHash -Path $AttArchivePath -Algorithm SHA256).Hash.ToLower()
+        [string]$ExpectedAttArchiveHash = if ($ManifestData.checksums.PSObject.Properties['attachmentsArchive']) { [string]$ManifestData.checksums.attachmentsArchive.ToLower() } else { "" }
+        if ($ExpectedAttArchiveHash -and $ActualAttArchiveHash -ne $ExpectedAttArchiveHash) {
+            throw "Attachment Archive SHA-256 Checksum Mismatch! Expected: $ExpectedAttArchiveHash, Actual: $ActualAttArchiveHash. Aborting restore."
+        }
+        Write-Log "  Attachment archive SHA-256 checksum verified [PASS] ($ActualAttArchiveHash)" -Level "SUCCESS"
+    }
+
+    if (-not $PgPass) {
+        if ($env:PGPASSWORD) {
+            $PgPass = $env:PGPASSWORD
+        }
+        elseif ($env:POSTGRES_PASSWORD) {
+            $PgPass = $env:POSTGRES_PASSWORD
+        }
+        else {
+            $PgPass = "gms_ephemeral_" + [System.Guid]::NewGuid().ToString("N").Substring(0, 16)
         }
     }
 
-    if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING")) {
-        throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state $($recLedger.status) but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
-    }
-
-    if ($recLedger.status -eq "VERIFIED" -or $recLedger.dbRestoreExecuted -eq $true) {
-        throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Previous recovery operation [$($recLedger.recoveryOperationId)] already completed live database restore (status: $($recLedger.status), dbRestoreExecuted: $($recLedger.dbRestoreExecuted)) at $($recLedger.updatedAt). A new operation ID [$RecoveryOperationId] cannot execute a duplicate live restoration; use verification-only resume."
-    }
-}
-
-# Verify target container exists and is running
-$rawLivePreflight = ""
-try {
-    $psPreflightRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('ps', '-q', '-f', "name=^/${LiveContainer}$") -TimeoutMs 15000
-    if ($psPreflightRes.ExitCode -eq 0 -and $psPreflightRes.Stdout) {
-        $rawLivePreflight = $psPreflightRes.Stdout.Trim()
-    }
-} catch {}
-if ([string]::IsNullOrWhiteSpace($rawLivePreflight)) {
-    throw "HARD FAIL: Live target container [$LiveContainer] is not running or unreachable. Cannot proceed with restore."
-}
-[bool]$LiveDbFingerprintVerified = $false
-
-# Helper for live database queries
-function Exec-LiveDbQuery([string]$sql) {
-    $inputSql = $sql.Trim() + "`n"
-    $qArgs = @('exec', '-i')
-    if ($PgPass) { $qArgs += @('-e', "PGPASSWORD=$PgPass") }
-    $qArgs += @($LiveContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $LiveDbName)
-    $qRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $qArgs -StandardInput $inputSql -TimeoutMs 30000 -RequireCompleteStandardInput
-    [string]$rawText = $qRes.Stdout
-    [string]$combText = ($rawText + "`n" + $qRes.Stderr)
-    if ($qRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($qRes.StdinError)) -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
-        throw "Database query error on [$LiveDbName] (Exit=$($qRes.ExitCode), StdinErr='$($qRes.StdinError)'): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
-    }
-    [string[]]$lines = @(($rawText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(NOTICE|WARNING):' })
-    if ((@($lines)).Count -gt 0) {
-        return ([string]$lines[-1]).Trim()
-    }
-    return ""
-}
-
-# --------------------------------------------------------------------------
-# TARGET DATABASE FINGERPRINT & AUTHORIZATION GUARD (ZERO-FORCE BYPASS)
-# --------------------------------------------------------------------------
-Write-Log "  Verifying Target Database Fingerprint & Authorization Proof on [$LiveDbName]..."
-[string]$TableCountStr = Exec-LiveDbQuery "SELECT count(*) FROM pg_stat_user_tables;"
-[int]$LiveTableCount = 0
-[int]::TryParse($TableCountStr, [ref]$LiveTableCount) | Out-Null
-
-if ($InitializeNewEnvironment) {
-    Write-Log "  -InitializeNewEnvironment switch detected. Verifying target database is 100% empty..."
-    if ($LiveTableCount -gt 0) {
-        [string]$LiveUserCountStr = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""User""') IS NOT NULL THEN (SELECT COUNT(*) FROM ""User"") ELSE 0 END;"
-        [string]$LiveMigCountStr = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""_prisma_migrations""') IS NOT NULL THEN (SELECT COUNT(*) FROM ""_prisma_migrations"") ELSE 0 END;"
-        [string]$LiveTxCountStr = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""Transaction""') IS NOT NULL THEN (SELECT COUNT(*) FROM ""Transaction"") ELSE 0 END;"
-        [int]$uCount = 0; [int]$mCount = 0; [int]$tCount = 0;
-        [int]::TryParse($LiveUserCountStr, [ref]$uCount) | Out-Null
-        [int]::TryParse($LiveMigCountStr, [ref]$mCount) | Out-Null
-        [int]::TryParse($LiveTxCountStr, [ref]$tCount) | Out-Null
-        if (($uCount + $mCount + $tCount) -gt 0) {
-            throw "HARD FAIL: -InitializeNewEnvironment REJECTED! Target database [$LiveDbName] is populated (Tables: $LiveTableCount, Migrations: $mCount, Users: $uCount, Tx: $tCount). Initialization is only permitted on 100% empty databases."
+    # Step 1.5: Target Environment & Fault-Injection Preflight Validation
+    Write-Log "Step 1.5: Validating Target Infrastructure & Security Governance Preflight..."
+    [string]$EffectiveFaultPhasePreflight = if ($FaultInjectionPhase) { $FaultInjectionPhase } else { $env:GMS_FAULT_INJECTION_PHASE }
+    if (-not [string]::IsNullOrWhiteSpace($EffectiveFaultPhasePreflight)) {
+        # 1. Unconditional rejection of production targets
+        if ($LiveDbName -like "*prod*" -or $LiveContainer -like "*prod*" -or ($ExpectedEnvironmentId -and $ExpectedEnvironmentId -like "*PROD*")) {
+            throw "CRITICAL GOVERNANCE VIOLATION: Target database [$LiveDbName] or container [$LiveContainer] is identified as PRODUCTION. Fault injection (-FaultInjectionPhase '$EffectiveFaultPhasePreflight') is UNCONDITIONALLY PROHIBITED on production targets under ALL circumstances. CI or drill flags cannot override this."
         }
-    }
-    Write-Log "  Target database verified empty for fresh environment initialization [PASS]" -Level "SUCCESS"
-} else {
-    # Standard Production Restore: Enforce strict fingerprint validation
-    if ($LiveTableCount -eq 0) {
-        throw "HARD FAIL: Target database [$LiveDbName] has 0 tables and is not initialized. For fresh databases, use -InitializeNewEnvironment. NO DATABASE MUTATION OCCURRED."
-    }
 
-    [string]$hasMigrations = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""_prisma_migrations""') IS NOT NULL THEN 1 ELSE 0 END;"
-    [string]$hasAppSettings = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""AppSetting""') IS NOT NULL THEN 1 ELSE 0 END;"
-    if ($hasMigrations -ne "1" -or $hasAppSettings -ne "1") {
-        throw "HARD FAIL: TARGET DATABASE FINGERPRINT MISMATCH! Target database [$LiveDbName] does not contain valid GMS schema tables (_prisma_migrations or AppSetting missing). NO DATABASE MUTATION OCCURRED."
-    }
-
-    # Check GMS_ENVIRONMENT_ID (FAIL-CLOSED: Never fallback to ExpectedEnvironmentId - F7 Remediation)
-    [string]$ActualEnvId = Exec-LiveDbQuery "SELECT value FROM ""AppSetting"" WHERE key IN ('GMS_ENVIRONMENT_ID', 'ENVIRONMENT_ID', 'SYSTEM_ENVIRONMENT_ID') LIMIT 1;"
-    if ([string]::IsNullOrWhiteSpace($ActualEnvId)) {
-        throw "HARD FAIL: TARGET DATABASE FINGERPRINT REJECTED! Target database [$LiveDbName] has no GMS_ENVIRONMENT_ID configured in AppSetting. Fail-closed: Cannot restore into unverified database without verified identity. NO DATABASE MUTATION OCCURRED."
-    }
-    if ($ExpectedEnvironmentId -and $ActualEnvId -ne $ExpectedEnvironmentId) {
-        throw "HARD FAIL: TARGET DATABASE FINGERPRINT MISMATCH! Expected Environment ID '$ExpectedEnvironmentId' does not match target database ID '$ActualEnvId'. NO DATABASE MUTATION OCCURRED."
-    }
-
-    # Check GMS_INSTALLATION_UUID (FAIL-CLOSED: Must be present on existing database)
-    [string]$ActualInstallUuid = Exec-LiveDbQuery "SELECT value FROM ""AppSetting"" WHERE key IN ('GMS_INSTALLATION_UUID', 'INSTALLATION_UUID') LIMIT 1;"
-    if ([string]::IsNullOrWhiteSpace($ActualInstallUuid)) {
-        throw "HARD FAIL: TARGET DATABASE FINGERPRINT REJECTED! Target database [$LiveDbName] has no GMS_INSTALLATION_UUID configured in AppSetting. Fail-closed: Existing environment restore requires a valid installation UUID. NO DATABASE MUTATION OCCURRED."
-    }
-    if ($ExpectedInstallationUuid -and $ActualInstallUuid -ne $ExpectedInstallationUuid) {
-        throw "HARD FAIL: TARGET DATABASE FINGERPRINT MISMATCH! Expected Installation UUID '$ExpectedInstallationUuid' does not match target UUID '$ActualInstallUuid'. NO DATABASE MUTATION OCCURRED."
-    }
-
-    # Check GMS_RESTORE_ALLOWED
-    [string]$RestoreAllowedVal = Exec-LiveDbQuery "SELECT UPPER(value) FROM ""AppSetting"" WHERE key IN ('GMS_RESTORE_ALLOWED', 'RESTORE_ALLOWED') LIMIT 1;"
-    if (-not $RestoreAllowedVal) { $RestoreAllowedVal = "FALSE" }
-    if ($RestoreAllowedVal -ne "TRUE" -and $RestoreAllowedVal -ne "1") {
-        throw "HARD FAIL: GMS_RESTORE_ALLOWED is set to '$RestoreAllowedVal' in AppSetting. Restore operation is NOT permitted on live database [$LiveDbName]. Set GMS_RESTORE_ALLOWED = TRUE in target database prior to executing restore. NO DATABASE MUTATION OCCURRED."
-    }
-
-    $LiveDbFingerprintVerified = $true
-    Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
-}
-
-# Step 2: Enter Maintenance Mode / Application Write Freeze
-Write-Log "Step 2: Enabling Maintenance Mode & Application Write Freeze..."
-Set-Content -Path $MaintFlagPath -Value "MAINTENANCE_ACTIVE_PRODUCTION_RESTORE" -Encoding utf8
-
-if (-not (Test-Path -Path $MaintDir -PathType Container)) {
-    New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
-}
-Set-Content -Path $MaintActivePath -Value "MAINTENANCE_ACTIVE_PRODUCTION_RESTORE" -Encoding utf8
-Write-Log "  Maintenance flag created ($MaintFlagPath & $MaintActivePath) [PASS]" -Level "SUCCESS"
-
-[string]$TimestampSuffix = (Get-Date).ToString("yyyyMMdd_HHmmss")
-$StagingContainer = "gms-restore-staging-" + $TimestampSuffix
-
-# Step 2.1: Register PREPARED recovery state in persistent ledger
-Update-RecoveryLedger -State "PREPARED"
-
-function Invoke-AtomicPostgresRestore {
-    param(
-        [Parameter(Mandatory=$true)][string]$Container,
-        [Parameter(Mandatory=$true)][string]$DbName,
-        [Parameter(Mandatory=$true)][string]$User,
-        [Parameter(Mandatory=$true)][string]$DumpPathInContainer,
-        [Parameter(Mandatory=$false)][string]$Pass = "",
-        [Parameter(Mandatory=$false)][string]$Context = "Database"
-    )
-
-    Write-Log "  Executing atomic single-transaction restore for [$Context] on [$DbName]..."
-
-    # Detect PostgreSQL server version fail-closed without string-interpolating credentials
-    [string]$versionNumStr = ""
-    [int]$vExitCode = 1
-    try {
-        $vArgs = @("exec")
-        if ($Pass) { $vArgs += @("-e", "PGPASSWORD=$Pass") }
-        $vArgs += @($Container, "psql", "-t", "-A", "-U", $User, "-d", $DbName, "-c", "SHOW server_version_num;")
-        $vRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $vArgs -TimeoutMs 15000
-        $vExitCode = [int]$vRes.ExitCode
-        $versionNumStr = $vRes.Stdout.Trim()
-        if ($vExitCode -ne 0 -and -not $versionNumStr) {
-            $versionNumStr = ConvertTo-GmsRedactedDiagnostic -Text $vRes.Stderr.Trim()
+        # 2. Require verified isolated drill environment
+        if ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -ne "TRUE") {
+            throw "CRITICAL GOVERNANCE VIOLATION: Fault injection (-FaultInjectionPhase '$EffectiveFaultPhasePreflight') requires verified isolated drill environment (GMS_ISOLATED_DRILL_ENVIRONMENT=TRUE). Target environment is not authorized."
         }
-    } catch {
-        $versionNumStr = $_.ToString()
-    }
 
-    [int]$serverVersionNum = 0
-    [bool]$parsedVersion = [int]::TryParse($versionNumStr, [ref]$serverVersionNum)
-    if ($vExitCode -ne 0 -or -not $parsedVersion -or $serverVersionNum -le 0) {
-        throw "CRITICAL RESTORE FAILURE: Unable to detect PostgreSQL server version on [$Container] (query exit code: $vExitCode, output: '$versionNumStr'). Fail-closed: restore aborted before any database mutation."
-    }
-    Write-Log "  Detected PostgreSQL server version: $serverVersionNum on [$Container]" -Level "INFO"
-
-    [string]$restoreOutput = ""
-    [int]$exitCode = 0
-
-    [bool]$isLiveTargetContext = ($Context -like 'Live Database*')
-    [string]$reconcileSqlB64 = ""
-    [string]$reconcileSqlHostPath = Join-Path -Path $ProjectRootDir -ChildPath "deploy/postgres/reconcile-existing-role-privileges.sql"
-    if ($isLiveTargetContext -and (Test-Path -LiteralPath $reconcileSqlHostPath -PathType Leaf)) {
-        [string]$rawRecSql = Get-Content -LiteralPath $reconcileSqlHostPath -Raw -Encoding UTF8
-        [string]$cleanRecSql = ($rawRecSql -replace '(?m)^\\set\s+ON_ERROR_STOP\s+on\r?\n?', '')
-        $cleanRecSql = $cleanRecSql -replace '(?m)^BEGIN\s*\r?\n', "BEGIN`n  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_user) OR NOT EXISTS (SELECT 1 FROM pg_user WHERE usename = current_user AND usesuper) THEN`n    RAISE NOTICE 'Skipping role reconciliation (roles absent or non-superuser session).';`n    RETURN;`n  END IF;`n"
-        $reconcileSqlB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($cleanRecSql))
-    }
-
-    if ($serverVersionNum -ge 170000) {
-        if ($isLiveTargetContext) {
-            # Native PostgreSQL 17+ live promotion: atomic schema reset + pg_restore stream + privilege reconciliation in a single transaction
-            Write-Log "  PostgreSQL 17+ detected: Running atomic single-transaction live restore (schema reset + pg_restore stream)..." -Level "INFO"
-            $pg17Script = if ($reconcileSqlB64) {
-                "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`"; echo '$reconcileSqlB64' | base64 -d; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
-            } else {
-                "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`"; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+        # 3. Check container labels and mounts to prevent drill against production volumes
+        $preflightInspectRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', $LiveContainer) -TimeoutMs 15000
+        [string]$inspectJsonPreflight = if ($preflightInspectRes.ExitCode -eq 0 -and $preflightInspectRes.Stdout) { $preflightInspectRes.Stdout } else { "" }
+        if ($inspectJsonPreflight) {
+            if ($inspectJsonPreflight -like "*prod-postgres-data*" -or $inspectJsonPreflight -like "*production_postgres*") {
+                throw "CRITICAL GOVERNANCE VIOLATION: Target container [$LiveContainer] is bound to production data volumes! Fault injection is unconditionally blocked."
             }
-            $execArgs = @("exec")
-            if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
-            $execArgs += @($Container, "sh", "-c", $pg17Script)
-            $pg17Res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs
-            $restoreOutput = ($pg17Res.Stdout + $(if ($pg17Res.Stderr) { "`n" + $pg17Res.Stderr } else { "" })).Trim()
-            $exitCode = [int]$pg17Res.ExitCode
-        } else {
-            # Native PostgreSQL 17+: transaction_timeout is supported natively
-            Write-Log "  PostgreSQL 17+ detected: Running native atomic pg_restore with --single-transaction --exit-on-error..." -Level "INFO"
-            $execArgs = @("exec")
-            if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
-            $execArgs += @(
-                $Container,
-                "pg_restore",
-                "--username=$User",
-                "--dbname=$DbName",
-                "--clean",
-                "--if-exists",
-                "--single-transaction",
-                "--exit-on-error",
-                "--no-owner",
-                "--no-privileges",
-                $DumpPathInContainer
-            )
-            $pg17Res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs
-            $restoreOutput = ($pg17Res.Stdout + $(if ($pg17Res.Stderr) { "`n" + $pg17Res.Stderr } else { "" })).Trim()
-            $exitCode = [int]$pg17Res.ExitCode
         }
-    } else {
-        # PostgreSQL < 17 (e.g. PG15): Two-Phase Validated Generation & Atomic Execution
-        # Pre-cleanup: Sweep verified completed artifacts while strictly preserving unreconciled runs for forensics
-        Clear-StaleGmsRestoreArtifacts -Container $Container -CurrentOperationId $RecoveryOperationId -LedgerPath $RecLedgerFile
+    }
 
-        [string]$stageUniqueId = [guid]::NewGuid().ToString("N").Substring(0, 8)
-        [string]$tempStageDir = "/tmp/gms_restore_${TimestampSuffix}_${stageUniqueId}"
-        [string]$tempSqlFile = "${tempStageDir}/stage.sql"
-        [string]$tempMetaFile = "${tempStageDir}/stage.meta.json"
-        [int]$stageExitCode = 1
+    # 4. In isolated drill mode, strictly forbid operational paths, databases, and containers
+    if ($env:GMS_ISOLATED_DRILL_ENVIRONMENT -eq "TRUE") {
+        if ($LiveContainer -eq "gate-system-postgres") {
+            throw "CRITICAL GOVERNANCE VIOLATION: Target container [$LiveContainer] is the operational container name! Drill must use an isolated fixture container."
+        }
+        if ($LiveDbName -eq "gms") {
+            throw "CRITICAL GOVERNANCE VIOLATION: Target database [$LiveDbName] is the operational database name! Drill must use an isolated fixture database."
+        }
+        if ([string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
+            [string]$realProjectUploads = Join-Path -Path $ProjectRootDir -ChildPath "uploads"
+            if ($UploadDir -eq $realProjectUploads) {
+                throw "CRITICAL GOVERNANCE VIOLATION: Target uploads directory [$UploadDir] points to operational project uploads! Drill must use an isolated fixture uploads directory."
+            }
+        }
+        [string]$realMaintDir = Join-Path -Path $ProjectRootDir -ChildPath "maintenance"
+        [string]$realMaintFlag = Join-Path -Path $ProjectRootDir -ChildPath "maintenance.flag"
+        [string]$realMaintActive = Join-Path -Path $ProjectRootDir -ChildPath "maintenance/active"
+        if ($MaintDir -eq $realMaintDir -or $MaintFlagPath -eq $realMaintFlag -or $MaintActivePath -eq $realMaintActive) {
+            throw "CRITICAL GOVERNANCE VIOLATION: Maintenance directory or flag path points to operational project root! Drill must use an isolated fixture maintenance directory."
+        }
+    }
 
+    # 5. Persistent Exactly-Once Recovery Enforcement (P1-04 Crash-Resilient 4-State Machine)
+    if (-not $RecoveryOperationId) {
+        $RecoveryOperationId = "REC-OP-" + [guid]::NewGuid().ToString("N").Substring(0, 12).ToUpper()
+    }
+
+    [string]$RecLedgerFile = Join-Path -Path $MaintDir -ChildPath "recovery-state.json"
+
+    function Update-RecoveryLedger {
+        param(
+            [Parameter(Mandatory = $true)]
+            [ValidateSet("PREPARED", "RESTORING", "RESTORED", "UPLOADS_PROMOTING", "VERIFIED")]
+            [string]$State,
+            [hashtable]$Extra = @{}
+        )
+        if (-not $MaintDir) { return }
+        if (-not (Test-Path -Path $MaintDir -PathType Container)) {
+            New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
+        }
+        [string]$recTarget = Join-Path -Path $MaintDir -ChildPath "recovery-state.json"
+        [string]$recTmp = $recTarget + ".tmp"
+        $obj = @{
+            recoveryOperationId = $RecoveryOperationId
+            backupId            = $BackupId
+            status              = $State
+            updatedAt           = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+            dbRestoreExecuted   = ($State -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED"))
+        }
+        foreach ($k in $Extra.Keys) {
+            $obj[$k] = $Extra[$k]
+        }
+        Set-Content -Path $recTmp -Value ($obj | ConvertTo-Json -Depth 5) -Encoding utf8
+        Move-Item -Path $recTmp -Destination $recTarget -Force
+        Write-Log "  [GMS RECOVERY LEDGER] Persisted state: [$State] (op: $RecoveryOperationId, backup: $BackupId)" -Level "INFO"
+    }
+
+    if (Test-Path -Path $RecLedgerFile) {
+        [object]$recLedger = $null
         try {
-            # Storage Capacity Pre-flight Check: strictly fail-closed
-            $storageResult = Assert-RestoreStorageCapacity -Container $Container -DumpPathInContainer $DumpPathInContainer
-            [int64]$dumpBytes = [int64]$storageResult.DumpBytes
+            $recRaw = Get-Content -Path $RecLedgerFile -Raw
+            if ([string]::IsNullOrWhiteSpace($recRaw)) {
+                throw "Recovery ledger file is empty"
+            }
+            $recLedger = $recRaw | ConvertFrom-Json
+        }
+        catch {
+            throw "CRITICAL RECOVERY VIOLATION: Corrupted recovery ledger at [$RecLedgerFile]! Manual inspection required: $_"
+        }
 
-            # Phase 1: Generate sanitized SQL in isolated directory with restricted permissions (0700 dir, 0600 file)
-            Write-Log "  PostgreSQL < 17 detected (version $serverVersionNum): Phase 1 - Generating and validating sanitized SQL dump..." -Level "INFO"
+        if (-not $recLedger -or -not $recLedger.recoveryOperationId) {
+            throw "CRITICAL RECOVERY VIOLATION: Corrupted recovery ledger at [$RecLedgerFile] (missing recoveryOperationId)! Manual inspection required."
+        }
 
-            # Prepare metadata JSON string
-            [string]$metaCreatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-            $metaData = [ordered]@{
-                operationId   = $RecoveryOperationId
-                container     = $Container
-                stageUniqueId = $stageUniqueId
-                createdAt     = $metaCreatedAt
-                status        = "IN_PROGRESS"
-                pid           = $PID
-            } | ConvertTo-Json -Compress
-            $encodedMeta = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($metaData))
+        if ($recLedger.status -eq "RESTORING") {
+            throw "CRITICAL RECOVERY VIOLATION: Recovery operation [$($recLedger.recoveryOperationId)] was interrupted while in state RESTORING. Automatic retry is prohibited to prevent double-restore. Manual database reconciliation is required."
+        }
 
-            $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && (/^SET[ \t]+transaction_timeout/ || /^\\(un)?restrict([ \t]|$)/) { next } { print }'
-            $genScript = "set -e -o pipefail; umask 077; mkdir -m 700 -p `"$tempStageDir`"; echo '$encodedMeta' | base64 -d > `"$tempMetaFile`"; trap 'rm -rf `"$tempStageDir`"' INT TERM; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`" | awk '$awkScript' > `"$tempSqlFile`""
+        if ($recLedger.recoveryOperationId -eq $RecoveryOperationId) {
+            if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING", "VERIFIED") -or $recLedger.dbRestoreExecuted -eq $true) {
+                throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Recovery operation [$RecoveryOperationId] already executed (status: $($recLedger.status)) at $($recLedger.updatedAt)."
+            }
+        }
+
+        if ($recLedger.status -in @("RESTORED", "UPLOADS_PROMOTING")) {
+            throw "CRITICAL RECOVERY VIOLATION: Previous recovery operation [$($recLedger.recoveryOperationId)] is in state $($recLedger.status) but has not completed verification (missing VERIFIED state). Automatic restore is prohibited. Manual verification or ledger reconciliation is required."
+        }
+
+        if ($recLedger.status -eq "VERIFIED" -or $recLedger.dbRestoreExecuted -eq $true) {
+            throw "CRITICAL RECOVERY VIOLATION: Duplicate database restore rejected! Previous recovery operation [$($recLedger.recoveryOperationId)] already completed live database restore (status: $($recLedger.status), dbRestoreExecuted: $($recLedger.dbRestoreExecuted)) at $($recLedger.updatedAt). A new operation ID [$RecoveryOperationId] cannot execute a duplicate live restoration; use verification-only resume."
+        }
+    }
+
+    # Verify target container exists and is running
+    $rawLivePreflight = ""
+    try {
+        $psPreflightRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('ps', '-q', '-f', "name=^/${LiveContainer}$") -TimeoutMs 15000
+        if ($psPreflightRes.ExitCode -eq 0 -and $psPreflightRes.Stdout) {
+            $rawLivePreflight = $psPreflightRes.Stdout.Trim()
+        }
+    }
+    catch {}
+    if ([string]::IsNullOrWhiteSpace($rawLivePreflight)) {
+        throw "HARD FAIL: Live target container [$LiveContainer] is not running or unreachable. Cannot proceed with restore."
+    }
+    [bool]$LiveDbFingerprintVerified = $false
+
+    # Helper for live database queries
+    function Exec-LiveDbQuery([string]$sql) {
+        $inputSql = $sql.Trim() + "`n"
+        $qArgs = @('exec', '-i')
+        if ($PgPass) { $qArgs += @('-e', "PGPASSWORD=$PgPass") }
+        $qArgs += @($LiveContainer, 'psql', '-t', '-A', '-U', $PgUser, '-d', $LiveDbName)
+        $qRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $qArgs -StandardInput $inputSql -TimeoutMs 30000 -RequireCompleteStandardInput
+        [string]$rawText = $qRes.Stdout
+        [string]$combText = ($rawText + "`n" + $qRes.Stderr)
+        if ($qRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($qRes.StdinError)) -or $combText -match '(?im)^(psql:\s*error:|ERROR:|FATAL:)') {
+            throw "Database query error on [$LiveDbName] (Exit=$($qRes.ExitCode), StdinErr='$($qRes.StdinError)'): $(ConvertTo-GmsRedactedDiagnostic -Text $combText.Trim())"
+        }
+        [string[]]$lines = @(($rawText -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) -and $_ -notmatch '^(NOTICE|WARNING):' })
+        if ((@($lines)).Count -gt 0) {
+            return ([string]$lines[-1]).Trim()
+        }
+        return ""
+    }
+
+    # --------------------------------------------------------------------------
+    # TARGET DATABASE FINGERPRINT & AUTHORIZATION GUARD (ZERO-FORCE BYPASS)
+    # --------------------------------------------------------------------------
+    Write-Log "  Verifying Target Database Fingerprint & Authorization Proof on [$LiveDbName]..."
+    [string]$TableCountStr = Exec-LiveDbQuery "SELECT count(*) FROM pg_stat_user_tables;"
+    [int]$LiveTableCount = 0
+    [int]::TryParse($TableCountStr, [ref]$LiveTableCount) | Out-Null
+
+    if ($InitializeNewEnvironment) {
+        Write-Log "  -InitializeNewEnvironment switch detected. Verifying target database is 100% empty..."
+        if ($LiveTableCount -gt 0) {
+            [string]$LiveUserCountStr = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""User""') IS NOT NULL THEN (SELECT COUNT(*) FROM ""User"") ELSE 0 END;"
+            [string]$LiveMigCountStr = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""_prisma_migrations""') IS NOT NULL THEN (SELECT COUNT(*) FROM ""_prisma_migrations"") ELSE 0 END;"
+            [string]$LiveTxCountStr = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""Transaction""') IS NOT NULL THEN (SELECT COUNT(*) FROM ""Transaction"") ELSE 0 END;"
+            [int]$uCount = 0; [int]$mCount = 0; [int]$tCount = 0;
+            [int]::TryParse($LiveUserCountStr, [ref]$uCount) | Out-Null
+            [int]::TryParse($LiveMigCountStr, [ref]$mCount) | Out-Null
+            [int]::TryParse($LiveTxCountStr, [ref]$tCount) | Out-Null
+            if (($uCount + $mCount + $tCount) -gt 0) {
+                throw "HARD FAIL: -InitializeNewEnvironment REJECTED! Target database [$LiveDbName] is populated (Tables: $LiveTableCount, Migrations: $mCount, Users: $uCount, Tx: $tCount). Initialization is only permitted on 100% empty databases."
+            }
+        }
+        Write-Log "  Target database verified empty for fresh environment initialization [PASS]" -Level "SUCCESS"
+    }
+    else {
+        # Standard Production Restore: Enforce strict fingerprint validation
+        if ($LiveTableCount -eq 0) {
+            throw "HARD FAIL: Target database [$LiveDbName] has 0 tables and is not initialized. For fresh databases, use -InitializeNewEnvironment. NO DATABASE MUTATION OCCURRED."
+        }
+
+        [string]$hasMigrations = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""_prisma_migrations""') IS NOT NULL THEN 1 ELSE 0 END;"
+        [string]$hasAppSettings = Exec-LiveDbQuery "SELECT CASE WHEN to_regclass('public.""AppSetting""') IS NOT NULL THEN 1 ELSE 0 END;"
+        if ($hasMigrations -ne "1" -or $hasAppSettings -ne "1") {
+            throw "HARD FAIL: TARGET DATABASE FINGERPRINT MISMATCH! Target database [$LiveDbName] does not contain valid GMS schema tables (_prisma_migrations or AppSetting missing). NO DATABASE MUTATION OCCURRED."
+        }
+
+        # Check GMS_ENVIRONMENT_ID (FAIL-CLOSED: Never fallback to ExpectedEnvironmentId - F7 Remediation)
+        [string]$ActualEnvId = Exec-LiveDbQuery "SELECT value FROM ""AppSetting"" WHERE key IN ('GMS_ENVIRONMENT_ID', 'ENVIRONMENT_ID', 'SYSTEM_ENVIRONMENT_ID') LIMIT 1;"
+        if ([string]::IsNullOrWhiteSpace($ActualEnvId)) {
+            throw "HARD FAIL: TARGET DATABASE FINGERPRINT REJECTED! Target database [$LiveDbName] has no GMS_ENVIRONMENT_ID configured in AppSetting. Fail-closed: Cannot restore into unverified database without verified identity. NO DATABASE MUTATION OCCURRED."
+        }
+        if ($ExpectedEnvironmentId -and $ActualEnvId -ne $ExpectedEnvironmentId) {
+            throw "HARD FAIL: TARGET DATABASE FINGERPRINT MISMATCH! Expected Environment ID '$ExpectedEnvironmentId' does not match target database ID '$ActualEnvId'. NO DATABASE MUTATION OCCURRED."
+        }
+
+        # Check GMS_INSTALLATION_UUID (FAIL-CLOSED: Must be present on existing database)
+        [string]$ActualInstallUuid = Exec-LiveDbQuery "SELECT value FROM ""AppSetting"" WHERE key IN ('GMS_INSTALLATION_UUID', 'INSTALLATION_UUID') LIMIT 1;"
+        if ([string]::IsNullOrWhiteSpace($ActualInstallUuid)) {
+            throw "HARD FAIL: TARGET DATABASE FINGERPRINT REJECTED! Target database [$LiveDbName] has no GMS_INSTALLATION_UUID configured in AppSetting. Fail-closed: Existing environment restore requires a valid installation UUID. NO DATABASE MUTATION OCCURRED."
+        }
+        if ($ExpectedInstallationUuid -and $ActualInstallUuid -ne $ExpectedInstallationUuid) {
+            throw "HARD FAIL: TARGET DATABASE FINGERPRINT MISMATCH! Expected Installation UUID '$ExpectedInstallationUuid' does not match target UUID '$ActualInstallUuid'. NO DATABASE MUTATION OCCURRED."
+        }
+
+        # Check GMS_RESTORE_ALLOWED
+        [string]$RestoreAllowedVal = Exec-LiveDbQuery "SELECT UPPER(value) FROM ""AppSetting"" WHERE key IN ('GMS_RESTORE_ALLOWED', 'RESTORE_ALLOWED') LIMIT 1;"
+        if (-not $RestoreAllowedVal) { $RestoreAllowedVal = "FALSE" }
+        if ($RestoreAllowedVal -ne "TRUE" -and $RestoreAllowedVal -ne "1") {
+            throw "HARD FAIL: GMS_RESTORE_ALLOWED is set to '$RestoreAllowedVal' in AppSetting. Restore operation is NOT permitted on live database [$LiveDbName]. Set GMS_RESTORE_ALLOWED = TRUE in target database prior to executing restore. NO DATABASE MUTATION OCCURRED."
+        }
+
+        $LiveDbFingerprintVerified = $true
+        Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
+    }
+
+    # Step 2: Enter Maintenance Mode / Application Write Freeze
+    Write-Log "Step 2: Enabling Maintenance Mode & Application Write Freeze..."
+    Set-Content -Path $MaintFlagPath -Value "MAINTENANCE_ACTIVE_PRODUCTION_RESTORE" -Encoding utf8
+
+    if (-not (Test-Path -Path $MaintDir -PathType Container)) {
+        New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
+    }
+    Set-Content -Path $MaintActivePath -Value "MAINTENANCE_ACTIVE_PRODUCTION_RESTORE" -Encoding utf8
+    Write-Log "  Maintenance flag created ($MaintFlagPath & $MaintActivePath) [PASS]" -Level "SUCCESS"
+
+    [string]$TimestampSuffix = (Get-Date).ToString("yyyyMMdd_HHmmss")
+    $StagingContainer = "gms-restore-staging-" + $TimestampSuffix
+
+    # Step 2.1: Register PREPARED recovery state in persistent ledger
+    Update-RecoveryLedger -State "PREPARED"
+
+    function Invoke-AtomicPostgresRestore {
+        param(
+            [Parameter(Mandatory = $true)][string]$Container,
+            [Parameter(Mandatory = $true)][string]$DbName,
+            [Parameter(Mandatory = $true)][string]$User,
+            [Parameter(Mandatory = $true)][string]$DumpPathInContainer,
+            [Parameter(Mandatory = $false)][string]$Pass = "",
+            [Parameter(Mandatory = $false)][string]$Context = "Database"
+        )
+
+        Write-Log "  Executing atomic single-transaction restore for [$Context] on [$DbName]..."
+
+        # Detect PostgreSQL server version fail-closed without string-interpolating credentials
+        [string]$versionNumStr = ""
+        [int]$vExitCode = 1
+        try {
+            $vArgs = @("exec")
+            if ($Pass) { $vArgs += @("-e", "PGPASSWORD=$Pass") }
+            $vArgs += @($Container, "psql", "-t", "-A", "-U", $User, "-d", $DbName, "-c", "SHOW server_version_num;")
+            $vRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $vArgs -TimeoutMs 15000
+            $vExitCode = [int]$vRes.ExitCode
+            $versionNumStr = $vRes.Stdout.Trim()
+            if ($vExitCode -ne 0 -and -not $versionNumStr) {
+                $versionNumStr = ConvertTo-GmsRedactedDiagnostic -Text $vRes.Stderr.Trim()
+            }
+        }
+        catch {
+            $versionNumStr = $_.ToString()
+        }
+
+        [int]$serverVersionNum = 0
+        [bool]$parsedVersion = [int]::TryParse($versionNumStr, [ref]$serverVersionNum)
+        if ($vExitCode -ne 0 -or -not $parsedVersion -or $serverVersionNum -le 0) {
+            throw "CRITICAL RESTORE FAILURE: Unable to detect PostgreSQL server version on [$Container] (query exit code: $vExitCode, output: '$versionNumStr'). Fail-closed: restore aborted before any database mutation."
+        }
+        Write-Log "  Detected PostgreSQL server version: $serverVersionNum on [$Container]" -Level "INFO"
+
+        [string]$restoreOutput = ""
+        [int]$exitCode = 0
+
+        [bool]$isLiveTargetContext = ($Context -like 'Live Database*')
+        [string]$reconcileSqlB64 = ""
+        [string]$reconcileSqlHostPath = Join-Path -Path $ProjectRootDir -ChildPath "deploy/postgres/reconcile-existing-role-privileges.sql"
+        if ($isLiveTargetContext -and (Test-Path -LiteralPath $reconcileSqlHostPath -PathType Leaf)) {
+            [string]$rawRecSql = Get-Content -LiteralPath $reconcileSqlHostPath -Raw -Encoding UTF8
+            [string]$cleanRecSql = ($rawRecSql -replace '(?m)^\\set\s+ON_ERROR_STOP\s+on\r?\n?', '')
+            $cleanRecSql = $cleanRecSql -replace '(?m)^BEGIN\s*\r?\n', "BEGIN`n  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = owner_user) OR NOT EXISTS (SELECT 1 FROM pg_user WHERE usename = current_user AND usesuper) THEN`n    RAISE NOTICE 'Skipping role reconciliation (roles absent or non-superuser session).';`n    RETURN;`n  END IF;`n"
+            $reconcileSqlB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($cleanRecSql))
+        }
+
+        if ($serverVersionNum -ge 170000) {
+            if ($isLiveTargetContext) {
+                # Native PostgreSQL 17+ live promotion: atomic schema reset + pg_restore stream + privilege reconciliation in a single transaction
+                Write-Log "  PostgreSQL 17+ detected: Running atomic single-transaction live restore (schema reset + pg_restore stream)..." -Level "INFO"
+                $pg17Script = if ($reconcileSqlB64) {
+                    "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`"; echo '$reconcileSqlB64' | base64 -d; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                }
+                else {
+                    "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`"; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                }
+                $execArgs = @("exec")
+                if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
+                $execArgs += @($Container, "sh", "-c", $pg17Script)
+                $pg17Res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs
+                $restoreOutput = ($pg17Res.Stdout + $(if ($pg17Res.Stderr) { "`n" + $pg17Res.Stderr } else { "" })).Trim()
+                $exitCode = [int]$pg17Res.ExitCode
+            }
+            else {
+                # Native PostgreSQL 17+: transaction_timeout is supported natively
+                Write-Log "  PostgreSQL 17+ detected: Running native atomic pg_restore with --single-transaction --exit-on-error..." -Level "INFO"
+                $execArgs = @("exec")
+                if ($Pass) { $execArgs += @("-e", "PGPASSWORD=$Pass") }
+                $execArgs += @(
+                    $Container,
+                    "pg_restore",
+                    "--username=$User",
+                    "--dbname=$DbName",
+                    "--clean",
+                    "--if-exists",
+                    "--single-transaction",
+                    "--exit-on-error",
+                    "--no-owner",
+                    "--no-privileges",
+                    $DumpPathInContainer
+                )
+                $pg17Res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execArgs
+                $restoreOutput = ($pg17Res.Stdout + $(if ($pg17Res.Stderr) { "`n" + $pg17Res.Stderr } else { "" })).Trim()
+                $exitCode = [int]$pg17Res.ExitCode
+            }
+        }
+        else {
+            # PostgreSQL < 17 (e.g. PG15): Two-Phase Validated Generation & Atomic Execution
+            # Pre-cleanup: Sweep verified completed artifacts while strictly preserving unreconciled runs for forensics
+            Clear-StaleGmsRestoreArtifacts -Container $Container -CurrentOperationId $RecoveryOperationId -LedgerPath $RecLedgerFile
+
+            [string]$stageUniqueId = [guid]::NewGuid().ToString("N").Substring(0, 8)
+            [string]$tempStageDir = "/tmp/gms_restore_${TimestampSuffix}_${stageUniqueId}"
+            [string]$tempSqlFile = "${tempStageDir}/stage.sql"
+            [string]$tempMetaFile = "${tempStageDir}/stage.meta.json"
+            [int]$stageExitCode = 1
+
+            try {
+                # Storage Capacity Pre-flight Check: strictly fail-closed
+                $storageResult = Assert-RestoreStorageCapacity -Container $Container -DumpPathInContainer $DumpPathInContainer
+                [int64]$dumpBytes = [int64]$storageResult.DumpBytes
+
+                # Phase 1: Generate sanitized SQL in isolated directory with restricted permissions (0700 dir, 0600 file)
+                Write-Log "  PostgreSQL < 17 detected (version $serverVersionNum): Phase 1 - Generating and validating sanitized SQL dump..." -Level "INFO"
+
+                # Prepare metadata JSON string
+                [string]$metaCreatedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+                $metaData = [ordered]@{
+                    operationId   = $RecoveryOperationId
+                    container     = $Container
+                    stageUniqueId = $stageUniqueId
+                    createdAt     = $metaCreatedAt
+                    status        = "IN_PROGRESS"
+                    pid           = $PID
+                } | ConvertTo-Json -Compress
+                $encodedMeta = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($metaData))
+
+                $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && (/^SET[ \t]+transaction_timeout/ || /^\\(un)?restrict([ \t]|$)/) { next } { print }'
+                $genScript = "set -e -o pipefail; umask 077; mkdir -m 700 -p `"$tempStageDir`"; echo '$encodedMeta' | base64 -d > `"$tempMetaFile`"; trap 'rm -rf `"$tempStageDir`"' INT TERM; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`" | awk '$awkScript' > `"$tempSqlFile`""
             
-            $execGenArgs = @("exec")
-            if ($Pass) { $execGenArgs += @("-e", "PGPASSWORD=$Pass") }
-            $execGenArgs += @($Container, "sh", "-c", $genScript)
+                $execGenArgs = @("exec")
+                if ($Pass) { $execGenArgs += @("-e", "PGPASSWORD=$Pass") }
+                $execGenArgs += @($Container, "sh", "-c", $genScript)
             
-            $genRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execGenArgs
-            $genOutput = ($genRes.Stdout + $(if ($genRes.Stderr) { "`n" + $genRes.Stderr } else { "" })).Trim()
-            $genExitCode = [int]$genRes.ExitCode
+                $genRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execGenArgs
+                $genOutput = ($genRes.Stdout + $(if ($genRes.Stderr) { "`n" + $genRes.Stderr } else { "" })).Trim()
+                $genExitCode = [int]$genRes.ExitCode
 
-            # Cross-version compatibility: newer gms-backend-migrator pg_dump produces archive header 1.16,
-            # while PG15 pg_restore only reads <= 1.15. Convert .dump -> sanitized plain SQL via newer local pg_restore image!
-            if ($genExitCode -ne 0 -and ($genOutput -match 'unsupported version.*in file header')) {
-                Write-Log "  Detected newer pg_dump custom format (e.g. 1.16) on PostgreSQL $serverVersionNum; converting via newer pg_restore image..." -Level "WARN"
-                $candidateImgs = New-Object System.Collections.Generic.List[string]
-                foreach ($envImg in @($env:MIGRATOR_IMAGE, $env:BACKEND_IMAGE)) {
-                    if (-not [string]::IsNullOrWhiteSpace($envImg)) { $candidateImgs.Add($envImg) }
-                }
-                foreach ($imgRow in @(((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '--format', '{{.ID}}|{{.Repository}}|{{.Tag}}') -TimeoutMs 15000).Stdout -split "`r?`n") | Where-Object { $_ -and ($_ -match 'gms-backend-migrator|gms-backend') })) {
-                    $imgIdCol = ($imgRow -split '\|')[0].Trim()
-                    if ($imgIdCol) { $candidateImgs.Add($imgIdCol) }
-                }
-                foreach ($tagImg in @('postgres:18-alpine', 'postgres:17-alpine', 'aplikasigatemanagementsystem-migrator:latest')) {
-                    $q = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '-q', $tagImg) -TimeoutMs 15000).Stdout.Trim()
-                    if ($q) { $candidateImgs.Add($tagImg) }
-                }
+                # Cross-version compatibility: newer gms-backend-migrator pg_dump produces archive header 1.16,
+                # while PG15 pg_restore only reads <= 1.15. Convert .dump -> sanitized plain SQL via newer local pg_restore image!
+                if ($genExitCode -ne 0 -and ($genOutput -match 'unsupported version.*in file header')) {
+                    Write-Log "  Detected newer pg_dump custom format (e.g. 1.16) on PostgreSQL $serverVersionNum; converting via newer pg_restore image..." -Level "WARN"
+                    $candidateImgs = New-Object System.Collections.Generic.List[string]
+                    foreach ($envImg in @($env:MIGRATOR_IMAGE, $env:BACKEND_IMAGE)) {
+                        if (-not [string]::IsNullOrWhiteSpace($envImg)) { $candidateImgs.Add($envImg) }
+                    }
+                    foreach ($imgRow in @(((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '--format', '{{.ID}}|{{.Repository}}|{{.Tag}}') -TimeoutMs 15000).Stdout -split "`r?`n") | Where-Object { $_ -and ($_ -match 'gms-backend-migrator|gms-backend') })) {
+                        $imgIdCol = ($imgRow -split '\|')[0].Trim()
+                        if ($imgIdCol) { $candidateImgs.Add($imgIdCol) }
+                    }
+                    foreach ($tagImg in @('postgres:18-alpine', 'postgres:17-alpine', 'aplikasigatemanagementsystem-migrator:latest')) {
+                        $q = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '-q', $tagImg) -TimeoutMs 15000).Stdout.Trim()
+                        if ($q) { $candidateImgs.Add($tagImg) }
+                    }
 
-                [string]$tmpCompatDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gms_pgcompat_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
-                New-Item -Path $tmpCompatDir -ItemType Directory -Force | Out-Null
-                [string]$hostDump = Join-Path $tmpCompatDir "input.dump"
-                [string]$hostSql = Join-Path $tmpCompatDir "sanitized.sql"
-                [bool]$converted = $false
-                try {
-                    $cpDumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${Container}:${DumpPathInContainer}", $hostDump)
-                    if ($cpDumpRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
-                        foreach ($helperImg in ($candidateImgs | Select-Object -Unique)) {
-                            $helperCid = $null
-                            try {
-                                $convCmd = "set -e -o pipefail; pg_restore -f - --clean --if-exists --no-owner --no-privileges /tmp/gms_in.dump | awk '$awkScript' > /tmp/gms_out.sql"
-                                $hcRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('create', '--entrypoint', 'sh', $helperImg, '-c', $convCmd) -TimeoutMs 15000
-                                $helperCid = $hcRes.Stdout.Trim()
-                                if ($hcRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($helperCid)) { continue }
-                                if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostDump, "${helperCid}:/tmp/gms_in.dump")).ExitCode -ne 0) { continue }
-                                $convRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('start', '-a', $helperCid)
-                                $convRunOut = ($convRunRes.Stdout + $(if ($convRunRes.Stderr) { "`n" + $convRunRes.Stderr } else { "" })).Trim()
-                                if ($convRunRes.ExitCode -eq 0) {
-                                    if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${helperCid}:/tmp/gms_out.sql", $hostSql)).ExitCode -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf)) {
-                                        if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostSql, "${Container}:${tempSqlFile}")).ExitCode -eq 0) {
-                                            $converted = $true
-                                            $genExitCode = 0
-                                            Write-Log "  Converted newer pg_dump format cleanly via helper image [$helperImg]." -Level "SUCCESS"
-                                            break
+                    [string]$tmpCompatDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gms_pgcompat_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
+                    New-Item -Path $tmpCompatDir -ItemType Directory -Force | Out-Null
+                    [string]$hostDump = Join-Path $tmpCompatDir "input.dump"
+                    [string]$hostSql = Join-Path $tmpCompatDir "sanitized.sql"
+                    [bool]$converted = $false
+                    try {
+                        $cpDumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${Container}:${DumpPathInContainer}", $hostDump)
+                        if ($cpDumpRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
+                            foreach ($helperImg in ($candidateImgs | Select-Object -Unique)) {
+                                $helperCid = $null
+                                try {
+                                    $convCmd = "set -e -o pipefail; pg_restore -f - --clean --if-exists --no-owner --no-privileges /tmp/gms_in.dump | awk '$awkScript' > /tmp/gms_out.sql"
+                                    $hcRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('create', '--entrypoint', 'sh', $helperImg, '-c', $convCmd) -TimeoutMs 15000
+                                    $helperCid = $hcRes.Stdout.Trim()
+                                    if ($hcRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($helperCid)) { continue }
+                                    if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostDump, "${helperCid}:/tmp/gms_in.dump")).ExitCode -ne 0) { continue }
+                                    $convRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('start', '-a', $helperCid)
+                                    $convRunOut = ($convRunRes.Stdout + $(if ($convRunRes.Stderr) { "`n" + $convRunRes.Stderr } else { "" })).Trim()
+                                    if ($convRunRes.ExitCode -eq 0) {
+                                        if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${helperCid}:/tmp/gms_out.sql", $hostSql)).ExitCode -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf)) {
+                                            if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostSql, "${Container}:${tempSqlFile}")).ExitCode -eq 0) {
+                                                $converted = $true
+                                                $genExitCode = 0
+                                                Write-Log "  Converted newer pg_dump format cleanly via helper image [$helperImg]." -Level "SUCCESS"
+                                                break
+                                            }
                                         }
                                     }
-                                } else {
-                                    Write-Log "  Helper image [$helperImg] conversion attempt skipped: $convRunOut" -Level "INFO"
+                                    else {
+                                        Write-Log "  Helper image [$helperImg] conversion attempt skipped: $convRunOut" -Level "INFO"
+                                    }
                                 }
-                            } finally {
-                                if ($helperCid) { [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $helperCid) -TimeoutMs 15000) }
+                                finally {
+                                    if ($helperCid) { [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $helperCid) -TimeoutMs 15000) }
+                                }
                             }
                         }
                     }
-                } finally {
-                    Remove-Item -LiteralPath $tmpCompatDir -Recurse -Force -ErrorAction SilentlyContinue
+                    finally {
+                        Remove-Item -LiteralPath $tmpCompatDir -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    if (-not $converted) {
+                        Write-Log "  Unable to locate newer pg_restore helper image to convert 1.16 dump on PostgreSQL $serverVersionNum." -Level "ERROR"
+                    }
                 }
-                if (-not $converted) {
-                    Write-Log "  Unable to locate newer pg_restore helper image to convert 1.16 dump on PostgreSQL $serverVersionNum." -Level "ERROR"
-                }
-            }
             
-            if ($genExitCode -ne 0) {
-                $genMetaFail = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
-                if (-not $genMetaFail.Success) {
-                    Write-Log "  [WARN] Failed updating stage metadata to FAILED after Phase 1 error in [$Container]: $($genMetaFail.Diagnostic)" -Level "WARN"
+                if ($genExitCode -ne 0) {
+                    $genMetaFail = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                    if (-not $genMetaFail.Success) {
+                        Write-Log "  [WARN] Failed updating stage metadata to FAILED after Phase 1 error in [$Container]: $($genMetaFail.Diagnostic)" -Level "WARN"
+                    }
+                    throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation failed for [$Context] with exit code $($genExitCode). Zero queries sent to target database. Output: $genOutput"
                 }
-                throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation failed for [$Context] with exit code $($genExitCode). Zero queries sent to target database. Output: $genOutput"
-            }
 
-            # Verify generated SQL file exists, is non-empty, and respects safe expansion bounds
-            $sqlStatRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'stat', '-c', '%s', $tempSqlFile) -TimeoutMs 15000
-            [string]$sqlBytesStr = if ($sqlStatRes.ExitCode -eq 0) { $sqlStatRes.Stdout.Trim() } else { "" }
-            [int64]$sqlBytes = 0
-            if (-not [int64]::TryParse($sqlBytesStr, [ref]$sqlBytes) -or $sqlBytes -le 0) {
-                throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation produced an empty or missing SQL file ($tempSqlFile). Restore aborted before database mutation."
-            }
-
-            # Safe expansion cap: SQL dump should not exceed 10x dump size or remaining capacity
-            if ($sqlBytes -gt ($dumpBytes * 10) -and $sqlBytes -gt 524288000) { # > 10x dump and > 500MB
-                throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation exceeded safe expansion bound ($sqlBytes bytes vs dump size $dumpBytes bytes). Disk exhaustion prevented; restore aborted fail-closed."
-            }
-            Write-Log "  Validated generated SQL dump: $sqlBytes bytes (expansion: $([Math]::Round($sqlBytes / [Math]::Max($dumpBytes, 1), 2))x) [PASS]" -Level "INFO"
-
-            # Phase 2: Execute verified SQL in an atomic single transaction
-            Write-Log "  PostgreSQL < 17 detected: Phase 2 - Executing validated SQL in atomic single transaction via psql..." -Level "INFO"
-            $applyScript = if ($isLiveTargetContext) {
-                if ($reconcileSqlB64) {
-                    "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; cat `"$tempSqlFile`"; echo '$reconcileSqlB64' | base64 -d; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
-                } else {
-                    "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; cat `"$tempSqlFile`"; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                # Verify generated SQL file exists, is non-empty, and respects safe expansion bounds
+                $sqlStatRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'stat', '-c', '%s', $tempSqlFile) -TimeoutMs 15000
+                [string]$sqlBytesStr = if ($sqlStatRes.ExitCode -eq 0) { $sqlStatRes.Stdout.Trim() } else { "" }
+                [int64]$sqlBytes = 0
+                if (-not [int64]::TryParse($sqlBytesStr, [ref]$sqlBytes) -or $sqlBytes -le 0) {
+                    throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation produced an empty or missing SQL file ($tempSqlFile). Restore aborted before database mutation."
                 }
-            } else {
-                "set -e -o pipefail; psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction -f `"$tempSqlFile`""
-            }
+
+                # Safe expansion cap: SQL dump should not exceed 10x dump size or remaining capacity
+                if ($sqlBytes -gt ($dumpBytes * 10) -and $sqlBytes -gt 524288000) {
+                    # > 10x dump and > 500MB
+                    throw "CRITICAL ATOMIC RESTORE FAILURE: Phase 1 SQL generation exceeded safe expansion bound ($sqlBytes bytes vs dump size $dumpBytes bytes). Disk exhaustion prevented; restore aborted fail-closed."
+                }
+                Write-Log "  Validated generated SQL dump: $sqlBytes bytes (expansion: $([Math]::Round($sqlBytes / [Math]::Max($dumpBytes, 1), 2))x) [PASS]" -Level "INFO"
+
+                # Phase 2: Execute verified SQL in an atomic single transaction
+                Write-Log "  PostgreSQL < 17 detected: Phase 2 - Executing validated SQL in atomic single transaction via psql..." -Level "INFO"
+                $applyScript = if ($isLiveTargetContext) {
+                    if ($reconcileSqlB64) {
+                        "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; cat `"$tempSqlFile`"; echo '$reconcileSqlB64' | base64 -d; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                    }
+                    else {
+                        "set -e -o pipefail; { printf 'DROP SCHEMA IF EXISTS public CASCADE;\nCREATE SCHEMA public;\nGRANT USAGE ON SCHEMA public TO public;\n'; cat `"$tempSqlFile`"; } | psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction"
+                    }
+                }
+                else {
+                    "set -e -o pipefail; psql -U `"$User`" -d `"$DbName`" -v ON_ERROR_STOP=1 --single-transaction -f `"$tempSqlFile`""
+                }
             
-            $execApplyArgs = @("exec")
-            if ($Pass) { $execApplyArgs += @("-e", "PGPASSWORD=$Pass") }
-            $execApplyArgs += @($Container, "sh", "-c", $applyScript)
+                $execApplyArgs = @("exec")
+                if ($Pass) { $execApplyArgs += @("-e", "PGPASSWORD=$Pass") }
+                $execApplyArgs += @($Container, "sh", "-c", $applyScript)
             
-            $applyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execApplyArgs
-            $restoreOutput = ($applyRes.Stdout + $(if ($applyRes.Stderr) { "`n" + $applyRes.Stderr } else { "" })).Trim()
-            $stageExitCode = [int]$applyRes.ExitCode
-            $exitCode = $stageExitCode
+                $applyRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $execApplyArgs
+                $restoreOutput = ($applyRes.Stdout + $(if ($applyRes.Stderr) { "`n" + $applyRes.Stderr } else { "" })).Trim()
+                $stageExitCode = [int]$applyRes.ExitCode
+                $exitCode = $stageExitCode
 
-            if ($stageExitCode -eq 0) {
-                $metaCompleteRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'COMPLETED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
-                if (-not $metaCompleteRes.Success) {
-                    $stageExitCode = 1
-                    $exitCode = 1
-                    $restoreOutput = ($restoreOutput + "`nCRITICAL FORENSIC METADATA FAILURE: Unable to update stage.meta.json status to COMPLETED: $($metaCompleteRes.Diagnostic)").Trim()
-                }
-            } else {
-                $metaFailRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
-                if (-not $metaFailRes.Success) {
-                    Write-Log "  [WARN] Failed updating stage metadata to FAILED in [$Container]: $($metaFailRes.Diagnostic)" -Level "WARN"
-                }
-            }
-        } finally {
-            # Explicit post-SQL retention policy (P1/P2 Remediation):
-            # - If restore failed or was interrupted, preserve staging directory, stage.meta.json (status: FAILED),
-            #   and SQL file intact in container for operator post-incident analysis.
-            # - If restore succeeded ($stageExitCode -eq 0), scrub uncompressed plaintext SQL to protect data privacy
-            #   and container storage capacity, while preserving stage.meta.json as forensic proof until the overall recovery is VERIFIED.
-            if ($tempStageDir) {
                 if ($stageExitCode -eq 0) {
-                    Write-Log "  Scrubbing temporary uncompressed SQL after verified application: $tempSqlFile (preserving forensic metadata until ledger verification)..." -Level "INFO"
-                    [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'rm', '-f', $tempSqlFile) -TimeoutMs 15000)
-                } else {
-                    Write-Log "  [FORENSIC PRESERVE] Restore not verified successful (exit code: $stageExitCode). Retaining staging directory [$tempStageDir] in container [$Container] for operator investigation." -Level "WARN"
-                    $finallyFailRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
-                    if (-not $finallyFailRes.Success) {
-                        Write-Log "  [WARN] Unable to update preserved forensic stage metadata status to FAILED in [$Container]: $($finallyFailRes.Diagnostic)" -Level "WARN"
+                    $metaCompleteRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'COMPLETED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                    if (-not $metaCompleteRes.Success) {
+                        $stageExitCode = 1
+                        $exitCode = 1
+                        $restoreOutput = ($restoreOutput + "`nCRITICAL FORENSIC METADATA FAILURE: Unable to update stage.meta.json status to COMPLETED: $($metaCompleteRes.Diagnostic)").Trim()
+                    }
+                }
+                else {
+                    $metaFailRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                    if (-not $metaFailRes.Success) {
+                        Write-Log "  [WARN] Failed updating stage metadata to FAILED in [$Container]: $($metaFailRes.Diagnostic)" -Level "WARN"
+                    }
+                }
+            }
+            finally {
+                # Explicit post-SQL retention policy (P1/P2 Remediation):
+                # - If restore failed or was interrupted, preserve staging directory, stage.meta.json (status: FAILED),
+                #   and SQL file intact in container for operator post-incident analysis.
+                # - If restore succeeded ($stageExitCode -eq 0), scrub uncompressed plaintext SQL to protect data privacy
+                #   and container storage capacity, while preserving stage.meta.json as forensic proof until the overall recovery is VERIFIED.
+                if ($tempStageDir) {
+                    if ($stageExitCode -eq 0) {
+                        Write-Log "  Scrubbing temporary uncompressed SQL after verified application: $tempSqlFile (preserving forensic metadata until ledger verification)..." -Level "INFO"
+                        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $Container, 'rm', '-f', $tempSqlFile) -TimeoutMs 15000)
+                    }
+                    else {
+                        Write-Log "  [FORENSIC PRESERVE] Restore not verified successful (exit code: $stageExitCode). Retaining staging directory [$tempStageDir] in container [$Container] for operator investigation." -Level "WARN"
+                        $finallyFailRes = Set-GmsRestoreStageMetaStatus -Container $Container -StageDir $tempStageDir -MetaFile $tempMetaFile -Status 'FAILED' -OperationId $RecoveryOperationId -StageUniqueId $stageUniqueId -CreatedAt $metaCreatedAt -OwnerPid $PID
+                        if (-not $finallyFailRes.Success) {
+                            Write-Log "  [WARN] Unable to update preserved forensic stage metadata status to FAILED in [$Container]: $($finallyFailRes.Diagnostic)" -Level "WARN"
+                        }
                     }
                 }
             }
         }
+
+        if ($exitCode -ne 0) {
+            throw "CRITICAL ATOMIC RESTORE FAILURE: [$Context] restore on [$DbName] failed with exit code ${exitCode}. Error output: $restoreOutput"
+        }
+
+        Write-Log "  [$Context] Atomic single-transaction restore verified successful (exit code: 0) [PASS]" -Level "SUCCESS"
+        return $restoreOutput
     }
 
-    if ($exitCode -ne 0) {
-        throw "CRITICAL ATOMIC RESTORE FAILURE: [$Context] restore on [$DbName] failed with exit code ${exitCode}. Error output: $restoreOutput"
-    }
-
-    Write-Log "  [$Context] Atomic single-transaction restore verified successful (exit code: 0) [PASS]" -Level "SUCCESS"
-    return $restoreOutput
-}
-
-# Step 4: Isolated Staging PostgreSQL Restoration & Invariant Checks
+    # Step 4: Isolated Staging PostgreSQL Restoration & Invariant Checks
     Write-Log "Step 3: Spawning Isolated Staging PostgreSQL Container ($StagingContainer)..."
     $stagingImg = Resolve-GmsStagingPostgresImage -ContainerName $LiveContainer
     Write-Log "  Using locally verified PostgreSQL staging image: $($stagingImg.Ref) ($($stagingImg.DigestId))" -Level "INFO"
-    $stgRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $StagingContainer, '-p', "127.0.0.1:${StagingPort}:5432", '-e', "POSTGRES_USER=$PgUser", '-e', "POSTGRES_PASSWORD=$PgPass", '-e', "POSTGRES_DB=$StagingDbName", '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', $stagingImg.Ref) -TimeoutMs 30000
+    $stgRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $StagingContainer, '-p', "127.0.0.1:${StagingPort}:5432", '-e', "POSTGRES_USER=$PgUser", '-e', "POSTGRES_PASSWORD=$PgPass", '-e', "POSTGRES_DB=$StagingDbName", '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', $stagingImg.Ref) -TimeoutMs 30000
     if ($stgRunRes.ExitCode -ne 0) { throw "Failed launching isolated PostgreSQL staging container: $(ConvertTo-GmsRedactedDiagnostic -Text $stgRunRes.Stderr)" }
 
     # Wait for PostgreSQL container readiness (require 2 consecutive SELECT 1 passes to avoid entrypoint initdb restart race)
@@ -1174,7 +1215,8 @@ function Invoke-AtomicPostgresRestore {
         if ($pgReadyRes.ExitCode -eq 0 -and $pgReadyRes.Stdout.Trim() -eq '1') {
             $consecutiveReady++
             if ($consecutiveReady -ge 2) { $ready = $true; break }
-        } else {
+        }
+        else {
             $consecutiveReady = 0
         }
     }
@@ -1187,7 +1229,8 @@ function Invoke-AtomicPostgresRestore {
 
     try {
         [void](Invoke-AtomicPostgresRestore -Container $StagingContainer -DbName $StagingDbName -User $PgUser -DumpPathInContainer $TmpDumpInContainer -Pass $PgPass -Context "Staging Database")
-    } finally {
+    }
+    finally {
         [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $StagingContainer, 'rm', '-f', $TmpDumpInContainer) -TimeoutMs 15000)
     }
 
@@ -1220,21 +1263,21 @@ function Invoke-AtomicPostgresRestore {
         Write-Log "  Verifying full manifest recordCounts in Staging DB..."
         $CountsObj = $ManifestData.recordCounts
         $EntityTableMap = @{
-            "users" = "User"
-            "userWarehouseAccess" = "UserWarehouseAccess"
-            "transactions" = "Transaction"
-            "transactionStatusHistory" = "TransactionStatusHistory"
-            "weighbridgeRecords" = "WeighbridgeRecord"
-            "warehouseProcesses" = "WarehouseProcess"
-            "qcVehicleChecks" = "QcVehicleCheck"
-            "incomingMaterialChecks" = "IncomingMaterialCheck"
-            "attachments" = "Attachment"
-            "fraudChecks" = "FraudCheck"
-            "activityLogs" = "ActivityLog"
-            "appSettings" = "AppSetting"
-            "announcements" = "Announcement"
-            "systemIssues" = "SystemIssue"
-            "transactionCorrections" = "TransactionCorrection"
+            "users"                      = "User"
+            "userWarehouseAccess"        = "UserWarehouseAccess"
+            "transactions"               = "Transaction"
+            "transactionStatusHistory"   = "TransactionStatusHistory"
+            "weighbridgeRecords"         = "WeighbridgeRecord"
+            "warehouseProcesses"         = "WarehouseProcess"
+            "qcVehicleChecks"            = "QcVehicleCheck"
+            "incomingMaterialChecks"     = "IncomingMaterialCheck"
+            "attachments"                = "Attachment"
+            "fraudChecks"                = "FraudCheck"
+            "activityLogs"               = "ActivityLog"
+            "appSettings"                = "AppSetting"
+            "announcements"              = "Announcement"
+            "systemIssues"               = "SystemIssue"
+            "transactionCorrections"     = "TransactionCorrection"
             "transactionCorrectionItems" = "TransactionCorrectionItem"
         }
         foreach ($prop in $CountsObj.psobject.Properties) {
@@ -1245,7 +1288,8 @@ function Invoke-AtomicPostgresRestore {
             if ($tableExists -ne "1") {
                 if ($expectedCount -eq 0) {
                     continue # Valid historical schema: table does not exist in this migration version and expected count is 0
-                } else {
+                }
+                else {
                     throw "HARD FAIL: Table '$tableName' for entity '$entityKey' does not exist in staging database, but expected count is $expectedCount."
                 }
             }
@@ -1415,7 +1459,8 @@ function Invoke-AtomicPostgresRestore {
             }
         }
         Write-Log "  Target database verified empty for fresh environment initialization [PASS]" -Level "SUCCESS"
-    } else {
+    }
+    else {
         # Standard Production Restore: Enforce strict fingerprint validation
         if ($LiveTableCount -eq 0) {
             throw "HARD FAIL: Target database [$LiveDbName] has 0 tables and is not initialized. For fresh databases, use -InitializeNewEnvironment. NO DATABASE MUTATION OCCURRED."
@@ -1461,7 +1506,8 @@ function Invoke-AtomicPostgresRestore {
             if ($dockerContext) {
                 Write-Log "  Verified Docker host context: $dockerContext"
             }
-        } catch {}
+        }
+        catch {}
 
         # Check GMS_RESTORE_ALLOWED
         [string]$RestoreAllowedVal = Exec-LiveDbQuery "SELECT COALESCE((SELECT UPPER(value) FROM ""AppSetting"" WHERE key = 'GMS_RESTORE_ALLOWED' OR key = 'RESTORE_ALLOWED' LIMIT 1), 'FALSE');"
@@ -1499,7 +1545,7 @@ function Invoke-AtomicPostgresRestore {
         }
 
         $LiveDbFingerprintVerified = $true
-    Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
+        Write-Log "  Target DB Fingerprint Verified (Env: $ActualEnvId, UUID: $ActualInstallUuid, RESTORE_ALLOWED: TRUE) [PASS]" -Level "SUCCESS"
     }
 
     $PreRestoreDbDump = Join-Path -Path $LocalBackupDir -ChildPath "pre_restore_live_db_${TimestampSuffix}.dump"
@@ -1539,7 +1585,8 @@ function Invoke-AtomicPostgresRestore {
 
     try {
         [void](Invoke-AtomicPostgresRestore -Container $LiveContainer -DbName $LiveDbName -User $PgUser -DumpPathInContainer $TmpDumpInLive -Pass $PgPass -Context "Live Database Promotion")
-    } finally {
+    }
+    finally {
         [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $LiveContainer, 'rm', '-f', $TmpDumpInLive) -TimeoutMs 15000)
     }
 
@@ -1592,9 +1639,9 @@ function Invoke-AtomicPostgresRestore {
 
         # Record durable volume promotion intent before mutating live uploads volume
         Update-RecoveryLedger -State "UPLOADS_PROMOTING" -Extra @{
-            preRestoreUploadsDir = $absPreUploads
+            preRestoreUploadsDir       = $absPreUploads
             preRestoreUploadsInvSha256 = $bakVerify.InventorySha256
-            targetUploadsVolume = $UploadsVolumeName
+            targetUploadsVolume        = $UploadsVolumeName
         }
 
         if ($EffectiveFaultPhaseStored -eq "UPLOADS_CRASH_AFTER_MUTATION") {
@@ -1618,7 +1665,8 @@ function Invoke-AtomicPostgresRestore {
             -SimulatePartialDest:($EffectiveFaultPhaseStored -eq "UPLOADS_PARTIAL_COPY") `
             -OperationLabel "Staging-to-Live Uploads Promotion"
         Write-Log "  Named volume [$UploadsVolumeName] replacement verified complete (files=$($dstVerify.FileCount), inv_sha256=$($dstVerify.InventorySha256)) [PASS]" -Level "SUCCESS"
-    } else {
+    }
+    else {
         if (Test-Path -Path $UploadDir) {
             Rename-Item -Path $UploadDir -NewName (Split-Path $PreRestoreUploadsDir -Leaf)
             $PreRestoreUploadsVerified = $true
@@ -1713,21 +1761,21 @@ function Invoke-AtomicPostgresRestore {
         Write-Log "  Asserting 16-entity manifest counts directly against live target..."
         $CountsObj = $ManifestData.recordCounts
         $LiveEntityMap = @{
-            "users" = $LiveUserCount
-            "userWarehouseAccess" = $LiveWhAccessCount
-            "transactions" = $LiveTxCount
-            "transactionStatusHistory" = $LiveStatusHistCount
-            "weighbridgeRecords" = $LiveWbCount
-            "warehouseProcesses" = $LiveWhCount
-            "qcVehicleChecks" = $LiveQcvCount
-            "incomingMaterialChecks" = $LiveImCount
-            "attachments" = $LiveAttCount
-            "fraudChecks" = $LiveFraudCount
-            "activityLogs" = $LiveActCount
-            "appSettings" = $LiveSettingCount
-            "announcements" = $LiveAnnounceCount
-            "systemIssues" = $LiveIssueCount
-            "transactionCorrections" = $LiveCorrectionCount
+            "users"                      = $LiveUserCount
+            "userWarehouseAccess"        = $LiveWhAccessCount
+            "transactions"               = $LiveTxCount
+            "transactionStatusHistory"   = $LiveStatusHistCount
+            "weighbridgeRecords"         = $LiveWbCount
+            "warehouseProcesses"         = $LiveWhCount
+            "qcVehicleChecks"            = $LiveQcvCount
+            "incomingMaterialChecks"     = $LiveImCount
+            "attachments"                = $LiveAttCount
+            "fraudChecks"                = $LiveFraudCount
+            "activityLogs"               = $LiveActCount
+            "appSettings"                = $LiveSettingCount
+            "announcements"              = $LiveAnnounceCount
+            "systemIssues"               = $LiveIssueCount
+            "transactionCorrections"     = $LiveCorrectionCount
             "transactionCorrectionItems" = $LiveCorrectionItemCount
         }
         foreach ($prop in $CountsObj.psobject.Properties) {
@@ -1758,7 +1806,8 @@ function Invoke-AtomicPostgresRestore {
         }
         $resetLines = @(($resetRes.Stdout -split "`r?`n") | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | ForEach-Object { $_.Trim() })
         $resetVal = if ($resetLines.Count -gt 0) { [string]$resetLines[-1] } else { "" }
-    } catch {
+    }
+    catch {
         throw "CRITICAL SECURITY POSTCONDITION EXCEPTION: Failed executing auto-reset query for GMS_RESTORE_ALLOWED: $_"
     }
 
@@ -1774,39 +1823,39 @@ function Invoke-AtomicPostgresRestore {
     [double]$RtoSeconds = [math]::Round(($RestoreEndTime - $RestoreStartTime).TotalSeconds, 2)
 
     $EvidenceObj = @{
-        restoreId = "RESTORE-" + $TimestampSuffix
-        backupId = $BackupId
-        restoreTimestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        status = $VerdictStatus
-        verifiedDumpHash = $ActualDumpHash
-        verifiedAttachmentArchiveHash = if ($AttArchivePath) { (Get-FileHash -Path $AttArchivePath -Algorithm SHA256).Hash.ToLower() } else { $null }
+        restoreId                      = "RESTORE-" + $TimestampSuffix
+        backupId                       = $BackupId
+        restoreTimestamp               = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        status                         = $VerdictStatus
+        verifiedDumpHash               = $ActualDumpHash
+        verifiedAttachmentArchiveHash  = if ($AttArchivePath) { (Get-FileHash -Path $AttArchivePath -Algorithm SHA256).Hash.ToLower() } else { $null }
         securityPostconditionsVerified = @{
-            restoreGateResetToFalse = ($resetVal -eq "FALSE")
+            restoreGateResetToFalse    = ($resetVal -eq "FALSE")
             trafficFrozenInMaintenance = $true
         }
-        recordCountsVerified = @{
-            users = $LiveUserCount
-            userWarehouseAccess = $LiveWhAccessCount
-            transactions = $LiveTxCount
-            transactionStatusHistory = $LiveStatusHistCount
-            weighbridgeRecords = $LiveWbCount
-            warehouseProcesses = $LiveWhCount
-            qcVehicleChecks = $LiveQcvCount
-            incomingMaterialChecks = $LiveImCount
-            attachments = $LiveAttCount
+        recordCountsVerified           = @{
+            users                       = $LiveUserCount
+            userWarehouseAccess         = $LiveWhAccessCount
+            transactions                = $LiveTxCount
+            transactionStatusHistory    = $LiveStatusHistCount
+            weighbridgeRecords          = $LiveWbCount
+            warehouseProcesses          = $LiveWhCount
+            qcVehicleChecks             = $LiveQcvCount
+            incomingMaterialChecks      = $LiveImCount
+            attachments                 = $LiveAttCount
             restoredPhysicalAttachments = $RestoredPhysicalCount
-            fraudChecks = $LiveFraudCount
-            activityLogs = $LiveActCount
-            appSettings = $LiveSettingCount
-            announcements = $LiveAnnounceCount
-            systemIssues = $LiveIssueCount
-            transactionCorrections = $LiveCorrectionCount
-            transactionCorrectionItems = $LiveCorrectionItemCount
-            migrations = $LiveMigCount
+            fraudChecks                 = $LiveFraudCount
+            activityLogs                = $LiveActCount
+            appSettings                 = $LiveSettingCount
+            announcements               = $LiveAnnounceCount
+            systemIssues                = $LiveIssueCount
+            transactionCorrections      = $LiveCorrectionCount
+            transactionCorrectionItems  = $LiveCorrectionItemCount
+            migrations                  = $LiveMigCount
         }
-        duplicateIsCurrentViolations = $LiveTotalDupes
-        fkOrphanViolations = $LiveTotalOrphans
-        rtoSeconds = $RtoSeconds
+        duplicateIsCurrentViolations   = $LiveTotalDupes
+        fkOrphanViolations             = $LiveTotalOrphans
+        rtoSeconds                     = $RtoSeconds
     }
 
     $EvidenceJson = $EvidenceObj | ConvertTo-Json -Depth 5 -Compress
@@ -1816,7 +1865,7 @@ function Invoke-AtomicPostgresRestore {
     # Persist recovery ledger state for restart resilience (FIX-05 / P1-04)
     Update-RecoveryLedger -State "VERIFIED" -Extra @{
         dbRestoreExecutedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        rtoSeconds = $RtoSeconds
+        rtoSeconds          = $RtoSeconds
     }
 
     Write-Log "=============================================================================="
@@ -1825,12 +1874,14 @@ function Invoke-AtomicPostgresRestore {
 
     $RestoreSucceeded = $true
 
-} catch {
+}
+catch {
     Write-Log "=============================================================================="
     Write-Log "PRODUCTION RESTORE FAILED during phase [$PromotionPhase]: $_" -Level "ERROR"
     if ($PromotionPhase -eq "BEFORE_LIVE_PROMOTION") {
         Write-Log "FAIL-CLOSED ACTIVE: Live database and live attachment files were NOT modified." -Level "ERROR"
-    } elseif ($PromotionPhase -in @("DURING_DB_PROMOTION", "DB_COMMITTED_PENDING_ATTACHMENT", "DURING_ATTACHMENT_PROMOTION", "DURING_LIVE_VERIFICATION")) {
+    }
+    elseif ($PromotionPhase -in @("DURING_DB_PROMOTION", "DB_COMMITTED_PENDING_ATTACHMENT", "DURING_ATTACHMENT_PROMOTION", "DURING_LIVE_VERIFICATION")) {
         Write-Log "CRITICAL PROMOTION FAILURE: Live database was affected or committed. Attempting automatic compensating rollback of Live DB..." -Level "ERROR"
         if ($PreRestoreDbDump -and (Test-Path -Path $PreRestoreDbDump)) {
             try {
@@ -1841,19 +1892,23 @@ function Invoke-AtomicPostgresRestore {
                 try {
                     [void](Invoke-AtomicPostgresRestore -Container $LiveContainer -DbName $LiveDbName -User $PgUser -DumpPathInContainer $TmpRollbackInLive -Pass $PgPass -Context "Live Database Rollback")
                     Write-Log "  Live database successfully rolled back to pre-restore snapshot." -Level "SUCCESS"
-                } finally {
+                }
+                finally {
                     [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $LiveContainer, 'rm', '-f', $TmpRollbackInLive) -TimeoutMs 15000)
                 }
-            } catch {
+            }
+            catch {
                 Write-Log "  CRITICAL ROLLBACK ERROR: Automatic live DB rollback failed: $_" -Level "ERROR"
             }
         }
         if (-not [string]::IsNullOrWhiteSpace($PreRestoreUploadsDir) -and (Test-Path -Path $PreRestoreUploadsDir)) {
             if ($PromotionPhase -eq "CRASHED_DURING_ATTACHMENT_PROMOTION") {
                 Write-Log "  [CRASH SIMULATION] Preserving pre-restore snapshot [$PreRestoreUploadsDir] & maintenance freeze without compensation rollback." -Level "WARN"
-            } elseif (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName) -and -not $PreRestoreUploadsVerified) {
+            }
+            elseif (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName) -and -not $PreRestoreUploadsVerified) {
                 Write-Log "  [FAIL-CLOSED PROTECTION] Phase A pre-restore snapshot was incomplete or unverified; named volume [$UploadsVolumeName] was NOT mutated and partial snapshot will NOT be restored over it." -Level "WARN"
-            } else {
+            }
+            else {
                 try {
                     if (-not [string]::IsNullOrWhiteSpace($UploadsVolumeName)) {
                         $rbHelperImg = Resolve-GmsVerifiedVolumeHelperImage -ContainerName $LiveContainer
@@ -1869,13 +1924,15 @@ function Invoke-AtomicPostgresRestore {
                             -OperationLabel "Compensating Named-Volume Uploads Rollback"
                         $UploadsRollbackSucceeded = $true
                         Write-Log "  Named volume [$UploadsVolumeName] reverted & verified against pre-restore snapshot (files=$($rbVolVerify.FileCount), inv_sha256=$($rbVolVerify.InventorySha256))." -Level "SUCCESS"
-                    } else {
+                    }
+                    else {
                         if (Test-Path -Path $UploadDir) { Remove-Item -Path $UploadDir -Recurse -Force -ErrorAction Stop }
                         Rename-Item -Path $PreRestoreUploadsDir -NewName (Split-Path $UploadDir -Leaf)
                         $UploadsRollbackSucceeded = $true
                         Write-Log "  Uploads directory successfully reverted to pre-restore snapshot." -Level "SUCCESS"
                     }
-                } catch {
+                }
+                catch {
                     $UploadsRollbackSucceeded = $false
                     Write-Log "  CRITICAL ROLLBACK ERROR: Compensating uploads rollback FAILED: $_ (Maintenance freeze remains ACTIVE; snapshot retained at $PreRestoreUploadsDir)" -Level "ERROR"
                 }
@@ -1885,18 +1942,19 @@ function Invoke-AtomicPostgresRestore {
     Write-Log "=============================================================================="
 
     $EvidenceObj = @{
-        restoreId = "RESTORE-" + $TimestampSuffix
-        backupId = $BackupId
-        restoreTimestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        status = "FAILED"
-        promotionPhase = $PromotionPhase
+        restoreId                = "RESTORE-" + $TimestampSuffix
+        backupId                 = $BackupId
+        restoreTimestamp         = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        status                   = "FAILED"
+        promotionPhase           = $PromotionPhase
         uploadsRollbackSucceeded = $UploadsRollbackSucceeded
-        error = $_.ToString()
+        error                    = $_.ToString()
     }
     $EvidenceJson = $EvidenceObj | ConvertTo-Json -Compress
     try {
         Set-Content -Path $RestoreEvidencePath -Value $EvidenceJson -Encoding utf8
-    } catch {
+    }
+    catch {
         [string]$altLogs = Join-Path -Path $ProjectRootDir -ChildPath "artifacts/logs"
         if (-not (Test-Path -Path $altLogs)) { New-Item -Path $altLogs -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null }
         [string]$altEvidence = Join-Path -Path $altLogs -ChildPath "restore_evidence.json"
@@ -1908,7 +1966,8 @@ function Invoke-AtomicPostgresRestore {
         Remove-Item -Path $StagingUploadDir -Recurse -Force -ErrorAction SilentlyContinue
     }
     exit 1
-} finally {
+}
+finally {
     # Step 8: Unified Fail-Closed Maintenance Policy & Container Cleanup (FIX-02 C / FIX-05)
     # Restore success does NOT automatically open ingress traffic.
     # Maintenance remains strictly active until health watchdog, strict smoke tests, and authorized unfreeze pass.
@@ -1933,7 +1992,8 @@ function Invoke-AtomicPostgresRestore {
             if ($resetValFinally -eq "FALSE") {
                 Write-Log "Safety reset of GMS_RESTORE_ALLOWED to FALSE confirmed in finally block." -Level "INFO"
             }
-        } catch {
+        }
+        catch {
             Write-Log "WARNING: Could not execute emergency reset query for GMS_RESTORE_ALLOWED in finally block: $_" -Level "WARN"
         }
     }
@@ -1953,7 +2013,8 @@ function Invoke-AtomicPostgresRestore {
         try {
             $script:RecoveryLockStream.Close()
             $script:RecoveryLockStream.Dispose()
-        } catch {}
+        }
+        catch {}
         $script:RecoveryLockStream = $null
         Remove-Item -Path $LockFilePath -Force -ErrorAction SilentlyContinue
     }

@@ -12,46 +12,46 @@
 # ==============================================================================
 
 param(
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$Container = "gate-system-postgres",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$Database = "gms",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$PostgresUser = "postgres",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$PostgresPassword = $env:POSTGRES_PASSWORD,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$OwnerUser = "gms_owner",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$OwnerPassword = $env:GMS_OWNER_PASSWORD,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$AppUser = "gms_app",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$AppPassword = $env:GMS_APP_PASSWORD,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$BackupUser = "gms_backup",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$BackupPassword = $env:GMS_BACKUP_PASSWORD,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$RestoreUser = "restore_operator",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$RestorePassword = $env:GMS_RESTORE_PASSWORD,
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$SqlScriptPath = "",
 
-    [Parameter(Mandatory=$false)]
+    [Parameter(Mandatory = $false)]
     [string]$DockerBinary = "docker"
 )
 
@@ -73,7 +73,7 @@ Write-Host "====================================================================
 
 # 1. Validate Secret Distinctness
 $passwords = @{
-    "POSTGRES_PASSWORD"     = $PostgresPassword
+    "POSTGRES_PASSWORD"    = $PostgresPassword
     "GMS_OWNER_PASSWORD"   = $OwnerPassword
     "GMS_APP_PASSWORD"     = $AppPassword
     "GMS_BACKUP_PASSWORD"  = $BackupPassword
