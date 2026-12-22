@@ -16,36 +16,55 @@
  * ==============================================================================
  */
 
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
 const dbUrl = process.env.DATABASE_URL || 'postgresql://postgres:testpassword@localhost:5432/gms?schema=public';
 const pgPassword = process.env.PGPASSWORD || 'testpassword';
+const pgDockerContainer = process.env.PG_DOCKER_CONTAINER || '';
 const uploadDir = process.env.UPLOAD_DIR || path.resolve(__dirname, '../uploads');
 const manifestPath = process.env.MANIFEST_PATH || '';
 
 console.log('==============================================================================');
 console.log(' GMS Deep Database & Storage Integrity Verification');
 console.log(' Target DB       :', dbUrl.replace(/:[^:@]+@/, ':***@'));
+if (pgDockerContainer) {
+  console.log(' Docker Exec DB  :', pgDockerContainer);
+}
 console.log(' Uploads Dir     :', uploadDir);
 console.log(' Manifest Path   :', manifestPath || '(Standalone Invariant Mode)');
 console.log('==============================================================================');
 
 function queryDb(sql) {
-  const isPostgresUrl = dbUrl.includes('postgres');
   const urlObj = new URL(dbUrl.replace('postgresql://', 'http://').replace('postgres://', 'http://'));
   const host = urlObj.hostname || 'localhost';
   const port = urlObj.port || '5432';
-  const user = urlObj.username || 'postgres';
+  const user = decodeURIComponent(urlObj.username || 'postgres');
   const dbName = urlObj.pathname.replace('/', '').split('?')[0] || 'gms';
+  const resolvedPass = pgPassword || decodeURIComponent(urlObj.password || 'testpassword');
 
-  const env = { ...process.env, PGPASSWORD: pgPassword || urlObj.password || 'testpassword' };
-  const cmd = `psql -h "${host}" -p "${port}" -U "${user}" -d "${dbName}" -t -A -c "${sql.replace(/"/g, '\\"')}"`;
-  
   try {
-    return execSync(cmd, { env, stdio: ['pipe', 'pipe', 'pipe'] }).toString().trim();
+    if (pgDockerContainer) {
+      return execFileSync(
+        'docker',
+        [
+          'exec', '-i',
+          '-e', `PGPASSWORD=${resolvedPass}`,
+          pgDockerContainer,
+          'psql', '-h', '127.0.0.1', '-U', user, '-d', dbName, '-t', '-A', '-v', 'ON_ERROR_STOP=1'
+        ],
+        { env: process.env, input: sql, stdio: ['pipe', 'pipe', 'pipe'] }
+      ).toString().trim();
+    }
+
+    const env = { ...process.env, PGPASSWORD: resolvedPass };
+    return execFileSync(
+      'psql',
+      ['-h', host, '-p', port, '-U', user, '-d', dbName, '-t', '-A', '-v', 'ON_ERROR_STOP=1'],
+      { env, input: sql, stdio: ['pipe', 'pipe', 'pipe'] }
+    ).toString().trim();
   } catch (err) {
     throw new Error(`Database query failed for [${sql}]: ${err.stderr ? err.stderr.toString() : err.message}`);
   }
@@ -78,20 +97,31 @@ function addCheck(category, name, passed, details) {
 }
 
 try {
-  // --- Check 1: 16 Core Entities Existence ---
-  console.log('\n--- 1. Checking 16 Entities Existence & Basic Counts ---');
-  const tables = [
+  // --- Check 1: 16 Historical Core Entities + Optional Current-Schema Entities ---
+  console.log('\n--- 1. Checking Core & Optional Entities Existence & Basic Counts ---');
+  const coreTables = [
     'User', 'UserWarehouseAccess', 'Transaction', 'TransactionStatusHistory',
     'WeighbridgeRecord', 'WarehouseProcess', 'QcVehicleCheck', 'IncomingMaterialCheck',
     'Attachment', 'FraudCheck', 'ActivityLog', 'AppSetting',
     'Announcement', 'SystemIssue', 'TransactionCorrection', 'TransactionCorrectionItem'
   ];
+  const optionalTables = [
+    'ProductCatalog', 'QcProductAnalysis', 'DailyArrivalCounter', 'UserReminderState'
+  ];
 
   const counts = {};
-  for (const table of tables) {
+  for (const table of coreTables) {
     const count = queryCount(`SELECT COUNT(*) FROM "${table}";`);
     counts[table] = count;
     addCheck('Entity Existence', `Table "${table}" Accessible`, count >= 0, { count });
+  }
+  for (const table of optionalTables) {
+    const exists = queryDb(`SELECT CASE WHEN to_regclass('public."${table}"') IS NOT NULL THEN '1' ELSE '0' END;`) === '1';
+    if (exists) {
+      const count = queryCount(`SELECT COUNT(*) FROM "${table}";`);
+      counts[table] = count;
+      addCheck('Entity Existence', `Optional table "${table}" Accessible`, count >= 0, { count });
+    }
   }
 
   // --- Check 2: Manifest Reconciliation (if manifest supplied) ---
@@ -113,8 +143,18 @@ try {
 
   // --- Check 3: Versioning Invariants (Zero duplicate isCurrent=true) ---
   console.log('\n--- 3. Checking Versioning Invariants (Unique isCurrent=true) ---');
-  const versionedTables = ['WeighbridgeRecord', 'WarehouseProcess', 'QcVehicleCheck', 'IncomingMaterialCheck'];
-  for (const vTable of versionedTables) {
+  const wbDupCount = queryCount(`
+    SELECT COUNT(*) FROM (
+      SELECT "transactionId", "type" FROM "WeighbridgeRecord"
+      WHERE "isCurrent" = true
+      GROUP BY "transactionId", "type"
+      HAVING COUNT(*) > 1
+    ) dupes;
+  `);
+  addCheck('Versioning Invariant', 'Zero duplicate (transactionId, type) isCurrent=true on "WeighbridgeRecord"', wbDupCount === 0, { dupCount: wbDupCount });
+
+  const singleCurrentTables = ['WarehouseProcess', 'QcVehicleCheck', 'IncomingMaterialCheck'];
+  for (const vTable of singleCurrentTables) {
     const dupCount = queryCount(`
       SELECT COUNT(*) FROM (
         SELECT "transactionId" FROM "${vTable}" 
@@ -125,6 +165,16 @@ try {
     `);
     addCheck('Versioning Invariant', `Zero duplicate isCurrent=true on "${vTable}"`, dupCount === 0, { dupCount });
   }
+
+  const attDupCount = queryCount(`
+    SELECT COUNT(*) FROM (
+      SELECT "attachmentLineageId" FROM "Attachment"
+      WHERE "isCurrent" = true
+      GROUP BY "attachmentLineageId"
+      HAVING COUNT(*) > 1
+    ) dupes;
+  `);
+  addCheck('Versioning Invariant', 'Zero duplicate attachmentLineageId isCurrent=true on "Attachment"', attDupCount === 0, { dupCount: attDupCount });
 
   // --- Check 4: Zero Orphan Foreign Keys ---
   console.log('\n--- 4. Checking Referential Integrity (Zero Orphan FKs) ---');
@@ -155,24 +205,51 @@ try {
   console.log('\n--- 5. Checking User Authentication Security Hashes ---');
   const nonArgon2Count = queryCount(`
     SELECT COUNT(*) FROM "User" 
-    WHERE "passwordHash" NOT LIKE '$argon2id$%' AND "isDeleted" = false;
+    WHERE "password" NOT LIKE '$argon2id$%' AND "isDeleted" = false;
   `);
   addCheck('Authentication Security', 'All active user password hashes are valid Argon2id', nonArgon2Count === 0, { nonArgon2Count });
 
-  // --- Check 6: Weighbridge Calculations Integrity (gross >= tare, net = gross - tare) ---
-  console.log('\n--- 6. Checking Weighbridge Data Consistency ---');
-  const invalidWeightCount = queryCount(`
-    SELECT COUNT(*) FROM "WeighbridgeRecord"
-    WHERE "grossWeight" IS NOT NULL AND "tareWeight" IS NOT NULL 
-      AND ("grossWeight" < "tareWeight" OR "netWeight" != ("grossWeight" - "tareWeight"));
+  // --- Check 6: Weighbridge & Transaction Weight Consistency ---
+  console.log('\n--- 6. Checking Weighbridge & Transaction Weight Consistency ---');
+  const invalidTxWeightCount = queryCount(`
+    SELECT COUNT(*) FROM "Transaction"
+    WHERE ("grossWeight" IS NOT NULL AND "grossWeight" < 0)
+       OR ("tareWeight" IS NOT NULL AND "tareWeight" < 0)
+       OR ("netWeight" IS NOT NULL AND "netWeight" < 0)
+       OR (
+         "grossWeight" IS NOT NULL AND "tareWeight" IS NOT NULL
+         AND (
+           ("status"::text NOT LIKE '%REJECT%' AND "grossWeight" < "tareWeight")
+           OR "netWeight" IS NULL
+           OR ABS("netWeight" - GREATEST(0, "grossWeight" - "tareWeight")) > 0.001
+         )
+       );
   `);
-  addCheck('Business Logic Integrity', 'Weighbridge Net Weight math consistent (gross >= tare & net = gross - tare)', invalidWeightCount === 0, { invalidWeightCount });
+  addCheck('Business Logic Integrity', 'Transaction weight math consistent (gross >= tare & net = GREATEST(0, gross - tare))', invalidTxWeightCount === 0, { invalidTxWeightCount });
+
+  const invalidWbRecordCount = queryCount(`
+    SELECT COUNT(*) FROM "WeighbridgeRecord"
+    WHERE "weight" IS NULL OR "weight" < 0;
+  `);
+  addCheck('Business Logic Integrity', 'WeighbridgeRecord physical weights non-negative', invalidWbRecordCount === 0, { invalidWbRecordCount });
+
+  const wbTxMismatchCount = queryCount(`
+    SELECT COUNT(*) FROM "Transaction" t
+    INNER JOIN "WeighbridgeRecord" w
+      ON w."transactionId" = t."id" AND w."isCurrent" = true
+    WHERE t."grossWeight" IS NOT NULL AND t."tareWeight" IS NOT NULL
+      AND ABS(w."weight" - t."grossWeight") > 0.001
+      AND ABS(w."weight" - t."tareWeight") > 0.001;
+  `);
+  addCheck('Business Logic Integrity', 'Current WeighbridgeRecord weights reconcile with Transaction gross/tare weights', wbTxMismatchCount === 0, { wbTxMismatchCount });
 
   // --- Check 7: Transaction Status Invariants ---
   console.log('\n--- 7. Checking Transaction Status Validity ---');
   const validStatuses = [
     'REGISTERED', 'WEIGH_IN_DONE', 'QC_VEHICLE_PENDING', 'QC_VEHICLE_IN_PROGRESS',
-    'QC_VEHICLE_PASSED', 'QC_VEHICLE_REJECTED', 'WAREHOUSE_IN_PROGRESS', 'WAREHOUSE_DONE',
+    'QC_VEHICLE_PASSED', 'QC_VEHICLE_REJECTED', 'PA_NOT_REQUIRED', 'QC_RETEST_REQUIRED',
+    'WAITING_UTILITY_DISPOSITION', 'WAITING_GSP_DISPOSITION', 'WAITING_GSP_CHECKLIST_DISPOSITION',
+    'WAREHOUSE_IN_PROGRESS', 'WAREHOUSE_DONE',
     'INCOMING_CHECK_PENDING', 'INCOMING_CHECK_IN_PROGRESS', 'INCOMING_CHECK_PASSED',
     'INCOMING_CHECK_REJECTED', 'WEIGH_OUT_DONE', 'COMPLETED', 'CANCELLED'
   ];
@@ -190,37 +267,52 @@ try {
   `);
   addCheck('Audit Trail Integrity', 'All TransactionCorrection entries have action, reason, and actor', invalidCorrectionCount === 0, { invalidCorrectionCount });
 
-  // --- Check 9: Physical File Uploads Byte Reconciliation ---
+  // --- Check 9: Physical File Uploads Byte & SHA-256 Reconciliation ---
   console.log('\n--- 9. Checking Physical File Attachment Integrity ---');
-  if (fs.existsSync(uploadDir)) {
-    const rawAtts = queryDb(`SELECT "id", "filePath", "sha256", "fileSize" FROM "Attachment";`);
-    const attLines = rawAtts ? rawAtts.split('\n').filter(l => l.trim().length > 0) : [];
+  const rawAtts = queryDb(`SELECT "id", "filePath", COALESCE("sha256", ''), "size" FROM "Attachment";`);
+  const attLines = rawAtts ? rawAtts.split('\n').filter(l => l.trim().length > 0) : [];
+  if (attLines.length > 0 && !fs.existsSync(uploadDir)) {
+    addCheck('Attachment Byte Integrity', 'Upload directory exists for DB Attachment records', false, { attachmentCount: attLines.length, uploadDir });
+  } else if (attLines.length > 0) {
+    const resolvedUploadRoot = path.resolve(uploadDir);
     let fileMatches = 0;
     let fileMismatches = 0;
 
     for (const line of attLines) {
       const parts = line.split('|');
-      if (parts.length >= 3) {
-        const [id, relPath, expectedSha, size] = parts;
-        const fullPath = path.resolve(uploadDir, relPath.replace(/^\//, ''));
+      if (parts.length >= 4) {
+        const [id, relPath, expectedSha, rawSize] = parts;
+        const expectedSize = parseInt(rawSize, 10);
+        const normalizedRel = relPath.replace(/^[\\/]+/, '');
+        const fullPath = path.resolve(resolvedUploadRoot, normalizedRel);
+        if (fullPath !== resolvedUploadRoot && !fullPath.startsWith(resolvedUploadRoot + path.sep)) {
+          fileMismatches++;
+          console.error(`Path traversal detected for attachment ID ${id}: ${relPath}`);
+          continue;
+        }
         if (fs.existsSync(fullPath)) {
           const content = fs.readFileSync(fullPath);
           const actualSha = crypto.createHash('sha256').update(content).digest('hex').toLowerCase();
-          if (!expectedSha || actualSha === expectedSha.toLowerCase()) {
+          const sizeMatches = !Number.isNaN(expectedSize) && content.length === expectedSize;
+          const shaMatches = !expectedSha || actualSha === expectedSha.toLowerCase();
+          if (sizeMatches && shaMatches) {
             fileMatches++;
           } else {
             fileMismatches++;
-            console.error(`Attachment SHA-256 mismatch for ID ${id}: expected ${expectedSha}, got ${actualSha}`);
+            console.error(`Attachment mismatch for ID ${id}: size=${content.length}/${expectedSize}, sha=${actualSha}/${expectedSha}`);
           }
         } else {
           fileMismatches++;
           console.error(`Physical file missing for attachment ID ${id}: ${fullPath}`);
         }
+      } else {
+        fileMismatches++;
+        console.error(`Unexpected Attachment query output row format: ${line}`);
       }
     }
-    addCheck('Attachment Byte Integrity', 'Physical upload files match database records and SHA-256', fileMismatches === 0, { fileMatches, fileMismatches });
+    addCheck('Attachment Byte Integrity', 'Physical upload files match DB size and SHA-256', fileMismatches === 0, { fileMatches, fileMismatches });
   } else {
-    addCheck('Attachment Byte Integrity', 'Uploads directory checked', true, { note: 'Upload directory empty or standalone mode' });
+    addCheck('Attachment Byte Integrity', 'Uploads directory checked (0 Attachment records)', true, { attachmentCount: 0, uploadDirExists: fs.existsSync(uploadDir) });
   }
 
   // --- Final Verdict ---

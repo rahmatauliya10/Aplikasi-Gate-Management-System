@@ -298,11 +298,11 @@ function runTests() {
 
   const psScript = path.join(__dirname, 'test-target-guard.ps1');
   const psExe = process.platform === 'win32'
-    ? (fs.existsSync('C:\\Program Files\\PowerShell\\7\\pwsh.exe') ? 'C:\\Program Files\\PowerShell\\7\\pwsh.exe' : 'powershell.exe')
+    ? 'powershell.exe'
     : 'pwsh';
 
   try {
-    const psArgs = ['-ExecutionPolicy', 'Bypass', '-File', psScript];
+    const psArgs = ['-NoProfile', '-File', psScript];
     // In CI, skipping Docker is strictly forbidden. Skip is only allowed for local offline development.
     if (!process.env.CI && (process.env.ALLOW_SKIP_IF_DOCKER_UNAVAILABLE || process.argv.includes('--allow-skip-if-docker-unavailable'))) {
       psArgs.push('-AllowSkipIfDockerUnavailable');

@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # GMS P0-01 & P0-02 Automated Regression Suite
 # ==============================================================================
 # Proves against real Docker containers (and actual Windows PowerShell 5.1 on
@@ -30,7 +30,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 $ProjectRoot = (Get-Item (Join-Path $PSScriptRoot "..")).FullName
 if (-not $ArtifactsDir) {
-    $ArtifactsDir = Join-Path $ProjectRoot "artifacts/release-proof"
+    $ArtifactsDir = Join-Path $ProjectRoot "artifacts/local-qualification"
 }
 if (-not (Test-Path -LiteralPath $ArtifactsDir -PathType Container)) {
     New-Item -Path $ArtifactsDir -ItemType Directory -Force | Out-Null
@@ -118,14 +118,7 @@ function Resolve-OrPullTestImage {
             return $img
         }
     }
-    foreach ($img in $Candidates) {
-        Write-Host "  Pulling Docker test image [$img]..." -ForegroundColor Cyan
-        $pRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('pull', $img) -TimeoutMs 180000
-        if ($pRes.ExitCode -eq 0) {
-            return $img
-        }
-    }
-    throw "FATAL: Unable to resolve or pull any candidate image from: $($Candidates -join ', ')"
+    throw "FATAL: Approved local image digest not found locally (refusing pull): $($Candidates -join ', ')"
 }
 
 Write-Host "==============================================================================" -ForegroundColor Cyan
@@ -176,7 +169,7 @@ Write-Output 'UNIT_META_OK'
     if ($IsWin -and $PSVersionTable.PSVersion.Major -ge 6) {
         $unitRunEnv = @{ PSModulePath = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules" }
     }
-    $unitRes = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $unitScript) -Environment $unitRunEnv -TimeoutMs 20000
+    $unitRes = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList @('-NoProfile', '-Command', $unitScript) -Environment $unitRunEnv -TimeoutMs 20000
     [bool]$ok1 = ($sedMatches.Count -eq 0 -and $rawDockerMatches.Count -eq 0 -and $unitRes.ExitCode -eq 0 -and $unitRes.Stdout -match 'UNIT_META_OK')
     Record-CaseResult -Name "Case 1: Static & PS $targetPsVersion StageMeta Contract" -Ok $ok1 -Detail "sedMatches=$($sedMatches.Count), rawDockerMatches=$($rawDockerMatches.Count), unitExit=$($unitRes.ExitCode)"
 } catch {
@@ -205,9 +198,9 @@ $dbName = "gms_p0_test"
 $installUuid = "11111111-2222-4333-8444-55555555$($runTag.Substring(0, 4))"
 
 try {
-    $pg15Img = Resolve-OrPullTestImage -Candidates @('postgres:15-alpine', 'postgres:15.12-alpine')
-    $pgNewImg = Resolve-OrPullTestImage -Candidates @('postgres:17-alpine', 'postgres:18-alpine')
-    $nginxImg = Resolve-OrPullTestImage -Candidates @('nginx:alpine', 'nginx:1.27-alpine')
+    $pg15Img = Resolve-OrPullTestImage -Candidates @('postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d')
+    $pgNewImg = Resolve-OrPullTestImage -Candidates @('postgres@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32')
+    $nginxImg = Resolve-OrPullTestImage -Candidates @('nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8')
 
     $srcPort = Get-FreeLoopbackPort
     $livePort = Get-FreeLoopbackPort
@@ -227,10 +220,10 @@ try {
     Set-Content -LiteralPath (Join-Path $uploadsDir "placeholder.txt") -Value "p0-test" -Encoding utf8
 
     # Launch PG17/18 source container + PG15 live target container
-    $rSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $srcContainer, '--label', "gms.test.fixture=true", '-p', "127.0.0.1:${srcPort}:5432", '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pgNewImg) -TimeoutMs 30000
+    $rSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $srcContainer, '--label', "gms.test.fixture=true", '-p', "127.0.0.1:${srcPort}:5432", '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pgNewImg) -TimeoutMs 30000
     if ($rSrc.ExitCode -ne 0) { throw "Failed starting source container: $($rSrc.Stderr)" }
 
-    $rLive = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $liveContainer, '--label', "gms.test.fixture=true", '-p', "127.0.0.1:${livePort}:5432", '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pg15Img) -TimeoutMs 30000
+    $rLive = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $liveContainer, '--label', "gms.test.fixture=true", '-p', "127.0.0.1:${livePort}:5432", '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pg15Img) -TimeoutMs 30000
     if ($rLive.ExitCode -ne 0) { throw "Failed starting live PG15 container: $($rLive.Stderr)" }
 
     foreach ($cWait in @($srcContainer, $liveContainer)) {
@@ -369,7 +362,7 @@ INSERT INTO "Transaction" ("id", "code", "notes") VALUES ('tx-stale', 'OLD/STALE
     }
     $restoreScript = Join-Path $PSScriptRoot "gms-production-restore.ps1"
     $restoreArgs = @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $restoreScript,
+        '-NoProfile', '-File', $restoreScript,
         '-ManifestPath', $manifestPath,
         '-ExpectedEnvironmentId', 'GMS-DRILL-P0-TEST',
         '-ExpectedInstallationUuid', $installUuid,
@@ -385,7 +378,7 @@ INSERT INTO "Transaction" ("id", "code", "notes") VALUES ('tx-stale', 'OLD/STALE
         '-RecoveryOperationId', $recOpId,
         '-Force'
     )
-    $restoreRun = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList $restoreArgs -Environment $childEnv -TimeoutMs 180000
+    $restoreRun = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList $restoreArgs -Environment $childEnv -TimeoutMs 360000
     [string]$combinedRestoreOut = ($restoreRun.Stdout + "`n" + $restoreRun.Stderr)
 
     [string]$txNotes = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $liveContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $dbName, '-c', 'SELECT notes FROM "Transaction" WHERE id = ''tx-1'';') -TimeoutMs 15000).Stdout.Trim()
@@ -433,7 +426,7 @@ CREATE TRIGGER trg_fail_p2 AFTER INSERT ON "BadTriggerTarget" FOR EACH ROW EXECU
 "@
     # Note: pg_dump puts CREATE TRIGGER *after* COPY data, UNLESS the dump already has a constraint or view/materialized view with division by zero in `WITH DATA`! `CREATE MATERIALIZED VIEW mv_fail AS SELECT 1 / (COUNT(*) - 1) AS x FROM "ActivityLog" WITH DATA;` -> pg_dump writes `REFRESH MATERIALIZED VIEW mv_fail;` AFTER COPY data -> fails in Phase 2 psql!
     $badSrcContainer = "gms-p0-badsrc-$runTag"
-    $rBadSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $badSrcContainer, '--label', 'gms.test.fixture=true', '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pg15Img) -TimeoutMs 30000
+    $rBadSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $badSrcContainer, '--label', 'gms.test.fixture=true', '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$dbName", $pg15Img) -TimeoutMs 30000
     if ($rBadSrc.ExitCode -ne 0) { throw "Failed starting bad-src container: $($rBadSrc.Stderr)" }
     Wait-PostgresContainerReady -Container $badSrcContainer -User $pgUser -Pass $pgPass -DbName $dbName
     $badMvSql = @"
@@ -477,7 +470,7 @@ CREATE MATERIALIZED VIEW mv_fail_phase2 AS SELECT 1 / (COUNT(*) - 1) AS ratio FR
     Set-Content -LiteralPath (Join-Path $maintDirFail "active") -Value "MAINTENANCE_ACTIVE_P0_FAIL" -Encoding utf8
 
     $failArgs = @(
-        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $restoreScript,
+        '-NoProfile', '-File', $restoreScript,
         '-ManifestPath', $badManifestPath,
         '-ExpectedEnvironmentId', 'GMS-DRILL-P0-TEST',
         '-ExpectedInstallationUuid', $installUuid,
@@ -493,7 +486,7 @@ CREATE MATERIALIZED VIEW mv_fail_phase2 AS SELECT 1 / (COUNT(*) - 1) AS ratio FR
         '-RecoveryOperationId', $recOpFailId,
         '-Force'
     )
-    $failRun = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList $failArgs -Environment $childEnv -TimeoutMs 180000
+    $failRun = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList $failArgs -Environment $childEnv -TimeoutMs 360000
     $failOut = ($failRun.Stdout + "`n" + $failRun.Stderr)
 
     # Staging container gets cleaned up by gms-production-restore.ps1 finally block; let's verify failRun exited non-zero AND reported genuine division-by-zero / CRITICAL ATOMIC RESTORE FAILURE AND live DB tx-1 was NOT wiped!
@@ -507,7 +500,7 @@ CREATE MATERIALIZED VIEW mv_fail_phase2 AS SELECT 1 / (COUNT(*) - 1) AS ratio FR
 `$r = Set-GmsRestoreStageMetaStatus -Container '$liveContainer' -StageDir '$realStageDir' -MetaFile '$realMetaFile' -Status 'FAILED' -OperationId '$recOpFailId' -StageUniqueId 'fail01' -CreatedAt '2026-12-16T01:00:00.000Z' -OwnerPid 888
 if (-not `$r.Success) { throw `$r.Diagnostic }
 "@
-    $realMetaRun = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $realMetaScript) -Environment $unitRunEnv -TimeoutMs 20000
+    $realMetaRun = Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList @('-NoProfile', '-Command', $realMetaScript) -Environment $unitRunEnv -TimeoutMs 20000
     [string]$realMetaCat = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $liveContainer, 'cat', $realMetaFile) -TimeoutMs 15000).Stdout.Trim()
 
     [bool]$ok3 = (
@@ -585,7 +578,7 @@ server {
     $nginxConfPath = Join-Path $nginxDir "default.conf"
     [System.IO.File]::WriteAllText($nginxConfPath, ($nginxConf -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
-    $rNginx = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $nginxContainer, '--label', 'gms.test.fixture=true', '-p', "127.0.0.1:${nginxPort}:8080", '-v', "${nginxConfPath}:/etc/nginx/conf.d/default.conf:ro", $nginxImg) -TimeoutMs 30000
+    $rNginx = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $nginxContainer, '--label', 'gms.test.fixture=true', '-p', "127.0.0.1:${nginxPort}:8080", '-v', "${nginxConfPath}:/etc/nginx/conf.d/default.conf:ro", $nginxImg) -TimeoutMs 30000
     if ($rNginx.ExitCode -ne 0) { throw "Failed starting Nginx HTTP 8080 test container: $($rNginx.Stderr)" }
 
     [int]$probe301Status = 0
@@ -600,10 +593,11 @@ server {
     }
 
     $smokeEnv = @{
-        PROD_API_URL      = "http://127.0.0.1:$nginxPort"
-        PROD_FRONTEND_URL = "http://127.0.0.1:$nginxPort"
-        CORS_ORIGIN       = "http://127.0.0.1"
-        SMOKE_ACCESS_TOKEN = "p0_regression_ro_token"
+        PROD_API_URL        = "http://127.0.0.1:$nginxPort"
+        PROD_FRONTEND_URL   = "http://127.0.0.1:$nginxPort"
+        CORS_ORIGIN         = "http://127.0.0.1"
+        SMOKE_ACCESS_TOKEN  = "p0_regression_ro_token"
+        SMOKE_EVIDENCE_PATH = (Join-Path $tempRoot 'prod-smoke-evidence.json')
     }
     $smokeRes = Invoke-GmsNativeProcess -FilePath 'node' -ArgumentList @((Join-Path $PSScriptRoot 'prod-smoke-readonly.js'), '--strict-auth', '--require-passed') -Environment $smokeEnv -TimeoutMs 30000
     [bool]$ok4 = ($probe301Status -eq 301 -and $smokeRes.ExitCode -eq 0 -and $smokeRes.Stdout -match 'Canonical GET /api/ responsive' -and $smokeRes.Stdout -match 'Verdict:\s*\[PASSED\]')
@@ -613,7 +607,7 @@ server {
     }
 } finally {
     foreach ($c in @($srcContainer, $liveContainer, $stageContainer, $nginxContainer, "gms-p0-badsrc-$runTag", "gms-p0-stagefail-$runTag")) {
-        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $c) -TimeoutMs 15000)
+        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', '-v', $c) -TimeoutMs 15000)
     }
     if (Test-Path -LiteralPath $tempRoot) {
         Remove-Item -LiteralPath $tempRoot -Recurse -Force -ErrorAction SilentlyContinue

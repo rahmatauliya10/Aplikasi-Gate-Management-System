@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # COR-02: Empirical Negative Control Verification for Wrapper Preflight & Cleanup
 # ==============================================================================
 # Proves that when target container fails governance label / ownership checks:

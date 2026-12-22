@@ -149,9 +149,7 @@ function Assert-GmsSmokeAuthReadiness {
         [Parameter(Mandatory = $false)][string]$DbContainer = '',
         [Parameter(Mandatory = $false)][string]$EnvFilePath = '',
         [Parameter(Mandatory = $false)][string]$DockerBinary = 'docker',
-        [Parameter(Mandatory = $false)][int]$MinTokenTtlSeconds = 60,
-        [Parameter(Mandatory = $false)][switch]$SkipDatabaseCredentialPrecheck,
-        [Parameter(Mandatory = $false)][switch]$SkipArgon2PasswordPrecheck
+        [Parameter(Mandatory = $false)][int]$MinTokenTtlSeconds = 60
     )
 
     if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) {
@@ -185,68 +183,87 @@ function Assert-GmsSmokeAuthReadiness {
     }
 
     [string]$verifiedRole = ''
-    if (-not $SkipDatabaseCredentialPrecheck -and -not [string]::IsNullOrWhiteSpace($DbContainer)) {
-        $pgRunning = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('ps', '-q', '-f', "name=^/${DbContainer}$", '-f', 'status=running') -TimeoutMs 10000
-        if ($pgRunning.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($pgRunning.Stdout.Trim())) {
-            $envMap = Read-GmsDotEnv -EnvFilePath $EnvFilePath
-            $pgDb = if ($envMap.Contains('POSTGRES_DB') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['POSTGRES_DB'])) { [string]$envMap['POSTGRES_DB'] } else { 'gms' }
-            $pgUser = if ($envMap.Contains('POSTGRES_USER') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['POSTGRES_USER'])) { [string]$envMap['POSTGRES_USER'] } else { 'postgres' }
-            $pgPass = if ($envMap.Contains('POSTGRES_PASSWORD')) { [string]$envMap['POSTGRES_PASSWORD'] } else { '' }
+    if ([string]::IsNullOrWhiteSpace($DbContainer)) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Target database container is required."
+    }
+    $envMap = Read-GmsDotEnv -EnvFilePath $EnvFilePath
+    $pgDb = if ($envMap.Contains('POSTGRES_DB') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['POSTGRES_DB'])) { [string]$envMap['POSTGRES_DB'] } else { 'gms' }
+    $pgUser = if ($envMap.Contains('POSTGRES_USER') -and -not [string]::IsNullOrWhiteSpace([string]$envMap['POSTGRES_USER'])) { [string]$envMap['POSTGRES_USER'] } else { 'postgres' }
+    $pgPass = if ($envMap.Contains('POSTGRES_PASSWORD')) { [string]$envMap['POSTGRES_PASSWORD'] } else { '' }
 
-            $identB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($SmokeOperatorUser.Trim()))
-            $userSql = @"
-SELECT u.id || '|' || u.role::text || '|' || u."isActive"::text || '|' || u."mustChangePassword"::text || '|' || COALESCE(to_char(u."temporaryPasswordExpiresAt" AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'), '') || '|' || u."passwordHash" || '|' || COALESCE((SELECT COUNT(*) FROM "ActivityLog" a WHERE a."userId" = u.id AND a.action = 'LOGIN_FAILED' AND a."createdAt" >= NOW() - INTERVAL '15 minutes'), 0)::text
+    $identB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($SmokeOperatorUser.Trim()))
+    $userSql = @"
+SELECT u.id || '|' || u.role::text || '|' || u."isActive"::text || '|' || u."mustChangePassword"::text || '|' || COALESCE((u."temporaryPasswordExpiresAt" < (now() AT TIME ZONE 'UTC')), false)::text || '|' || u."password" || '|' || COALESCE((SELECT COUNT(*) FROM "ActivityLog" a WHERE a."userId" = u.id AND a.action = 'LOGIN_FAILED' AND a."createdAt" >= (NOW() AT TIME ZONE 'UTC') - INTERVAL '15 minutes'), 0)::text
 FROM "User" u
 WHERE u."isDeleted" = false
   AND (LOWER(u.email) = LOWER(convert_from(decode('$identB64', 'base64'), 'UTF8')) OR LOWER(u.username) = LOWER(convert_from(decode('$identB64', 'base64'), 'UTF8')))
-LIMIT 1;
+LIMIT 2;
 "@
-            $qEnv = @{}
-            if (-not [string]::IsNullOrWhiteSpace($pgPass)) { $qEnv['PGPASSWORD'] = $pgPass }
-            $qRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('exec', '-i', $DbContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-v', 'ON_ERROR_STOP=1') -Environment $qEnv -StandardInput ($userSql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
-            if ($qRes.ExitCode -ne 0) {
-                throw "CRITICAL PRE-MUTATION AUTH FAILURE: Failed read-only pre-check of smoke operator user in database '$DbContainer': $(ConvertTo-GmsRedactedDiagnostic -Text $qRes.Stderr)"
-            }
-            $rowLine = @($qRes.Stdout -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Last 1)
-            if ($rowLine.Count -eq 0 -or [string]::IsNullOrWhiteSpace($rowLine[0])) {
-                throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' was not found (or is deleted) in live database '$DbContainer'. Zero database mutations executed."
-            }
-            $cols = $rowLine[0].Split('|')
-            if ($cols.Count -lt 7) {
-                throw "CRITICAL PRE-MUTATION AUTH FAILURE: Unexpected User lookup response shape from database '$DbContainer'."
-            }
-            $verifiedRole = $cols[1].Trim()
-            $isActive = ($cols[2].Trim() -in @('true', 't', '1'))
-            $mustChange = ($cols[3].Trim() -in @('true', 't', '1'))
-            $tempExpStr = $cols[4].Trim()
-            $pwHash = $cols[5].Trim()
-            [int]$failedAttempts = 0
-            [void][int]::TryParse($cols[6].Trim(), [ref]$failedAttempts)
+    $qEnv = @{}
+    if (-not [string]::IsNullOrWhiteSpace($pgPass)) { $qEnv['PGPASSWORD'] = $pgPass }
+    $qRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('exec', '-i', '-e', 'PGPASSWORD', $DbContainer, 'psql', '-X', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-v', 'ON_ERROR_STOP=1') -Environment $qEnv -StandardInput ($userSql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+    if ($qRes.ExitCode -ne 0) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Failed read-only pre-check of smoke operator user in database '$DbContainer' (psql exit $($qRes.ExitCode))."
+    }
+    $rowLine = @($qRes.Stdout -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($rowLine.Count -eq 0 -or [string]::IsNullOrWhiteSpace($rowLine[0])) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' was not found (or is deleted) in live database '$DbContainer'. Zero database mutations executed."
+    }
+    $cols = $rowLine[0].Split('|')
+    if ($rowLine.Count -ne 1 -or $cols.Count -ne 7) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Unexpected User lookup response shape from database '$DbContainer'."
+    }
+    $verifiedRole = $cols[1].Trim()
+    if ($verifiedRole -notin @('ADMIN', 'SECURITY', 'WAREHOUSE', 'QC')) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Unsupported smoke operator role '$verifiedRole'."
+    }
+    $isActive = ($cols[2].Trim() -in @('true', 't', '1'))
+    $mustChange = ($cols[3].Trim() -in @('true', 't', '1'))
+    $expired = $cols[4].Trim()
+    $pwHash = $cols[5].Trim()
+    [int]$failedAttempts = 0
+    if (-not [int]::TryParse($cols[6].Trim(), [ref]$failedAttempts) -or $failedAttempts -lt 0 -or
+        $expired -notin @('true','false') -or $cols[3].Trim() -notin @('true','false')) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Invalid account status response."
+    }
 
-            if (-not $isActive) {
-                throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' is INACTIVE. Zero database mutations executed."
-            }
-            if ($failedAttempts -ge 5) {
-                throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' is locked out ($failedAttempts failed login attempts in last 15m). Zero database mutations executed."
-            }
-            if ($mustChange -and -not [string]::IsNullOrWhiteSpace($tempExpStr)) {
-                [datetime]$tempExpUtc = [datetime]::MinValue
-                if ([datetime]::TryParse($tempExpStr, [ref]$tempExpUtc) -and ((Get-Date).ToUniversalTime() -gt $tempExpUtc.ToUniversalTime())) {
-                    throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' temporary password has expired ($tempExpStr). Zero database mutations executed."
-                }
-            }
-
-            if (-not $SkipArgon2PasswordPrecheck -and -not [string]::IsNullOrWhiteSpace($pwHash)) {
-                $verifyJs = "let d='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>d+=c);process.stdin.on('end',async()=>{try{const {h,p}=JSON.parse(d);const a=require('argon2');const ok=await a.verify(h,p);process.exit(ok?0:11);}catch(e){process.stderr.write(e&&e.code?String(e.code):'ARGON2_ERR');process.exit(12);}});"
-                $verifyPayload = (@{ h = $pwHash; p = $SmokeOperatorPassword } | ConvertTo-Json -Compress) + "`n"
-                $argonRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('run', '--rm', '-i', '--network', 'none', '--entrypoint', 'node', $PreviousBackendImageRef, '-e', $verifyJs) -StandardInput $verifyPayload -TimeoutMs 30000 -RequireCompleteStandardInput
-                if ($argonRes.ExitCode -eq 11) {
-                    throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator password failed read-only Argon2 verification before live DB mutation. Zero database mutations executed."
-                } elseif ($argonRes.ExitCode -ne 0) {
-                    throw "CRITICAL PRE-MUTATION AUTH FAILURE: Read-only password verifier exited $($argonRes.ExitCode) ($($argonRes.Stderr.Trim())). Zero database mutations executed."
-                }
-            }
+    if (-not $isActive) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' is INACTIVE. Zero database mutations executed."
+    }
+    if ($failedAttempts -ge 5) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' is locked out ($failedAttempts failed login attempts in last 15m). Zero database mutations executed."
+    }
+    if ($mustChange -and $expired -eq 'true') {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator temporary password has expired."
+    }
+    if ($mustChange) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator account '$($SmokeOperatorUser.Trim())' requires password change (mustChangePassword=true), which blocks GET /api/transactions/active with HTTP 403 PASSWORD_CHANGE_REQUIRED."
+    }
+    if ($verifiedRole -in @('WAREHOUSE', 'QC')) {
+        $scopeSql = "SELECT CASE WHEN to_regclass('public.`"UserWarehouseAccess`"') IS NULL THEN -1 ELSE (SELECT COUNT(*) FROM `"UserWarehouseAccess`" uwa JOIN `"User`" u ON u.id = uwa.`"userId`" WHERE u.`"isDeleted`" = false AND (LOWER(u.email) = LOWER(convert_from(decode('$identB64', 'base64'), 'UTF8')) OR LOWER(u.username) = LOWER(convert_from(decode('$identB64', 'base64'), 'UTF8')))) END;"
+        $scopeRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('exec', '-i', '-e', 'PGPASSWORD', $DbContainer, 'psql', '-X', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-v', 'ON_ERROR_STOP=1') -Environment $qEnv -StandardInput ($scopeSql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+        if ($scopeRes.ExitCode -ne 0) {
+            throw "CRITICAL PRE-MUTATION AUTH FAILURE: Failed checking UserWarehouseAccess scope for $verifiedRole operator (psql exit $($scopeRes.ExitCode))."
         }
+        [int]$scopeCount = -1
+        if (-not [int]::TryParse($scopeRes.Stdout.Trim(), [ref]$scopeCount) -or $scopeCount -eq 0) {
+            throw "CRITICAL PRE-MUTATION AUTH FAILURE: $verifiedRole smoke operator '$($SmokeOperatorUser.Trim())' has no assigned UserWarehouseAccess process scope and would fail GET /api/transactions/active (403/500)."
+        }
+    }
+    if ($verifiedRole -ceq 'ADMIN') {
+        Write-Warning "Smoke operator '$($SmokeOperatorUser.Trim())' has role ADMIN (over-privileged for read-only smoke verification; least-privilege SECURITY or scoped WAREHOUSE/QC is recommended)."
+    }
+
+    if ([string]::IsNullOrWhiteSpace($pwHash)) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator has no usable password hash."
+    }
+    $verifyJs = "let d='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>d+=c);process.stdin.on('end',async()=>{try{const {h,p}=JSON.parse(d);const a=require('argon2');const ok=await a.verify(h,p);process.exit(ok?0:11);}catch(e){process.stderr.write(e&&e.code?String(e.code):'ARGON2_ERR');process.exit(12);}});"
+    $verifyPayload = (@{ h = $pwHash; p = $SmokeOperatorPassword } | ConvertTo-Json -Compress) + "`n"
+    $argonRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('run', '--rm', '--pull=never', '-i', '--network', 'none', '--entrypoint', 'node', $PreviousBackendImageRef, '-e', $verifyJs) -StandardInput $verifyPayload -TimeoutMs 30000 -RequireCompleteStandardInput
+    if ($argonRes.ExitCode -eq 11) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Smoke operator password failed read-only Argon2 verification before live DB mutation. Zero database mutations executed."
+    } elseif ($argonRes.ExitCode -ne 0) {
+        throw "CRITICAL PRE-MUTATION AUTH FAILURE: Read-only password verifier exited $($argonRes.ExitCode). Zero database mutations executed."
     }
 
     return [PSCustomObject]@{
@@ -985,6 +1002,12 @@ function Test-GmsBinaryAuthenticodeSignature {
     if ($SignatureInspector) {
         return (& $SignatureInspector $BinaryPath)
     }
+    if (-not (Get-Module -Name Microsoft.PowerShell.Security -ErrorAction SilentlyContinue)) {
+        $secModPath = Join-Path $PSHOME 'Modules\Microsoft.PowerShell.Security\Microsoft.PowerShell.Security.psd1'
+        if (Test-Path -LiteralPath $secModPath -PathType Leaf) {
+            Import-Module $secModPath -ErrorAction SilentlyContinue | Out-Null
+        }
+    }
     $sig = Get-AuthenticodeSignature -LiteralPath $BinaryPath
     $signer = if ($sig.SignerCertificate) { $sig.SignerCertificate.Subject } else { '' }
     return [PSCustomObject]@{
@@ -1315,6 +1338,110 @@ function Test-GmsActiveOperationFreeze {
     }
 }
 
+$script:GmsOrderedDeploymentCheckpoints = @(
+    'PREPARATION_COMPLETED',
+    'MAINTENANCE_ACTIVE',
+    'WRITERS_DRAINED',
+    'BACKUP_VERIFIED',
+    'MIGRATION_STARTED',
+    'MIGRATION_COMPLETED',
+    'MIGRATION_VERIFIED',
+    'BACKEND_HEALTHY',
+    'FRONTEND_HEALTHY',
+    'AUTH_VERIFIED',
+    'SMOKE_VERIFIED',
+    'RELEASE_METADATA_COMMITTED',
+    'COMPLETED',
+    'TRAFFIC_OPENED'
+)
+
+function Write-GmsAtomicJsonFile {
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][object]$Data,
+        [Parameter(Mandatory = $false)][int]$Depth = 10,
+        [Parameter(Mandatory = $false)][switch]$RestrictAcl
+    )
+    $dir = Split-Path -Parent $Path
+    if ($dir -and -not (Test-Path -LiteralPath $dir -PathType Container)) {
+        New-Item -Path $dir -ItemType Directory -Force | Out-Null
+    }
+    $tmpPath = "$Path.tmp.$([System.Guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $json = $Data | ConvertTo-Json -Depth $Depth
+    [System.IO.File]::WriteAllText($tmpPath, $json, [System.Text.UTF8Encoding]::new($false))
+    $moved = $false
+    $lastErr = $null
+    for ($attempt = 0; $attempt -lt 8; $attempt++) {
+        try {
+            if (Test-Path -LiteralPath $Path -PathType Leaf) {
+                try {
+                    [System.IO.File]::Replace($tmpPath, $Path, $null, $true)
+                    $moved = $true
+                    break
+                } catch {
+                    Move-Item -LiteralPath $tmpPath -Destination $Path -Force -ErrorAction Stop
+                    $moved = $true
+                    break
+                }
+            } else {
+                Move-Item -LiteralPath $tmpPath -Destination $Path -Force -ErrorAction Stop
+                $moved = $true
+                break
+            }
+        } catch {
+            $lastErr = $_
+            Start-Sleep -Milliseconds 60
+        }
+    }
+    if (-not $moved) {
+        if (Test-Path -LiteralPath $tmpPath -PathType Leaf) { Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue }
+        if ($null -ne $lastErr) { throw $lastErr }
+        throw "Failed atomically writing JSON file '$Path'."
+    }
+    if ($RestrictAcl) {
+        Protect-GmsRestrictedFileAcl -FilePath $Path
+    }
+    return $Path
+}
+
+function Test-GmsDeploymentCheckpointTransition {
+    param(
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$CurrentCheckpoints,
+        [Parameter(Mandatory = $true)][string]$TargetCheckpoint
+    )
+    if ($script:GmsOrderedDeploymentCheckpoints -notcontains $TargetCheckpoint) {
+        throw "CRITICAL STATE MACHINE VIOLATION: Unknown deployment checkpoint '$TargetCheckpoint'."
+    }
+    $prereqs = @{
+        'MAINTENANCE_ACTIVE'         = @()
+        'WRITERS_DRAINED'            = @('MAINTENANCE_ACTIVE')
+        'BACKUP_VERIFIED'            = @('MAINTENANCE_ACTIVE', 'WRITERS_DRAINED')
+        'MIGRATION_STARTED'          = @('MAINTENANCE_ACTIVE', 'WRITERS_DRAINED', 'BACKUP_VERIFIED')
+        'MIGRATION_COMPLETED'        = @('MIGRATION_STARTED')
+        'MIGRATION_VERIFIED'         = @('MIGRATION_STARTED', 'MIGRATION_COMPLETED')
+        'BACKEND_HEALTHY'            = @('MAINTENANCE_ACTIVE')
+        'FRONTEND_HEALTHY'           = @('MAINTENANCE_ACTIVE')
+        'AUTH_VERIFIED'              = @('BACKEND_HEALTHY')
+        'SMOKE_VERIFIED'             = @('BACKEND_HEALTHY', 'AUTH_VERIFIED')
+        'RELEASE_METADATA_COMMITTED' = @('SMOKE_VERIFIED')
+        'COMPLETED'                  = @('RELEASE_METADATA_COMMITTED')
+        'TRAFFIC_OPENED'             = @('SMOKE_VERIFIED', 'RELEASE_METADATA_COMMITTED', 'COMPLETED')
+    }
+    if ($prereqs.ContainsKey($TargetCheckpoint)) {
+        foreach ($req in $prereqs[$TargetCheckpoint]) {
+            if (-not ($CurrentCheckpoints.Contains($req) -and [bool]$CurrentCheckpoints[$req])) {
+                throw "CRITICAL STATE MACHINE VIOLATION: Cannot transition to checkpoint '$TargetCheckpoint' before prerequisite '$req' is true."
+            }
+        }
+    }
+    if ($TargetCheckpoint -in @('BACKEND_HEALTHY', 'FRONTEND_HEALTHY') -and
+        ($CurrentCheckpoints.Contains('MIGRATION_STARTED') -and [bool]$CurrentCheckpoints['MIGRATION_STARTED']) -and
+        -not ($CurrentCheckpoints.Contains('MIGRATION_VERIFIED') -and [bool]$CurrentCheckpoints['MIGRATION_VERIFIED'])) {
+        throw "CRITICAL MIGRATION GATE VIOLATION: Cannot start/verify application writers ('$TargetCheckpoint') until 'MIGRATION_VERIFIED' is durably recorded."
+    }
+    return $true
+}
+
 function Write-GmsRuntimeLedger {
     param(
         [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
@@ -1324,15 +1451,21 @@ function Write-GmsRuntimeLedger {
         [Parameter(Mandatory = $false)][string]$PreviousReleaseSha = '',
         [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
         [Parameter(Mandatory = $false)][string]$RuntimeMode = '',
-        [Parameter(Mandatory = $false)][hashtable]$PreviousDigests = $null,
-        [Parameter(Mandatory = $false)][hashtable]$TargetDigests = $null,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$PreviousDigests = $null,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$TargetDigests = $null,
         [Parameter(Mandatory = $false)][string]$RuntimeSpecPath = '',
         [Parameter(Mandatory = $false)][string]$RollbackManifestPath = '',
         [Parameter(Mandatory = $false)][string]$SnapshotPath = '',
         [Parameter(Mandatory = $false)][bool]$MutationStarted = $false,
         [Parameter(Mandatory = $false)][bool]$MigrationStarted = $false,
         [Parameter(Mandatory = $false)][string]$DbInstallationUuid = '',
-        [Parameter(Mandatory = $false)][hashtable]$Checkpoints = $null,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$Checkpoints = $null,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$DeploymentCheckpoints = $null,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$TimingsMs = $null,
+        [Parameter(Mandatory = $false)][int]$PostDeployTxBaselineCount = -1,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$PostDeployDbWatermark = $null,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$SmokeVerificationBinding = $null,
+        [Parameter(Mandatory = $false)][string]$MigrationVerificationMode = '',
         [Parameter(Mandatory = $false)][string]$Notes = ''
     )
     $maintDir = Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot
@@ -1367,6 +1500,18 @@ function Write-GmsRuntimeLedger {
         completed                 = $false
         completedAtUtc            = ''
     }
+    $mergedDeployCheckpoints = [ordered]@{}
+    foreach ($dcp in $script:GmsOrderedDeploymentCheckpoints) {
+        $mergedDeployCheckpoints[$dcp] = $false
+        $mergedDeployCheckpoints["${dcp}AtUtc"] = ''
+    }
+    $mergedTimingsMs = [ordered]@{}
+
+    $sameOpPrior = ($null -ne $prior -and (
+        ($isPriorIncomplete) -or
+        (-not [string]::IsNullOrWhiteSpace($OperationId) -and $prior.PSObject.Properties['operationId'] -and [string]$prior.operationId -eq $OperationId)
+    ))
+
     if ($isPriorIncomplete) {
         if ($Phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED')) {
             if ($prior.PSObject.Properties['migrationStarted'] -and [bool]$prior.migrationStarted) {
@@ -1376,6 +1521,9 @@ function Write-GmsRuntimeLedger {
                 $stickyMutationStarted = $true
             }
         }
+    }
+
+    if ($sameOpPrior) {
         if ($prior.PSObject.Properties['checkpoints'] -and $null -ne $prior.checkpoints) {
             foreach ($cpKey in @('dbRestoreVerified','imageSwitchCompleted','healthVerified','authBootstrapped','smokeVerified','completed')) {
                 if ($prior.checkpoints.PSObject.Properties[$cpKey] -and [bool]$prior.checkpoints.$cpKey) {
@@ -1387,14 +1535,46 @@ function Write-GmsRuntimeLedger {
                 }
             }
         }
+        if ($prior.PSObject.Properties['deploymentCheckpoints'] -and $null -ne $prior.deploymentCheckpoints) {
+            foreach ($dcp in $script:GmsOrderedDeploymentCheckpoints) {
+                if ($prior.deploymentCheckpoints.PSObject.Properties[$dcp] -and [bool]$prior.deploymentCheckpoints.$dcp) {
+                    $mergedDeployCheckpoints[$dcp] = $true
+                }
+                $tsKey = "${dcp}AtUtc"
+                if ($prior.deploymentCheckpoints.PSObject.Properties[$tsKey] -and -not [string]::IsNullOrWhiteSpace([string]$prior.deploymentCheckpoints.$tsKey)) {
+                    $mergedDeployCheckpoints[$tsKey] = [string]$prior.deploymentCheckpoints.$tsKey
+                }
+            }
+        } elseif ($isPriorIncomplete) {
+            # Legacy 637fe02/pre-state-machine ledger backfill on Resume
+            $updTs = if ($prior.PSObject.Properties['updatedAtUtc']) { [string]$prior.updatedAtUtc } else { (Get-Date).ToUniversalTime().ToString('o') }
+            if ($stickyMutationStarted) {
+                $mergedDeployCheckpoints['MAINTENANCE_ACTIVE'] = $true
+                $mergedDeployCheckpoints['MAINTENANCE_ACTIVEAtUtc'] = $updTs
+                $mergedDeployCheckpoints['WRITERS_DRAINED'] = $true
+                $mergedDeployCheckpoints['WRITERS_DRAINEDAtUtc'] = $updTs
+            }
+            if ($stickyMigrationStarted) {
+                $mergedDeployCheckpoints['BACKUP_VERIFIED'] = $true
+                $mergedDeployCheckpoints['BACKUP_VERIFIEDAtUtc'] = $updTs
+                $mergedDeployCheckpoints['MIGRATION_STARTED'] = $true
+                $mergedDeployCheckpoints['MIGRATION_STARTEDAtUtc'] = $updTs
+            }
+        }
+        if ($prior.PSObject.Properties['timingsMs'] -and $null -ne $prior.timingsMs) {
+            foreach ($tp in $prior.timingsMs.PSObject.Properties) {
+                $mergedTimingsMs[$tp.Name] = $tp.Value
+            }
+        }
     }
+
     if ($null -ne $Checkpoints) {
         $nowIso = (Get-Date).ToUniversalTime().ToString('o')
         foreach ($cpKey in @('dbRestoreVerified','imageSwitchCompleted','healthVerified','authBootstrapped','smokeVerified','completed')) {
-            if ($Checkpoints.ContainsKey($cpKey) -and [bool]$Checkpoints[$cpKey]) {
+            if ($Checkpoints.Contains($cpKey) -and [bool]$Checkpoints[$cpKey]) {
                 $mergedCheckpoints[$cpKey] = $true
                 $tsKey = "${cpKey}AtUtc"
-                if ($Checkpoints.ContainsKey($tsKey) -and -not [string]::IsNullOrWhiteSpace([string]$Checkpoints[$tsKey])) {
+                if ($Checkpoints.Contains($tsKey) -and -not [string]::IsNullOrWhiteSpace([string]$Checkpoints[$tsKey])) {
                     $mergedCheckpoints[$tsKey] = [string]$Checkpoints[$tsKey]
                 } elseif ([string]::IsNullOrWhiteSpace([string]$mergedCheckpoints[$tsKey])) {
                     $mergedCheckpoints[$tsKey] = $nowIso
@@ -1402,11 +1582,73 @@ function Write-GmsRuntimeLedger {
             }
         }
     }
+
+    if ($null -ne $DeploymentCheckpoints) {
+        $nowIsoDcp = (Get-Date).ToUniversalTime().ToString('o')
+        foreach ($dcp in $script:GmsOrderedDeploymentCheckpoints) {
+            if ($DeploymentCheckpoints.Contains($dcp) -and [bool]$DeploymentCheckpoints[$dcp]) {
+                [void](Test-GmsDeploymentCheckpointTransition -CurrentCheckpoints $mergedDeployCheckpoints -TargetCheckpoint $dcp)
+                $mergedDeployCheckpoints[$dcp] = $true
+                $tsKey = "${dcp}AtUtc"
+                if ($DeploymentCheckpoints.Contains($tsKey) -and -not [string]::IsNullOrWhiteSpace([string]$DeploymentCheckpoints[$tsKey])) {
+                    $mergedDeployCheckpoints[$tsKey] = [string]$DeploymentCheckpoints[$tsKey]
+                } elseif ([string]::IsNullOrWhiteSpace([string]$mergedDeployCheckpoints[$tsKey])) {
+                    $mergedDeployCheckpoints[$tsKey] = $nowIsoDcp
+                }
+            }
+        }
+    }
+
+    if ($null -ne $TimingsMs) {
+        foreach ($tk in $TimingsMs.Keys) {
+            $mergedTimingsMs[[string]$tk] = $TimingsMs[$tk]
+        }
+    }
+
     if ($Phase -in @('COMPLETED', 'ROLLBACK_COMPLETED')) {
         $mergedCheckpoints['completed'] = $true
         if ([string]::IsNullOrWhiteSpace([string]$mergedCheckpoints['completedAtUtc'])) {
             $mergedCheckpoints['completedAtUtc'] = (Get-Date).ToUniversalTime().ToString('o')
         }
+        if ($Phase -eq 'ROLLBACK_COMPLETED') {
+            $mergedDeployCheckpoints['COMPLETED'] = $true
+            if ([string]::IsNullOrWhiteSpace([string]$mergedDeployCheckpoints['COMPLETEDAtUtc'])) {
+                $mergedDeployCheckpoints['COMPLETEDAtUtc'] = (Get-Date).ToUniversalTime().ToString('o')
+            }
+        }
+    }
+    $trafficOpenedFlag = [bool]$mergedDeployCheckpoints['TRAFFIC_OPENED']
+    if ($sameOpPrior -and $prior.PSObject.Properties['trafficOpened'] -and [bool]$prior.trafficOpened) {
+        $trafficOpenedFlag = $true
+        $mergedDeployCheckpoints['TRAFFIC_OPENED'] = $true
+    }
+    $effTxWatermark = if ($PostDeployTxBaselineCount -ge 0) {
+        $PostDeployTxBaselineCount
+    } elseif ($sameOpPrior -and $prior.PSObject.Properties['postDeployTxBaselineCount']) {
+        [int]$prior.postDeployTxBaselineCount
+    } else {
+        -1
+    }
+    $effDbWatermark = if ($null -ne $PostDeployDbWatermark) {
+        $PostDeployDbWatermark
+    } elseif ($sameOpPrior -and $prior.PSObject.Properties['postDeployDbWatermark'] -and $null -ne $prior.postDeployDbWatermark) {
+        ConvertFrom-GmsHashtable -InputObject $prior.postDeployDbWatermark
+    } else {
+        $null
+    }
+    $effSmokeBinding = if ($null -ne $SmokeVerificationBinding) {
+        $SmokeVerificationBinding
+    } elseif ($sameOpPrior -and $prior.PSObject.Properties['smokeVerificationBinding'] -and $null -ne $prior.smokeVerificationBinding) {
+        ConvertFrom-GmsHashtable -InputObject $prior.smokeVerificationBinding
+    } else {
+        $null
+    }
+    $effMigVerifyMode = if (-not [string]::IsNullOrWhiteSpace($MigrationVerificationMode)) {
+        $MigrationVerificationMode
+    } elseif ($sameOpPrior -and $prior.PSObject.Properties['migrationVerificationMode'] -and -not [string]::IsNullOrWhiteSpace([string]$prior.migrationVerificationMode)) {
+        [string]$prior.migrationVerificationMode
+    } else {
+        ''
     }
 
     $effOpId = if ($OperationId) { $OperationId } elseif ($isPriorIncomplete -and $prior.PSObject.Properties['operationId'] -and $prior.operationId) { [string]$prior.operationId } else { [System.Guid]::NewGuid().ToString('N') }
@@ -1426,37 +1668,259 @@ function Write-GmsRuntimeLedger {
     $snapSha = Get-GmsFileSha256Safe -FilePath $effSnap
     if (-not $snapSha -and $isPriorIncomplete -and $prior.PSObject.Properties['snapshotSha256']) { $snapSha = [string]$prior.snapshotSha256 }
 
-    $tmpPath = "$ledgerPath.tmp"
     $obj = [ordered]@{
-        schemaVersion          = '2.0.0'
-        operationId            = $effOpId
-        operation              = $Operation
-        phase                  = $Phase
-        pid                    = $PID
-        stateRoot              = [System.IO.Path]::GetFullPath($WorkspaceRoot)
-        previousReleaseSha     = $effPrevSha
-        targetReleaseTag       = $effTgtTag
-        previousDigests        = $effPrevDig
-        targetDigests          = $effTgtDig
-        runtimeMode            = $RuntimeMode
-        runtimeSpecPath        = $effSpecPath
-        runtimeSpecSha256      = $specSha
-        rollbackManifestPath   = $effRbMan
-        rollbackManifestSha256 = $rbManSha
-        snapshotPath           = $effSnap
-        snapshotSha256         = $snapSha
-        mutationStarted        = $stickyMutationStarted
-        migrationStarted       = $stickyMigrationStarted
-        dbInstallationUuid     = $effInstallUuid
-        checkpoints            = $mergedCheckpoints
-        notes                  = (ConvertTo-GmsRedactedDiagnostic -Text $Notes)
-        updatedAtUtc           = (Get-Date).ToUniversalTime().ToString('o')
+        schemaVersion             = '2.0.0'
+        operationId               = $effOpId
+        operation                 = $Operation
+        phase                     = $Phase
+        pid                       = $PID
+        stateRoot                 = [System.IO.Path]::GetFullPath($WorkspaceRoot)
+        previousReleaseSha        = $effPrevSha
+        targetReleaseTag          = $effTgtTag
+        previousDigests           = $effPrevDig
+        targetDigests             = $effTgtDig
+        runtimeMode               = $RuntimeMode
+        runtimeSpecPath           = $effSpecPath
+        runtimeSpecSha256         = $specSha
+        rollbackManifestPath      = $effRbMan
+        rollbackManifestSha256    = $rbManSha
+        snapshotPath              = $effSnap
+        snapshotSha256            = $snapSha
+        mutationStarted           = $stickyMutationStarted
+        migrationStarted          = $stickyMigrationStarted
+        trafficOpened             = $trafficOpenedFlag
+        postDeployTxBaselineCount = $effTxWatermark
+        postDeployDbWatermark     = $effDbWatermark
+        smokeVerificationBinding  = $effSmokeBinding
+        migrationVerificationMode = $effMigVerifyMode
+        dbInstallationUuid        = $effInstallUuid
+        checkpoints               = $mergedCheckpoints
+        deploymentCheckpoints     = $mergedDeployCheckpoints
+        timingsMs                 = $mergedTimingsMs
+        notes                     = (ConvertTo-GmsRedactedDiagnostic -Text $Notes)
+        updatedAtUtc              = (Get-Date).ToUniversalTime().ToString('o')
     }
-    $json = $obj | ConvertTo-Json -Depth 8
-    Set-Content -LiteralPath $tmpPath -Value $json -Encoding UTF8
-    Move-Item -LiteralPath $tmpPath -Destination $ledgerPath -Force
-    Protect-GmsRestrictedFileAcl -FilePath $ledgerPath
-    return $ledgerPath
+    return (Write-GmsAtomicJsonFile -Path $ledgerPath -Data $obj -Depth 10 -RestrictAcl)
+}
+
+function Write-GmsPreparedReleaseArtifact {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$PreparedData
+    )
+    $path = Join-Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) 'deploy-prepared.json'
+    return (Write-GmsAtomicJsonFile -Path $path -Data $PreparedData -Depth 12 -RestrictAcl)
+}
+
+function Get-GmsPreparedReleaseArtifact {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    $path = Join-Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) 'deploy-prepared.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        throw "CRITICAL PREPARED ARTIFACT CORRUPTION: Unable to parse '$path': $($_.Exception.Message)"
+    }
+}
+
+function Write-GmsMigratorExecutionState {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$MigratorState
+    )
+    $path = Join-Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) 'migrator-state.json'
+    return (Write-GmsAtomicJsonFile -Path $path -Data $MigratorState -Depth 8 -RestrictAcl)
+}
+
+function Get-GmsMigratorExecutionState {
+    param([Parameter(Mandatory = $true)][string]$WorkspaceRoot)
+    $path = Join-Path (Get-GmsLockDirectory -WorkspaceRoot $WorkspaceRoot) 'migrator-state.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        throw "CRITICAL MIGRATOR STATE CORRUPTION: Unable to parse '$path': $($_.Exception.Message)"
+    }
+}
+
+function Resolve-GmsDeploymentRecoveryDecision {
+    param(
+        [Parameter(Mandatory = $true)][string]$WorkspaceRoot,
+        [Parameter(Mandatory = $false)]$Ledger = $null,
+        [Parameter(Mandatory = $false)]$MigratorState = $null,
+        [Parameter(Mandatory = $false)][bool]$MigratorContainerRunning = $false,
+        [Parameter(Mandatory = $false)][bool]$DbAdvisoryLockHeld = $false,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$DbMigrationStatus = $null,
+        [Parameter(Mandatory = $false)][int]$CurrentLiveTxCount = -1,
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$CurrentLiveDbWatermark = $null,
+        [Parameter(Mandatory = $false)][bool]$MaintenanceActivePresent = $true
+    )
+    if ($null -eq $Ledger) {
+        $Ledger = Get-GmsRuntimeLedger -WorkspaceRoot $WorkspaceRoot
+    }
+    if ($null -eq $MigratorState) {
+        try { $MigratorState = Get-GmsMigratorExecutionState -WorkspaceRoot $WorkspaceRoot } catch { $MigratorState = $null }
+    }
+
+    if ($null -eq $Ledger) {
+        if ($MigratorContainerRunning -or $DbAdvisoryLockHeld) {
+            return [PSCustomObject]@{
+                Scenario                  = 'MIGRATION_STILL_RUNNING'
+                RecommendedAction         = 'MonitorMigrator'
+                ProhibitAutoDbRestore     = $true
+                ProhibitDuplicateMigrator = $true
+                KeepMaintenanceActive     = $true
+                Reason                    = 'Orphaned running migrator container or PostgreSQL advisory lock detected without runtime-ledger; monitor active process before taking action.'
+            }
+        }
+        return [PSCustomObject]@{
+            Scenario                  = 'NONE'
+            RecommendedAction         = 'None'
+            ProhibitAutoDbRestore     = $false
+            ProhibitDuplicateMigrator = $false
+            KeepMaintenanceActive     = $false
+            Reason                    = 'No runtime ledger present.'
+        }
+    }
+
+    $phase = if ($Ledger.PSObject.Properties['phase']) { [string]$Ledger.phase } else { '' }
+    $mutStarted = ($Ledger.PSObject.Properties['mutationStarted'] -and [bool]$Ledger.mutationStarted)
+    $migStarted = ($Ledger.PSObject.Properties['migrationStarted'] -and [bool]$Ledger.migrationStarted)
+    $trafficOpenedLedger = ($Ledger.PSObject.Properties['trafficOpened'] -and [bool]$Ledger.trafficOpened)
+    $txBaseline = if ($Ledger.PSObject.Properties['postDeployTxBaselineCount']) { [int]$Ledger.postDeployTxBaselineCount } else { -1 }
+
+    $dcp = if ($Ledger.PSObject.Properties['deploymentCheckpoints']) { $Ledger.deploymentCheckpoints } else { $null }
+    $getDcp = {
+        param([string]$K)
+        return ($null -ne $dcp -and $dcp.PSObject.Properties[$K] -and [bool]$dcp.$K)
+    }
+
+    $wmChangedReason = ''
+    if ($Ledger.PSObject.Properties['postDeployDbWatermark'] -and $null -ne $Ledger.postDeployDbWatermark -and $null -ne $CurrentLiveDbWatermark) {
+        $baseWm = $Ledger.postDeployDbWatermark
+        foreach ($wmKey in @('transactionCount', 'maxTransactionUpdatedAt', 'statusHistoryCount', 'attachmentCount', 'maxAttachmentCreatedAt', 'activityLogCount', 'maxActivityLogCreatedAt')) {
+            if ($baseWm.PSObject.Properties[$wmKey] -and $CurrentLiveDbWatermark.Contains($wmKey)) {
+                $bVal = [string]$baseWm.$wmKey
+                $cVal = [string]$CurrentLiveDbWatermark[$wmKey]
+                if ($bVal -ne '' -and $cVal -ne '' -and $bVal -ne $cVal) {
+                    $wmChangedReason = "$wmKey changed ('$bVal' -> '$cVal')"
+                    break
+                }
+            }
+        }
+    }
+    $effCurTx = if ($CurrentLiveTxCount -ge 0) {
+        $CurrentLiveTxCount
+    } elseif ($null -ne $CurrentLiveDbWatermark -and $CurrentLiveDbWatermark.Contains('transactionCount')) {
+        [int]$CurrentLiveDbWatermark['transactionCount']
+    } else {
+        -1
+    }
+    $completedWithoutMaint = ((& $getDcp 'COMPLETED') -and (-not $MaintenanceActivePresent))
+    $hasNewTxAfterResume = ($trafficOpenedLedger -or (& $getDcp 'TRAFFIC_OPENED') -or $completedWithoutMaint -or ($txBaseline -ge 0 -and $effCurTx -ge 0 -and $effCurTx -ne $txBaseline) -or (-not [string]::IsNullOrWhiteSpace($wmChangedReason)))
+    if ($hasNewTxAfterResume) {
+        $extraNote = if ($wmChangedReason) { "; $wmChangedReason" } elseif ($completedWithoutMaint) { "; maintenance marker released after COMPLETED checkpoint" } else { '' }
+        return [PSCustomObject]@{
+            Scenario                  = 'POST_TRAFFIC_FAILURE'
+            RecommendedAction         = 'PreserveTransactionsNoRestore'
+            ProhibitAutoDbRestore     = $true
+            ProhibitDuplicateMigrator = $true
+            KeepMaintenanceActive     = ($phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED'))
+            Reason                    = "Production traffic already opened or database activity/transactions changed (baseline=$txBaseline, current=$effCurTx$extraNote). Automatic pre-deployment database restoration is UNCONDITIONALLY PROHIBITED to preserve live transactions."
+        }
+    }
+
+    if ($phase -in @('COMPLETED', 'ROLLBACK_COMPLETED')) {
+        return [PSCustomObject]@{
+            Scenario                  = 'ALREADY_COMPLETED'
+            RecommendedAction         = 'None'
+            ProhibitAutoDbRestore     = $false
+            ProhibitDuplicateMigrator = $false
+            KeepMaintenanceActive     = $false
+            Reason                    = "Last operation already finalized cleanly (Phase=$phase)."
+        }
+    }
+
+    if (-not $mutStarted -and -not (& $getDcp 'MAINTENANCE_ACTIVE')) {
+        return [PSCustomObject]@{
+            Scenario                  = 'PRE_MUTATION_FAILURE'
+            RecommendedAction         = 'AbortClean'
+            ProhibitAutoDbRestore     = $true
+            ProhibitDuplicateMigrator = $false
+            KeepMaintenanceActive     = $false
+            Reason                    = 'Failure occurred before production mutation or maintenance activation; existing production remains operational.'
+        }
+    }
+
+    if ($MigratorContainerRunning -or $DbAdvisoryLockHeld) {
+        return [PSCustomObject]@{
+            Scenario                  = 'MIGRATION_STILL_RUNNING'
+            RecommendedAction         = 'MonitorMigrator'
+            ProhibitAutoDbRestore     = $true
+            ProhibitDuplicateMigrator = $true
+            KeepMaintenanceActive     = $true
+            Reason                    = 'Migration process or PostgreSQL advisory lock is still active; monitor running container rather than spawning a duplicate migrator or killing blindly.'
+        }
+    }
+
+    $migCompletedCheckpoint = (& $getDcp 'MIGRATION_COMPLETED') -or ($phase -in @('MIGRATION_DONE', 'MIGRATION_COMPLETED', 'MIGRATION_VERIFIED', 'CONTAINERS_SWITCHED', 'HEALTH_VERIFIED'))
+    $migVerifiedCheckpoint = (& $getDcp 'MIGRATION_VERIFIED')
+    $dbExactTarget = ($null -ne $DbMigrationStatus -and $DbMigrationStatus.Contains('MatchesExpected') -and [bool]$DbMigrationStatus['MatchesExpected'] -and [int]$DbMigrationStatus['UnfinishedCount'] -eq 0)
+
+    if (-not $migStarted -and -not $migCompletedCheckpoint) {
+        return [PSCustomObject]@{
+            Scenario                  = 'POST_FREEZE_PRE_MIGRATION'
+            RecommendedAction         = 'ResumePreMigration'
+            ProhibitAutoDbRestore     = $true
+            ProhibitDuplicateMigrator = $false
+            KeepMaintenanceActive     = $true
+            Reason                    = 'Failure occurred after writer freeze but before database migration started; restore prior compatible app availability or re-run pre-migration commit without DB restore.'
+        }
+    }
+
+    if (-not $migCompletedCheckpoint -and -not $dbExactTarget) {
+        return [PSCustomObject]@{
+            Scenario                  = 'MIGRATION_PARTIAL_OR_FAILED'
+            RecommendedAction         = 'ReconcileOrRecover'
+            ProhibitAutoDbRestore     = $false
+            ProhibitDuplicateMigrator = $false
+            KeepMaintenanceActive     = $true
+            Reason                    = 'Database migration did not reach MIGRATION_COMPLETED and live _prisma_migrations does not match verified target inventory. Keep maintenance active; inspect DB state before forward completion or controlled DB recovery.'
+        }
+    }
+
+    # From here forward, migration IS completed (either durable checkpoint or verified DB inventory)!
+    if ((& $getDcp 'SMOKE_VERIFIED') -and -not (& $getDcp 'TRAFFIC_OPENED')) {
+        return [PSCustomObject]@{
+            Scenario                  = 'ALL_GATES_PASSED_FINALIZATION_INTERRUPTED'
+            RecommendedAction         = 'ForwardResume'
+            ProhibitAutoDbRestore     = $true
+            ProhibitDuplicateMigrator = $true
+            KeepMaintenanceActive     = $true
+            Reason                    = 'All verification gates including strict smoke passed prior to interruption; resume release metadata reconciliation and controlled maintenance release without repeating migrations or restoring DB.'
+        }
+    }
+
+    if ((& $getDcp 'BACKEND_HEALTHY') -and (& $getDcp 'FRONTEND_HEALTHY') -and -not (& $getDcp 'SMOKE_VERIFIED')) {
+        return [PSCustomObject]@{
+            Scenario                  = 'APP_HEALTHY_SMOKE_FAILED'
+            RecommendedAction         = 'ForwardResume'
+            ProhibitAutoDbRestore     = $true
+            ProhibitDuplicateMigrator = $true
+            KeepMaintenanceActive     = $true
+            Reason                    = 'Application services became healthy but auth/strict smoke gate failed or was interrupted; retry non-destructive auth/smoke verification and finalization without repeating migrations or restoring DB.'
+        }
+    }
+
+    $verNote = if ($migVerifiedCheckpoint) { 'MIGRATION_VERIFIED' } else { 'MIGRATION_COMPLETED' }
+    return [PSCustomObject]@{
+        Scenario                  = 'MIGRATION_COMPLETED_APP_PENDING'
+        RecommendedAction         = 'ForwardResume'
+        ProhibitAutoDbRestore     = $true
+        ProhibitDuplicateMigrator = $true
+        KeepMaintenanceActive     = $true
+        Reason                    = "Database migration already completed ($verNote / DB inventory matches); prioritize forward-resume (-Action Resume) using compatible target images without unnecessary DB restore."
+    }
 }
 
 function Set-GmsActiveReleasePointer {
@@ -1813,11 +2277,16 @@ function New-GmsRollbackSnapshot {
         $inspectRaw = ""
         $exitCode = 1
         if ($DockerExecutor) {
-            $inspectRaw = (& $DockerExecutor ([string[]]@('inspect', $cname)) | Out-String)
-            $exitCode = $LASTEXITCODE
+            $prevEap = $ErrorActionPreference
+            $ErrorActionPreference = 'Continue'
+            try {
+                $inspectRaw = (& $DockerExecutor ([string[]]@('inspect', $cname)) 2>$null | Out-String)
+                $exitCode = $LASTEXITCODE
+            } finally { $ErrorActionPreference = $prevEap }
         } else {
-            $inspectRaw = (& docker inspect $cname 2>$null | Out-String)
-            $exitCode = $LASTEXITCODE
+            $insProc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', $cname) -TimeoutMs 15000
+            $inspectRaw = [string]$insProc.Stdout
+            $exitCode = [int]$insProc.ExitCode
         }
         if ($exitCode -ne 0 -or [string]::IsNullOrWhiteSpace($inspectRaw)) {
             $servicesState[$svcKey] = [ordered]@{ containerName = $cname; present = $false }
@@ -1851,12 +2320,17 @@ function New-GmsRollbackSnapshot {
         $repoDigests = @()
         try {
             $imgRef = [string]$cObj.Config.Image
-            $rdRaw = if ($DockerExecutor) {
-                (& $DockerExecutor ([string[]]@('image', 'inspect', '--format', '{{json .RepoDigests}}', $imgRef)) | Out-String).Trim()
+            $rdExit = 1
+            $rdRaw = ''
+            if ($DockerExecutor) {
+                $rdRaw = (& $DockerExecutor ([string[]]@('image', 'inspect', '--format', '{{json .RepoDigests}}', $imgRef)) | Out-String).Trim()
+                $rdExit = $LASTEXITCODE
             } else {
-                (& docker image inspect --format '{{json .RepoDigests}}' $imgRef 2>$null | Out-String).Trim()
+                $rdProc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('image', 'inspect', '--format', '{{json .RepoDigests}}', $imgRef) -TimeoutMs 10000
+                $rdExit = [int]$rdProc.ExitCode
+                $rdRaw = [string]$rdProc.Stdout.Trim()
             }
-            if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($rdRaw)) {
+            if ($rdExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($rdRaw)) {
                 $repoDigests = @($rdRaw | ConvertFrom-Json)
             }
         } catch {}
@@ -1903,16 +2377,18 @@ function Assert-GmsExistingMountsAndVolumes {
     foreach ($vk in $resolvedVolumes.Keys) {
         $vol = $resolvedVolumes[$vk]
         if ($vol['type'] -eq 'volume' -and $vol['protected']) {
+            $volRes = $null
             if ($DockerExecutor) {
                 $global:LASTEXITCODE = 0
                 $out = & $DockerExecutor ([string[]]@('volume', 'inspect', $vol['source']))
                 $volExit = [int]$LASTEXITCODE
             } else {
-                $volRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('volume', 'inspect', $vol['source']) -TimeoutMs 15000
+                $volRes = Invoke-GmsNativeProcess -FilePath $DockerBinary -ArgumentList @('volume', 'inspect', $vol['source']) -TimeoutMs 30000
                 $volExit = [int]$volRes.ExitCode
             }
             if ($volExit -ne 0) {
-                $issues.Add("Missing protected Docker volume '$($vol['source'])' for key '$vk'.")
+                $detailVol = if ($volRes) { " (exit=$volExit, timedOut=$($volRes.TimedOut), err=$($volRes.Stderr.Trim()))" } else { '' }
+                $issues.Add("Missing protected Docker volume '$($vol['source'])' for key '$vk'${detailVol}.")
             }
         } elseif ($vol['type'] -eq 'bind' -and -not $SkipHostPathCheck) {
             if ($vol['external'] -and -not (Test-Path -LiteralPath $vol['source'])) {
@@ -2154,6 +2630,7 @@ Export-ModuleMember -Function @(
     'Format-GmsWin32ProcessArgument',
     'Invoke-GmsNativeProcess',
     'Test-GmsDockerDaemonReady',
+    'ConvertTo-GmsNormalizedBindPath',
     'ConvertFrom-GmsHashtable',
     'Read-GmsDotEnv',
     'Resolve-GmsPlaceholders',
@@ -2168,7 +2645,14 @@ Export-ModuleMember -Function @(
     'Exit-GmsDeploymentLock',
     'Test-GmsDeploymentLockOwner',
     'Test-GmsActiveOperationFreeze',
+    'Write-GmsAtomicJsonFile',
+    'Test-GmsDeploymentCheckpointTransition',
     'Write-GmsRuntimeLedger',
+    'Write-GmsPreparedReleaseArtifact',
+    'Get-GmsPreparedReleaseArtifact',
+    'Write-GmsMigratorExecutionState',
+    'Get-GmsMigratorExecutionState',
+    'Resolve-GmsDeploymentRecoveryDecision',
     'Get-GmsRuntimeLedger',
     'Assert-GmsRecoveryLedgerBinding',
     'Resolve-GmsRecoveryResumePlan',

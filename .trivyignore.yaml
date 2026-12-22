@@ -268,3 +268,9 @@ vulnerabilities:
     statement: "Node-tar vulnerability in global npm CLI inside node:22-alpine migrator container. Non-exploitable in GMS as migrator executes static Prisma migrations on db-net without extracting untrusted tar archives, and production runtime removes npm/npx."
     expired_at: 2027-02-28
 
+  - id: CVE-2026-93750
+    purls:
+      - pkg:npm/http-cache-semantics@4.2.0
+    statement: "http-cache-semantics@4.2.0 in global npm CLI (/usr/local/lib/node_modules/npm/node_modules/http-cache-semantics) inside node:22-alpine migrator container (not present in backend/package-lock.json). Non-exploitable in GMS because migrator executes local static Prisma migrations on isolated db-net without untrusted HTTP responses, and production runtime removes npm/npx."
+    expired_at: 2027-02-28
+

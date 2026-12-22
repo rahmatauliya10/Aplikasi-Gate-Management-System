@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # GMS P0 Production Recovery Regression Suite:
 # Authenticated Smoke Bootstrap & Exactly-Once Recovery Resume
 # ==============================================================================
@@ -40,7 +40,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 $ProjectRoot = (Get-Item (Join-Path $PSScriptRoot "..")).FullName
 if (-not $ArtifactsDir) {
-    $ArtifactsDir = Join-Path $ProjectRoot "artifacts/release-proof"
+    $ArtifactsDir = Join-Path $ProjectRoot "artifacts/local-qualification"
 }
 if (-not (Test-Path -LiteralPath $ArtifactsDir -PathType Container)) {
     New-Item -Path $ArtifactsDir -ItemType Directory -Force | Out-Null
@@ -113,14 +113,7 @@ function Resolve-OrPullTestImage {
             return $img
         }
     }
-    foreach ($img in $Candidates) {
-        Write-Host "  Pulling Docker test image [$img]..." -ForegroundColor Cyan
-        $pRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('pull', $img) -TimeoutMs 180000
-        if ($pRes.ExitCode -eq 0) {
-            return $img
-        }
-    }
-    throw "FATAL: Unable to resolve or pull any candidate image from: $($Candidates -join ', ')"
+    throw "FATAL: Approved local image digest not found locally (refusing pull): $($Candidates -join ', ')"
 }
 
 function Wait-PostgresContainerReady {
@@ -150,7 +143,7 @@ function Invoke-RecoveryChildPs {
         [string]$ScriptPath,
         [string[]]$Arguments,
         [hashtable]$EnvironmentOverrides = $null,
-        [int]$TimeoutMs = 180000
+        [int]$TimeoutMs = 360000
     )
     $childEnv = @{}
     if ($IsWin -and $PSVersionTable.PSVersion.Major -ge 6) {
@@ -161,11 +154,7 @@ function Invoke-RecoveryChildPs {
             $childEnv[$k] = $EnvironmentOverrides[$k]
         }
     }
-    $psArgs = if ($IsWin) {
-        @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $ScriptPath) + $Arguments
-    } else {
-        @('-NoProfile', '-File', $ScriptPath) + $Arguments
-    }
+    $psArgs = @('-NoProfile', '-File', $ScriptPath) + $Arguments
     return (Invoke-GmsNativeProcess -FilePath $TargetPsExe -ArgumentList $psArgs -WorkingDirectory $ProjectRoot -Environment $childEnv -TimeoutMs $TimeoutMs)
 }
 
@@ -224,11 +213,11 @@ $nasVol = "${projName}_backups_nas"
 $createdImageRefs = New-Object System.Collections.Generic.List[string]
 
 try {
-    $pg15Img = Resolve-OrPullTestImage -Candidates @('postgres:15-alpine', 'postgres:15.12-alpine')
-    $pgNewImg = Resolve-OrPullTestImage -Candidates @('postgres:17-alpine', 'postgres:18-alpine')
-    $nginxImg = Resolve-OrPullTestImage -Candidates @('nginx:alpine', 'nginx:1.27-alpine')
-    $nodeImg = Resolve-OrPullTestImage -Candidates @('node:22-alpine', 'node:20-alpine')
-    $regImg = Resolve-OrPullTestImage -Candidates @('registry:2')
+    $pg15Img = Resolve-OrPullTestImage -Candidates @('postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d')
+    $pgNewImg = Resolve-OrPullTestImage -Candidates @('postgres@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32')
+    $nginxImg = Resolve-OrPullTestImage -Candidates @('nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8')
+    $nodeImg = Resolve-OrPullTestImage -Candidates @('node@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498')
+    $regImg = Resolve-OrPullTestImage -Candidates @('registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373')
 
     $regPort = Get-FreeLoopbackPort
     $nginxPort = Get-FreeLoopbackPort
@@ -253,7 +242,7 @@ try {
     [System.IO.File]::WriteAllText($pgInitScript, "#!/bin/sh`necho noop`n", [System.Text.UTF8Encoding]::new($false))
 
     # Start loopback Docker registry:2 to mint genuine immutable RepoDigests for fixture images
-    $rReg = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $regContainer, '--label', 'gms.test.fixture=true', '-p', "127.0.0.1:${regPort}:5000", $regImg) -TimeoutMs 30000
+    $rReg = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $regContainer, '--label', 'gms.test.fixture=true', '-p', "127.0.0.1:${regPort}:5000", $regImg) -TimeoutMs 30000
     if ($rReg.ExitCode -ne 0) { throw "Failed starting loopback registry: $($rReg.Stderr)" }
 
     # Build 8050dc6-faithful Node backend image (zero external npm packages; pure Node crypto SCRAM/passwordless-inside-pgwire & Argon2 mock + 503 Maintenance Middleware + HS256 JWT)
@@ -527,7 +516,7 @@ const server = http.createServer(async (req, res) => {
       const { identifier, password } = JSON.parse(body || '{}');
       if (!identifier || !password) return sendJson(400, { success: false, code: 'INVALID_INPUT' });
       const safeIdent = String(identifier).replace(/'/g, "''").toLowerCase();
-      const users = await pgQuery(`SELECT id, username, email, role::text AS role, "isActive", "isDeleted", "passwordHash" FROM "User" WHERE "isDeleted" = false AND (LOWER(username) = '${safeIdent}' OR LOWER(email) = '${safeIdent}') LIMIT 1;`);
+      const users = await pgQuery(`SELECT id, username, email, role::text AS role, "isActive", "isDeleted", "password" AS "passwordHash" FROM "User" WHERE "isDeleted" = false AND (LOWER(username) = '${safeIdent}' OR LOWER(email) = '${safeIdent}') LIMIT 1;`);
       if (!users.length) return sendJson(401, { success: false, code: 'INVALID_CREDENTIALS' });
       const u = users[0];
       if (u.isActive !== 't' && u.isActive !== 'true') return sendJson(401, { success: false, code: 'ACCOUNT_DISABLED' });
@@ -606,7 +595,7 @@ CMD ["node", "-e", "process.exit(0)"]
     )) {
         $ref = "$($bItem.Repo):$prevTag"
         $createdImageRefs.Add($ref)
-        $bRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('build', '-t', $ref, $bItem.Ctx) -TimeoutMs 120000
+        $bRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('build', '--pull=false', '-t', $ref, $bItem.Ctx) -TimeoutMs 120000
         if ($bRes.ExitCode -ne 0) { throw "Failed building fixture image $ref`: $($bRes.Stderr)" }
         $pRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('push', $ref) -TimeoutMs 120000
         if ($pRes.ExitCode -ne 0) { throw "Failed pushing fixture image $ref to loopback registry: $($pRes.Stderr)" }
@@ -659,11 +648,11 @@ CMD ["node", "-e", "process.exit(0)"]
     $installUuid = "11111111-2222-4333-8444-55555555$($runTag.Substring(0, 4))"
 
     # Launch PG17 source + PG15 live container (live attached ONLY to dbNet, zero host port bindings -> strict Assert-GmsPostgresProtected parity!)
-    $rSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--name', $srcPgContainer, '--label', 'gms.test.fixture=true', '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$pgDb", $pgNewImg) -TimeoutMs 30000
+    $rSrc = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '-d', '--pull=never', '--restart=no', '--name', $srcPgContainer, '--label', 'gms.test.fixture=true', '-e', "POSTGRES_USER=$pgUser", '-e', "POSTGRES_PASSWORD=$pgPass", '-e', "POSTGRES_DB=$pgDb", $pgNewImg) -TimeoutMs 30000
     if ($rSrc.ExitCode -ne 0) { throw "Failed starting PG17 source: $($rSrc.Stderr)" }
 
     $rLivePg = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @(
-        'run', '-d', '--name', $pgContainer,
+        'run', '-d', '--pull=never', '--restart=no', '--name', $pgContainer,
         '--network', $dbNet, '--network-alias', 'postgres',
         '-v', "${pgVol}:/var/lib/postgresql/data",
         '-v', "${pgInitScript}:/docker-entrypoint-initdb.d/01-init-least-privilege-roles.sh:ro",
@@ -695,7 +684,7 @@ GRANT USAGE, CREATE ON SCHEMA public TO $ownerUser;
 
     # Compute Argon2-shim hash for smoke_sec via the real built backend image (`--entrypoint node`)
     $hashJs = "let d='';process.stdin.setEncoding('utf8');process.stdin.on('data',c=>d+=c);process.stdin.on('end',async()=>{const a=require('argon2');process.stdout.write(await a.hash(d.trim()));});"
-    $hashRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '-i', '--network', 'none', '--entrypoint', 'node', "${beRepo}@${prevBeDig}", '-e', $hashJs) -StandardInput ($smokePass + "`n") -TimeoutMs 20000 -RequireCompleteStandardInput
+    $hashRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('run', '--rm', '--pull=never', '-i', '--network', 'none', '--entrypoint', 'node', "${beRepo}@${prevBeDig}", '-e', $hashJs) -StandardInput ($smokePass + "`n") -TimeoutMs 20000 -RequireCompleteStandardInput
     if ($hashRes.ExitCode -ne 0) { throw "Failed hashing smoke operator password in backend image: $($hashRes.Stderr)" }
     $smokeHash = $hashRes.Stdout.Trim()
 
@@ -725,15 +714,15 @@ INSERT INTO "AppSetting" ("id", "key", "value") VALUES
   ('cfg-uuid', 'GMS_INSTALLATION_UUID', '$installUuid'),
   ('cfg-rst', 'GMS_RESTORE_ALLOWED', 'FALSE');
 CREATE TABLE "User" (
-    "id" VARCHAR(36) PRIMARY KEY,
+    "id" TEXT PRIMARY KEY,
     "username" VARCHAR(100) UNIQUE NOT NULL,
     "email" VARCHAR(255) UNIQUE NOT NULL,
     "role" "Role" NOT NULL,
     "isActive" BOOLEAN NOT NULL DEFAULT TRUE,
     "isDeleted" BOOLEAN NOT NULL DEFAULT FALSE,
     "mustChangePassword" BOOLEAN NOT NULL DEFAULT FALSE,
-    "temporaryPasswordExpiresAt" TIMESTAMPTZ,
-    "passwordHash" TEXT NOT NULL
+    "temporaryPasswordExpiresAt" TIMESTAMP(3),
+    "password" TEXT NOT NULL
 );
 CREATE TABLE "Transaction" (
     "id" VARCHAR(36) PRIMARY KEY,
@@ -749,11 +738,11 @@ CREATE TABLE "WarehouseProcess" ("id" VARCHAR(36) PRIMARY KEY, "transactionId" V
 CREATE TABLE "QcVehicleCheck" ("id" VARCHAR(36) PRIMARY KEY, "transactionId" VARCHAR(36));
 CREATE TABLE "IncomingMaterialCheck" ("id" VARCHAR(36) PRIMARY KEY, "transactionId" VARCHAR(36));
 CREATE TABLE "ActivityLog" ("id" VARCHAR(36) PRIMARY KEY, "userId" VARCHAR(36), "action" VARCHAR(100) NOT NULL, "createdAt" TIMESTAMPTZ NOT NULL DEFAULT NOW());
-INSERT INTO "User" ("id", "username", "email", "role", "isActive", "isDeleted", "mustChangePassword", "passwordHash")
+INSERT INTO "User" ("id", "username", "email", "role", "isActive", "isDeleted", "mustChangePassword", "password")
 VALUES ('u-smoke-01', '$smokeUser', '$smokeUser@gms.local', 'SECURITY', TRUE, FALSE, FALSE, '$smokeHash');
 "@)
     for ($ui = 2; $ui -le 21; $ui++) {
-        [void]$seedSqlBuilder.AppendLine("INSERT INTO `"User`" (`"id`", `"username`", `"email`", `"role`", `"isActive`", `"isDeleted`", `"mustChangePassword`", `"passwordHash`") VALUES ('u-$ui', 'op_$ui', 'op_$ui@gms.local', 'SECURITY', TRUE, FALSE, FALSE, '$smokeHash');")
+        [void]$seedSqlBuilder.AppendLine("INSERT INTO `"User`" (`"id`", `"username`", `"email`", `"role`", `"isActive`", `"isDeleted`", `"mustChangePassword`", `"password`") VALUES ('u-$ui', 'op_$ui', 'op_$ui@gms.local', 'SECURITY', TRUE, FALSE, FALSE, '$smokeHash');")
     }
     [void]$seedSqlBuilder.AppendLine('INSERT INTO "Transaction" ("id", "code", "notes") SELECT ''tx-'' || g, ''TRX-'' || g, ''Baseline tx '' || g FROM generate_series(1, 545) AS g;')
 
@@ -845,7 +834,7 @@ server {
     [System.IO.File]::WriteAllText((Join-Path $nginxConfDir "default.conf"), $nginxVhost, [System.Text.UTF8Encoding]::new($false))
 
     $rNg = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @(
-        'run', '-d', '--name', $ngContainer,
+        'run', '-d', '--pull=never', '--restart=no', '--name', $ngContainer,
         '--network', $proxyNet, '--network-alias', 'nginx-proxy',
         '-p', "127.0.0.1:${nginxPort}:80",
         '-v', "$(Join-Path $nginxDir 'nginx.conf'):/etc/nginx/nginx.conf:ro",
@@ -1200,7 +1189,7 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     }
 
     $okStep5 = (
-        $resFailSmoke.ExitCode -ne 0 -and
+        $resFailSmoke.ExitCode -eq 2 -and
         $recAfterFail.status -eq 'VERIFIED' -and
         [bool]$recAfterFail.dbRestoreExecuted -eq $true -and
         $recAfterFail.recoveryOperationId -eq $durableOpId -and
@@ -1329,7 +1318,7 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
 finally {
     Write-Host "`nCleaning up ephemeral P0 test containers, networks, and volumes..." -ForegroundColor DarkGray
     foreach ($c in @($regContainer, $srcPgContainer, $pgContainer, $ngContainer, $beContainer, $feContainer, $migContainer)) {
-        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $c) -TimeoutMs 15000)
+        [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', '-v', $c) -TimeoutMs 15000)
     }
     foreach ($n in @($dbNet, $proxyNet)) {
         [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('network', 'rm', $n) -TimeoutMs 10000)

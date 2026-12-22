@@ -62,6 +62,9 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $false
+
+Import-Module (Join-Path $PSScriptRoot "runtime\Gms.Runtime.Common.psm1") -Force -DisableNameChecking
 
 Write-Host "==============================================================================" -ForegroundColor Cyan
 Write-Host " GMS 15-Point Least Privilege & Authentication Isolation Gate" -ForegroundColor Cyan
@@ -81,13 +84,15 @@ function Run-Query {
         [Parameter(Mandatory=$false)]
         [bool]$useTcp = $false
     )
+    $psqlArgs = @('exec', '-i', '-e', "PGPASSWORD=$password", $Container, 'psql')
     if ($useTcp) {
         $targetHost = if ($HostAddress) { $HostAddress } else { $Container }
-        $res = & docker exec -e PGPASSWORD="$password" $Container psql -h $targetHost -p $Port -U $user -d $Database -t -A -c "$sql" 2>&1
-    } else {
-        $res = & docker exec -e PGPASSWORD="$password" $Container psql -U $user -d $Database -t -A -c "$sql" 2>&1
+        $psqlArgs += @('-h', $targetHost, '-p', $Port)
     }
-    return ($res | Out-String).Trim()
+    $psqlArgs += @('-U', $user, '-d', $Database, '-t', '-A')
+    $res = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $psqlArgs -StandardInput ($sql + "`n") -TimeoutMs 30000 -RequireCompleteStandardInput
+    $combined = ($res.Stdout + "`n" + $res.Stderr).Trim()
+    return $combined
 }
 
 # Pre-check 0: Invariant 0 (Pairwise Distinct Secrets)
@@ -299,17 +304,19 @@ if ($BackupPassword) {
     
     # Execute pg_dump inside container using gms_backup credentials
     $targetHost = if ($HostAddress) { $HostAddress } else { $Container }
-    $dumpExec = & docker exec -e PGPASSWORD="$BackupPassword" $Container pg_dump -h $targetHost -p $Port -U $BackupUser -d $Database -F c -f "$testDumpPath" 2>&1
-    $dumpExitCode = $LASTEXITCODE
+    $dumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$BackupPassword", $Container, 'pg_dump', '-h', $targetHost, '-p', $Port, '-U', $BackupUser, '-d', $Database, '-F', 'c', '-f', $testDumpPath) -TimeoutMs 60000
+    $dumpExitCode = $dumpRes.ExitCode
+    $dumpExec = ($dumpRes.Stdout + "`n" + $dumpRes.Stderr).Trim()
 
     if ($dumpExitCode -ne 0) {
         throw "BACKUP SMOKE FAILURE: pg_dump failed with exit code ${dumpExitCode}: $dumpExec"
     }
 
     # Verify dump file is non-empty and pg_restore can list contents
-    $restoreList = & docker exec -e PGPASSWORD="$BackupPassword" $Container pg_restore --list "$testDumpPath" 2>&1
-    if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($restoreList)) {
-        throw "BACKUP SMOKE FAILURE: pg_restore --list failed on dump file: $restoreList"
+    $listRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$BackupPassword", $Container, 'pg_restore', '--list', $testDumpPath) -TimeoutMs 30000
+    $restoreList = $listRes.Stdout.Trim()
+    if ($listRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($restoreList)) {
+        throw "BACKUP SMOKE FAILURE: pg_restore --list failed on dump file: $($listRes.Stderr) $restoreList"
     }
 
     # Clean up test dump

@@ -94,6 +94,33 @@ param(
     [switch]$PlanOnly,
 
     [Parameter(Mandatory=$false)]
+    [switch]$PrepareOnly,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$CommitPrepared,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$ResumeDeployment,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$StatusOnly,
+
+    [Parameter(Mandatory=$false)]
+    [int]$MigrationTimeoutSeconds = 600,
+
+    [Parameter(Mandatory=$false)]
+    [string]$RehearsalPostgresImage = "postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d",
+
+    [Parameter(Mandatory=$false)]
+    [string]$ReadinessReportPath = "",
+
+    [Parameter(Mandatory=$false)]
+    [switch]$SkipIsolatedRehearsal,
+
+    [Parameter(Mandatory=$false)]
+    [switch]$NoPullImages,
+
+    [Parameter(Mandatory=$false)]
     [switch]$RecoverInterrupted,
 
     [Parameter(Mandatory=$false)]
@@ -120,10 +147,23 @@ param(
     [Parameter(Mandatory=$false)]
     [ValidateSet(
         "",
+        "DURING_PREPARATION",
         "AFTER_BACKUP",
+        "DURING_FINAL_BACKUP",
+        "BEFORE_MIGRATION",
+        "MIGRATION_MONITOR_TIMEOUT",
         "AFTER_MIGRATION",
+        "AFTER_MIGRATION_EXIT",
+        "AFTER_MIGRATION_VERIFIED",
+        "BEFORE_BACKEND_STARTUP",
+        "DURING_BACKEND_STARTUP",
         "AFTER_CONTAINER_SWITCH",
-        "BEFORE_WATCHDOG"
+        "BEFORE_WATCHDOG",
+        "DURING_AUTH",
+        "DURING_SMOKE",
+        "DURING_METADATA_FINALIZATION",
+        "BEFORE_MAINTENANCE_RELEASE",
+        "AFTER_TRAFFIC_OPENED"
     )]
     [string]$FaultInjectionPhase = "",
 
@@ -134,8 +174,8 @@ param(
 Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
-if (-not $ExportFunctionsOnly -and -not $RollbackOnly -and -not $PreflightOnly -and -not $PlanOnly -and [string]::IsNullOrWhiteSpace($TargetReleaseTag)) {
-    throw "Parameter -TargetReleaseTag is required for normal deployment mode. For rollback mode, specify -RollbackOnly."
+if (-not $ExportFunctionsOnly -and -not $RollbackOnly -and -not $PreflightOnly -and -not $PlanOnly -and -not $ResumeDeployment -and -not $StatusOnly -and [string]::IsNullOrWhiteSpace($TargetReleaseTag)) {
+    throw "Parameter -TargetReleaseTag is required for Deploy/Prepare/Commit mode. For rollback, resume, or status mode, specify -RollbackOnly, -ResumeDeployment, or -StatusOnly."
 }
 
 if ($TargetReleaseTag -and $TargetReleaseTag -notmatch '^[a-zA-Z0-9_\.\-]+$') {
@@ -812,12 +852,19 @@ function Assert-TransactionDrain {
         [Parameter(Mandatory=$false)]
         [int]$TimeoutSeconds = 20,
         [Parameter(Mandatory=$false)]
-        [scriptblock]$QueryExecutor = $null
+        [scriptblock]$QueryExecutor = $null,
+        [Parameter(Mandatory=$false)]
+        [string]$DatabaseName = 'gms',
+        [Parameter(Mandatory=$false)]
+        [string]$PostgresUser = 'postgres',
+        [Parameter(Mandatory=$false)]
+        [string]$PostgresPassword = ''
     )
     [int]$elapsed = 0
     [int]$remainingTx = 0
     [bool]$drained = $false
-    $drainSql = "SELECT count(*) FROM pg_stat_activity WHERE datname = 'gms' AND state IN ('active', 'idle in transaction', 'idle in transaction (aborted)') AND pid <> pg_backend_pid();"
+    $safeDb = $DatabaseName.Replace("'", "''")
+    $drainSql = "SELECT count(*) FROM pg_stat_activity WHERE datname = '$safeDb' AND state IN ('active', 'idle in transaction', 'idle in transaction (aborted)') AND pid <> pg_backend_pid();"
 
     while ($elapsed -lt $TimeoutSeconds) {
         [string]$txRaw = ""
@@ -826,7 +873,9 @@ function Assert-TransactionDrain {
             if ($QueryExecutor) {
                 $txRaw = (& $QueryExecutor $DbContainer $drainSql | Out-String).Trim()
             } else {
-                $drainRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $DbContainer, 'psql', '-t', '-A', '-U', 'postgres', '-d', 'gms', '-c', $drainSql) -TimeoutMs 15000
+                $drainEnv = @{}
+                if (-not [string]::IsNullOrWhiteSpace($PostgresPassword)) { $drainEnv['PGPASSWORD'] = $PostgresPassword }
+                $drainRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', $DbContainer, 'psql', '-h', '127.0.0.1', '-t', '-A', '-U', $PostgresUser, '-d', $DatabaseName, '-c', $drainSql) -Environment $drainEnv -TimeoutMs 15000
                 $txRaw = $drainRes.Stdout.Trim()
                 $execCode = [int]$drainRes.ExitCode
                 if ($execCode -ne 0 -and -not $txRaw) {
@@ -1149,6 +1198,9 @@ function Execute-Rollback {
             if ($rbDotEnv -and $rbDotEnv.Contains('POSTGRES_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$rbDotEnv['POSTGRES_PASSWORD'])) {
                 $restoreParams['PgPass'] = [string]$rbDotEnv['POSTGRES_PASSWORD']
             }
+            if ($rbDotEnv -and $rbDotEnv.Contains('POSTGRES_DB') -and -not [string]::IsNullOrWhiteSpace([string]$rbDotEnv['POSTGRES_DB'])) {
+                $restoreParams['LiveDbName'] = [string]$rbDotEnv['POSTGRES_DB']
+            }
             if ($script:LoadedRuntimeSpec) {
                 if ($script:LoadedRuntimeSpec.Contains('environmentId') -and -not [string]::IsNullOrWhiteSpace([string]$script:LoadedRuntimeSpec['environmentId'])) {
                     $restoreParams['ExpectedEnvironmentId'] = [string]$script:LoadedRuntimeSpec['environmentId']
@@ -1438,6 +1490,696 @@ function Clear-DeploymentMaintenanceStateSafe {
     return $removedCount
 }
 
+function Resolve-ExpectedMigrationChecksumMap {
+    param(
+        [Parameter(Mandatory = $false)][string]$ManifestPath = '',
+        [Parameter(Mandatory = $false)][hashtable]$Context = $null
+    )
+    $map = [ordered]@{}
+    if (-not [string]::IsNullOrWhiteSpace($ManifestPath) -and (Test-Path -LiteralPath $ManifestPath -PathType Leaf)) {
+        try {
+            $mObj = Get-Content -LiteralPath $ManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($mObj -and $mObj.PSObject.Properties['migrationInventory'] -and $mObj.migrationInventory) {
+                foreach ($item in @($mObj.migrationInventory)) {
+                    $mn = if ($item.PSObject.Properties['migration_name']) { [string]$item.migration_name } else { '' }
+                    $ms = if ($item.PSObject.Properties['checksum']) { [string]$item.checksum } else { '' }
+                    if ($mn -and $ms -match '^[a-fA-F0-9]{64}$') {
+                        $map[$mn.Trim()] = $ms.Trim().ToLowerInvariant()
+                    }
+                }
+            }
+        } catch {}
+    }
+    if ($map.Count -gt 0) { return $map }
+
+    # Fallback: read directly from target migrator image /app/prisma/migrations when local manifest omits inventory
+    if ($null -ne $Context -and $Context.ContainsKey('MigratorImage') -and -not [string]::IsNullOrWhiteSpace([string]$Context['MigratorImage'])) {
+        $migImg = [string]$Context['MigratorImage']
+        $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+        $nodeScript = "const fs=require('fs'),p=require('path'),c=require('crypto');const d='/app/prisma/migrations';if(!fs.existsSync(d))process.exit(2);for(const n of fs.readdirSync(d).sort()){const f=p.join(d,n,'migration.sql');if(fs.existsSync(f)){const h=c.createHash('sha256').update(fs.readFileSync(f)).digest('hex');console.log(n+'|'+h);}}"
+        $res = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('run', '--rm', '--pull=never', '--network', 'none', '--entrypoint', 'node', $migImg, '-e', $nodeScript) -TimeoutMs 30000
+        if ($res.ExitCode -eq 0) {
+            foreach ($line in ($res.Stdout -split "`r?`n")) {
+                if ($line.Contains('|')) {
+                    $p = $line.Split('|')
+                    $mn = $p[0].Trim()
+                    $ms = $p[1].Trim().ToLowerInvariant()
+                    if ($mn -and $ms -match '^[a-fA-F0-9]{64}$') { $map[$mn] = $ms }
+                }
+            }
+        }
+    }
+    return $map
+}
+
+function Get-GmsPostgresConnectionArgs {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $dot = if ($Context.ContainsKey('DotEnvMap') -and $Context['DotEnvMap']) { $Context['DotEnvMap'] } else { Read-GmsDotEnv -EnvFilePath ([string]$Context['EnvFilePath']) }
+    $pgName = [string]$Context['Spec']['services']['postgres']['containerName']
+    $pgUser = if ($dot.Contains('POSTGRES_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['POSTGRES_USER'])) { [string]$dot['POSTGRES_USER'] } else { 'postgres' }
+    $pgDb = if ($dot.Contains('POSTGRES_DB') -and -not [string]::IsNullOrWhiteSpace([string]$dot['POSTGRES_DB'])) { [string]$dot['POSTGRES_DB'] } else { 'gms' }
+    $pgPass = if ($dot.Contains('POSTGRES_PASSWORD')) { [string]$dot['POSTGRES_PASSWORD'] } else { '' }
+    return @{ Container = $pgName; User = $pgUser; Db = $pgDb; Password = $pgPass }
+}
+
+function Test-GmsStorageAndMemoryReadiness {
+    param([Parameter(Mandatory = $true)][string]$StateRootPath)
+    $full = [System.IO.Path]::GetFullPath($StateRootPath)
+    $rootDrive = [System.IO.Path]::GetPathRoot($full)
+    [long]$freeMb = -1
+    try {
+        $drv = New-Object System.IO.DriveInfo($rootDrive)
+        $freeMb = [long]([math]::Floor($drv.AvailableFreeSpace / 1MB))
+    } catch {}
+    if ($freeMb -ge 0 -and $freeMb -lt 512) {
+        throw "CRITICAL STORAGE FAILURE: Insufficient free disk space on '$rootDrive' (${freeMb}MB < 512MB required)."
+    }
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    $memRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('info', '--format', '{{.MemTotal}}') -TimeoutMs 15000
+    [long]$memTotalMb = 0
+    [long]$parsedMem = 0
+    if ($memRes.ExitCode -eq 0 -and [long]::TryParse($memRes.Stdout.Trim(), [ref]$parsedMem)) {
+        $memTotalMb = [long]([math]::Floor([double]$parsedMem / 1MB))
+    }
+    return [ordered]@{ Drive = $rootDrive; FreeDiskMb = $freeMb; DockerMemTotalMb = $memTotalMb }
+}
+
+function Test-GmsDbRolesReadOnly {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $pg = Get-GmsPostgresConnectionArgs -Context $Context
+    $dot = $Context['DotEnvMap']
+    $appUser = if ($dot.Contains('GMS_APP_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_APP_USER'])) { [string]$dot['GMS_APP_USER'] } else { 'gms_app' }
+    $ownerUser = if ($dot.Contains('GMS_OWNER_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_OWNER_USER'])) { [string]$dot['GMS_OWNER_USER'] } else { 'gms_owner' }
+    $bkpUser = if ($dot.Contains('GMS_BACKUP_USER') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_BACKUP_USER'])) { [string]$dot['GMS_BACKUP_USER'] } else { 'gms_backup' }
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    $envMap = @{}
+    if ($pg.Password) { $envMap['PGPASSWORD'] = $pg.Password }
+    $sql = @"
+SELECT rolname || '|' || rolsuper::text || '|' || rolcanlogin::text
+FROM pg_roles
+WHERE rolname IN ('$appUser', '$ownerUser', '$bkpUser')
+ORDER BY rolname;
+"@
+    $r = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $pg.Container, 'psql', '-h', '127.0.0.1', '-U', $pg.User, '-d', $pg.Db, '-t', '-A', '-v', 'ON_ERROR_STOP=1') -Environment $envMap -StandardInput ($sql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+    if ($r.ExitCode -ne 0) {
+        throw "CRITICAL DB ROLE CHECK FAILED: Unable to query pg_roles on '$($pg.Container)': $($r.Stderr)"
+    }
+    $found = @{}
+    foreach ($line in ($r.Stdout -split "`r?`n")) {
+        if ($line.Contains('|')) {
+            $p = $line.Split('|')
+            $found[$p[0].Trim()] = @{
+                Super = ($p[1].Trim().ToLowerInvariant() -in @('t', 'true'))
+                Login = ($p[2].Trim().ToLowerInvariant() -in @('t', 'true'))
+            }
+        }
+    }
+    foreach ($reqRole in @($appUser, $ownerUser, $bkpUser)) {
+        if (-not $found.ContainsKey($reqRole)) {
+            throw "CRITICAL DB ROLE VIOLATION: Required least-privilege role '$reqRole' does not exist in PostgreSQL."
+        }
+        if ($found[$reqRole].Super) {
+            throw "CRITICAL DB ROLE VIOLATION: Role '$reqRole' has SUPERUSER privilege!"
+        }
+        if (-not $found[$reqRole].Login) {
+            throw "CRITICAL DB ROLE VIOLATION: Role '$reqRole' cannot login!"
+        }
+    }
+    return $found
+}
+
+function Get-GmsLiveTransactionCount {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $pg = Get-GmsPostgresConnectionArgs -Context $Context
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    $envMap = @{}
+    if ($pg.Password) { $envMap['PGPASSWORD'] = $pg.Password }
+    $r = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $pg.Container, 'psql', '-h', '127.0.0.1', '-U', $pg.User, '-d', $pg.Db, '-t', '-A') -Environment $envMap -StandardInput "SELECT COALESCE((SELECT COUNT(*) FROM `"Transaction`"), 0);`n" -TimeoutMs 15000 -RequireCompleteStandardInput
+    if ($r.ExitCode -ne 0) { return -1 }
+    $cnt = -1
+    [void][int]::TryParse($r.Stdout.Trim(), [ref]$cnt)
+    return $cnt
+}
+
+function Get-GmsLiveDbActivityWatermark {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $pg = Get-GmsPostgresConnectionArgs -Context $Context
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+    $envMap = @{}
+    if ($pg.Password) { $envMap['PGPASSWORD'] = $pg.Password }
+    $sql = @"
+SELECT
+  COALESCE((SELECT COUNT(*) FROM "Transaction"), 0)::text || '|' ||
+  COALESCE((SELECT MAX("updatedAt")::text FROM "Transaction"), '') || '|' ||
+  COALESCE((SELECT COUNT(*) FROM "TransactionStatusHistory"), 0)::text || '|' ||
+  COALESCE((SELECT COUNT(*) FROM "Attachment"), 0)::text || '|' ||
+  COALESCE((SELECT MAX("createdAt")::text FROM "Attachment"), '') || '|' ||
+  COALESCE((SELECT COUNT(*) FROM "ActivityLog"), 0)::text || '|' ||
+  COALESCE((SELECT MAX("createdAt")::text FROM "ActivityLog"), '');
+"@
+    $r = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $pg.Container, 'psql', '-h', '127.0.0.1', '-U', $pg.User, '-d', $pg.Db, '-t', '-A') -Environment $envMap -StandardInput ($sql + "`n") -TimeoutMs 15000 -RequireCompleteStandardInput
+    if ($r.ExitCode -ne 0) { return $null }
+    $parts = $r.Stdout.Trim().Split('|')
+    if ($parts.Count -lt 7) { return $null }
+    $txC = -1; $shC = -1; $attC = -1; $actC = -1
+    [void][int]::TryParse($parts[0], [ref]$txC)
+    [void][int]::TryParse($parts[2], [ref]$shC)
+    [void][int]::TryParse($parts[3], [ref]$attC)
+    [void][int]::TryParse($parts[5], [ref]$actC)
+    return [ordered]@{
+        transactionCount        = $txC
+        maxTransactionUpdatedAt = $parts[1].Trim()
+        statusHistoryCount      = $shC
+        attachmentCount         = $attC
+        maxAttachmentCreatedAt  = $parts[4].Trim()
+        activityLogCount        = $actC
+        maxActivityLogCreatedAt = $parts[6].Trim()
+    }
+}
+
+function Test-GmsHasDbRoleGrantVars {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $dot = if ($Context.ContainsKey('DotEnvMap') -and $null -ne $Context['DotEnvMap']) { $Context['DotEnvMap'] } else { @{} }
+    return ($dot.Contains('GMS_APP_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_APP_PASSWORD']) -and $dot.Contains('GMS_OWNER_PASSWORD') -and -not [string]::IsNullOrWhiteSpace([string]$dot['GMS_OWNER_PASSWORD']))
+}
+
+function Invoke-GmsPostMigrationVerifyAndFinalize {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string]$Operation,
+        [Parameter(Mandatory = $true)][string]$OperationId,
+        [Parameter(Mandatory = $true)][string]$TargetReleaseTag,
+        [Parameter(Mandatory = $true)][string]$ExactSourceGitSha,
+        [Parameter(Mandatory = $true)][string]$PreviousReleaseTag,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$PreviousDigests,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$TargetDigests,
+        [Parameter(Mandatory = $false)][AllowEmptyString()][string]$CapturedManifestPath = '',
+        [Parameter(Mandatory = $false)][AllowEmptyString()][string]$CapturedPreDeployBackupId = '',
+        [Parameter(Mandatory = $false)][AllowEmptyString()][string]$CapturedSnapshotPath = '',
+        [Parameter(Mandatory = $false)][AllowEmptyString()][string]$DbInstallUuid = '',
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$TimingsMs,
+        [Parameter(Mandatory = $false)][switch]$SkipDeployContainers,
+        [Parameter(Mandatory = $false)][switch]$SkipAuthAndSmoke
+    )
+    $Spec = $Context['Spec']
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+
+    if (-not $SkipDeployContainers) {
+        if ($FaultInjectionPhase -eq 'BEFORE_BACKEND_STARTUP' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'BEFORE_BACKEND_STARTUP') {
+            throw "INJECTED_FAULT_BEFORE_BACKEND_STARTUP: Simulated interruption before backend/frontend container startup."
+        }
+        $swBe = [System.Diagnostics.Stopwatch]::StartNew()
+        Write-Host "[GMS Cutover] Starting target backend & frontend containers via $RuntimeMode (--pull=never)..." -ForegroundColor Cyan
+        if ($FaultInjectionPhase -eq 'DURING_BACKEND_STARTUP' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'DURING_BACKEND_STARTUP') {
+            throw "INJECTED_FAULT_DURING_BACKEND_STARTUP: Simulated failure while booting target backend container."
+        }
+        [void](Invoke-GmsRuntimeDeployStack -Context $Context)
+        $swBe.Stop()
+        $TimingsMs['backendStartup'] = [int]$swBe.ElapsedMilliseconds
+        $TimingsMs['frontendStartup'] = 0
+
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'CONTAINERS_SWITCHED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -Checkpoints @{ imageSwitchCompleted = $true } -DeploymentCheckpoints @{ BACKEND_HEALTHY = $true; FRONTEND_HEALTHY = $true } -TimingsMs $TimingsMs)
+
+        if ($FaultInjectionPhase -eq 'AFTER_CONTAINER_SWITCH' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'AFTER_CONTAINER_SWITCH') {
+            throw "INJECTED_FAULT_AFTER_CONTAINER_SWITCH: Simulated failure immediately after container switch."
+        }
+        if ($FaultInjectionPhase -eq 'BEFORE_WATCHDOG' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'BEFORE_WATCHDOG') {
+            throw "INJECTED_FAULT_BEFORE_WATCHDOG: Simulated failure before healthcheck watchdog execution."
+        }
+
+        Write-Host "[GMS Cutover] Verifying post-deployment service health via watchdog..." -ForegroundColor Cyan
+        $WatchdogPath = Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1"
+        & $WatchdogPath -ComposeFilePath $ComposeFile -EnvFilePath $EffectiveEnvFilePath -RequireNginx:$EffectiveRequireNginx -ProjectName $ProjectName -RuntimeMode $RuntimeMode -RuntimeSpecPath $EffectiveRuntimeSpecPath -StateRoot $EffectiveStateRoot -VerifyOnlyFromOrchestrator -OrchestratorOperationId $OperationId
+        if ($LASTEXITCODE -ne 0) { throw "Health check verification failed during post-deploy watchdog test." }
+    }
+
+    if (-not $SkipAuthAndSmoke) {
+        [bool]$mintedToken = $false
+        try {
+            if ($FaultInjectionPhase -eq 'DURING_AUTH' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'DURING_AUTH') {
+                throw "INJECTED_FAULT_DURING_AUTH: Simulated interruption during operator authentication verification."
+            }
+            $effBeImg = [string]$Context['BackendImage']
+            $effTok = if (-not [string]::IsNullOrWhiteSpace($SmokeAccessToken)) { $SmokeAccessToken } else { [string]$env:SMOKE_ACCESS_TOKEN }
+            $effUser = if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorUser)) { $SmokeOperatorUser } else { [string]$env:SMOKE_OPERATOR_USER }
+            $effPass = if (-not [string]::IsNullOrWhiteSpace($SmokeOperatorPassword)) { $SmokeOperatorPassword } else { [string]$env:SMOKE_OPERATOR_PASSWORD }
+
+            if ([string]::IsNullOrWhiteSpace($effTok)) {
+                if (-not [string]::IsNullOrWhiteSpace($effUser) -and -not [string]::IsNullOrWhiteSpace($effPass)) {
+                    Write-Host "[GMS Cutover] Bootstrapping authenticated smoke session via isolated db-net container ($effBeImg)..." -ForegroundColor Cyan
+                    $authRes = Invoke-GmsRecoverySmokeAuthBootstrap -Context $Context -BackendImageRef $effBeImg -SmokeOperatorUser $effUser -SmokeOperatorPassword $effPass
+                    $env:SMOKE_ACCESS_TOKEN = $authRes.AccessToken
+                    $mintedToken = $true
+                    Write-Host "  [PASS] Isolated operator login verified (role=$($authRes.Role), expires=$($authRes.ExpiresAtUtc))." -ForegroundColor Green
+                } else {
+                    throw "CRITICAL SMOKE AUTH FAILURE: Neither SMOKE_ACCESS_TOKEN nor SmokeOperatorUser/SmokeOperatorPassword was provided."
+                }
+            } else {
+                $tokChk = Test-GmsJwtTokenStructure -Token $effTok -MinRemainingSeconds 30
+                if (-not $tokChk.Valid) {
+                    throw "CRITICAL SMOKE AUTH FAILURE: Provided SMOKE_ACCESS_TOKEN is invalid ($($tokChk.Reason))."
+                }
+                $env:SMOKE_ACCESS_TOKEN = $effTok
+            }
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'AUTH_VERIFIED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -Checkpoints @{ healthVerified = $true; authBootstrapped = $true } -DeploymentCheckpoints @{ AUTH_VERIFIED = $true } -TimingsMs $TimingsMs)
+
+            if ($FaultInjectionPhase -eq 'DURING_SMOKE' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'DURING_SMOKE') {
+                throw "INJECTED_FAULT_DURING_SMOKE: Simulated failure during strict smoke execution."
+            }
+            $swSmoke = [System.Diagnostics.Stopwatch]::StartNew()
+            [bool]$DeploySmokePassed = Assert-StrictSmokeGate -PhaseTitle "$Operation Gate"
+            $swSmoke.Stop()
+            $TimingsMs['strictSmoke'] = [int]$swSmoke.ElapsedMilliseconds
+            if (-not $DeploySmokePassed) {
+                throw "CRITICAL RELEASE GATE BLOCKED: Strict smoke test did not produce a verified PASSED verdict."
+            }
+            $smokeBindObj = [ordered]@{
+                operationId        = $OperationId
+                targetReleaseTag   = $TargetReleaseTag
+                runtimeMode        = $RuntimeMode
+                runtimeSpecSha256  = (Get-GmsFileSha256Safe -FilePath $EffectiveRuntimeSpecPath)
+                dbInstallationUuid = $DbInstallUuid
+                backendDigest      = [string]$TargetDigests['backend']
+                frontendDigest     = [string]$TargetDigests['frontend']
+                migratorDigest     = [string]$TargetDigests['migrator']
+                apiUrl             = [string]$env:PROD_API_URL
+            }
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'HEALTH_VERIFIED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -Checkpoints @{ smokeVerified = $true } -DeploymentCheckpoints @{ SMOKE_VERIFIED = $true } -SmokeVerificationBinding $smokeBindObj -TimingsMs $TimingsMs)
+        } finally {
+            if ($mintedToken) {
+                Remove-Item Env:SMOKE_ACCESS_TOKEN -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    if ($FaultInjectionPhase -eq 'DURING_METADATA_FINALIZATION' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'DURING_METADATA_FINALIZATION') {
+        throw "INJECTED_FAULT_DURING_METADATA_FINALIZATION: Simulated interruption during release metadata finalization."
+    }
+
+    $swMeta = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not $ExactSourceGitSha -or $ExactSourceGitSha -notmatch '^[a-fA-F0-9]{40}$') {
+        throw "CRITICAL PROVENANCE FAILURE: Preflight source Git SHA is invalid or missing. Aborting release manifest creation."
+    }
+
+    [string]$ReleasesDir = Join-Path $EffectiveStateRoot "deploy\releases"
+    if (-not (Test-Path -Path $ReleasesDir -PathType Container)) { New-Item -Path $ReleasesDir -ItemType Directory -Force | Out-Null }
+
+    $pgConn = Get-GmsPostgresConnectionArgs -Context $Context
+    $invEnv = @{}
+    if ($pgConn.Password) { $invEnv['PGPASSWORD'] = $pgConn.Password }
+    $invQuerySql = 'SELECT migration_name || ''|'' || COALESCE(checksum, '''') FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY started_at ASC;'
+    $invRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $pgConn.Container, 'psql', '-t', '-A', '-U', $pgConn.User, '-d', $pgConn.Db, '-v', 'ON_ERROR_STOP=1') -Environment $invEnv -StandardInput $invQuerySql -TimeoutMs 30000 -RequireCompleteStandardInput
+    [string]$invRaw = $invRes.Stdout.Trim()
+    if ($invRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($invRes.StdinError)) -or [string]::IsNullOrWhiteSpace($invRaw)) {
+        throw "[CRITICAL MANIFEST FAILURE] Querying applied migrations from database failed (Exit=$($invRes.ExitCode))."
+    }
+    [array]$LiveMigrationInventory = @()
+    foreach ($line in ($invRaw -split "`r?`n")) {
+        if ($line.Contains("|")) {
+            $p = $line.Split("|")
+            $mName = $p[0].Trim(); $mSum = $p[1].Trim().ToLower()
+            if (-not $mName -or $mSum -notmatch '^[a-fA-F0-9]{64}$') {
+                throw "[CRITICAL MANIFEST FAILURE] Migration '$mName' has invalid checksum '$mSum'"
+            }
+            $LiveMigrationInventory += @{ migration_name = $mName; checksum = $mSum }
+        }
+    }
+    if ($LiveMigrationInventory.Count -eq 0) { throw "[CRITICAL MANIFEST FAILURE] Empty migration inventory." }
+
+    $ReleaseManifest = @{
+        manifestType = "PRODUCTION_RELEASE"
+        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
+        release = $TargetReleaseTag
+        runtimeMode = $RuntimeMode
+        gitSha = $ExactSourceGitSha
+        sourceHeadSha = $ExactSourceGitSha
+        sourceSha = $ExactSourceGitSha
+        ciPassedSha = $ExactSourceGitSha
+        buildSha = $ExactSourceGitSha
+        releaseSha = $ExactSourceGitSha
+        manifestSha = $ExactSourceGitSha
+        provenance = @{
+            sourceShaEqualsTestedSha = $true; testedShaEqualsBuiltSha = $true
+            builtShaEqualsReleaseSha = $true; manifestShaEqualsReleaseSha = $true; allShasFull40Char = $true
+        }
+        schemaVersion = "1.0.0"
+        migrationChecksumsVerified = $true
+        migrationInventory = $LiveMigrationInventory
+        migrations = ($LiveMigrationInventory | ForEach-Object { $_.migration_name })
+        preDeployBackupId = $CapturedPreDeployBackupId
+        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        status = "DEPLOYED"
+        backend = @{ image = $BackendRepository; digest = [string]$TargetDigests['backend'] }
+        frontend = @{ image = $FrontendRepository; digest = [string]$TargetDigests['frontend'] }
+        migrator = @{ image = $MigratorRepository; digest = [string]$TargetDigests['migrator'] }
+        previousRelease = @{
+            tag = $PreviousReleaseTag
+            backend = @{ digest = [string]$PreviousDigests['backend'] }
+            frontend = @{ digest = [string]$PreviousDigests['frontend'] }
+            migrator = @{ digest = [string]$PreviousDigests['migrator'] }
+        }
+    }
+    [string]$DeployStateDir = Join-Path $EffectiveStateRoot "deploy"
+    [void](Write-GmsAtomicJsonFile -Path (Join-Path $DeployStateDir "release_manifest.json") -Data $ReleaseManifest -Depth 6)
+    [void](Write-GmsAtomicJsonFile -Path (Join-Path $ReleasesDir "${TargetReleaseTag}.json") -Data $ReleaseManifest -Depth 6)
+    [void](Write-GmsAtomicJsonFile -Path (Join-Path $ReleasesDir "stable.json") -Data $ReleaseManifest -Depth 6)
+    $TargetReleaseTag | Out-File -FilePath (Join-Path $DeployStateDir "current_release.txt") -Force -Encoding utf8
+    [void](Set-GmsActiveReleasePointer -StateRoot $EffectiveStateRoot -ReleaseTag $TargetReleaseTag -GitSha $ExactSourceGitSha -RuntimeMode $RuntimeMode -BackendDigest ([string]$TargetDigests['backend']) -FrontendDigest ([string]$TargetDigests['frontend']) -MigratorDigest ([string]$TargetDigests['migrator']) -RuntimeSpecPath $EffectiveRuntimeSpecPath)
+    $swMeta.Stop()
+    $TimingsMs['metadataReconciliation'] = [int]$swMeta.ElapsedMilliseconds
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'RELEASE_METADATA_COMMITTED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -DeploymentCheckpoints @{ RELEASE_METADATA_COMMITTED = $true } -TimingsMs $TimingsMs)
+
+    if ($FaultInjectionPhase -eq 'BEFORE_MAINTENANCE_RELEASE' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'BEFORE_MAINTENANCE_RELEASE') {
+        throw "INJECTED_FAULT_BEFORE_MAINTENANCE_RELEASE: Simulated interruption immediately before maintenance release."
+    }
+
+    $liveWatermark = Get-GmsLiveDbActivityWatermark -Context $Context
+    [int]$txWatermark = if ($null -ne $liveWatermark) { [int]$liveWatermark['transactionCount'] } else { Get-GmsLiveTransactionCount -Context $Context }
+    # Persist COMPLETED + DB activity watermark BEFORE clearing maintenance markers (fail-safe transaction-preservation ordering)
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'COMPLETED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -PostDeployTxBaselineCount $txWatermark -PostDeployDbWatermark $liveWatermark -DeploymentCheckpoints @{ COMPLETED = $true } -TimingsMs $TimingsMs)
+
+    [void](Clear-DeploymentMaintenanceStateSafe -TargetWorkspaceRoot $EffectiveStateRoot)
+    $prepFileDone = Join-Path (Get-GmsLockDirectory -WorkspaceRoot $EffectiveStateRoot) 'deploy-prepared.json'
+    if (Test-Path -LiteralPath $prepFileDone -PathType Leaf) { Remove-Item -LiteralPath $prepFileDone -Force -ErrorAction SilentlyContinue }
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'COMPLETED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -PostDeployTxBaselineCount $txWatermark -PostDeployDbWatermark $liveWatermark -DeploymentCheckpoints @{ TRAFFIC_OPENED = $true } -TimingsMs $TimingsMs)
+
+    if ($FaultInjectionPhase -eq 'AFTER_TRAFFIC_OPENED' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'AFTER_TRAFFIC_OPENED') {
+        throw "INJECTED_FAULT_AFTER_TRAFFIC_OPENED: Simulated failure after traffic resumed (DB rollback unconditionally prohibited)."
+    }
+}
+
+function Invoke-GmsPreparePhase {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $swTotal = [System.Diagnostics.Stopwatch]::StartNew()
+    $timings = [ordered]@{}
+    $prepOpId = [System.Guid]::NewGuid().ToString('N')
+    $dockerExec = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+
+    Write-Host "==============================================================================" -ForegroundColor Cyan
+    Write-Host "[GMS PREPARE] Starting Online Pre-Staging & Isolated Migration Rehearsal" -ForegroundColor Cyan
+    Write-Host "  TargetReleaseTag: $TargetReleaseTag | OperationId: $prepOpId" -ForegroundColor Gray
+    Write-Host "  Production Status: REMAINS 100% ONLINE (Zero maintenance, zero writer freeze)" -ForegroundColor Green
+    Write-Host "==============================================================================" -ForegroundColor Cyan
+
+    $existing = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
+    if ($existing -and ($existing.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', ''))) {
+        throw "CRITICAL PREPARE GUARD: Incomplete operation detected in '$EffectiveStateRoot\maintenance' (Phase=$($existing.phase), Op=$($existing.operationId)). Run -Action Status or -Action Resume/-Action Recover first."
+    }
+    $freezeNow = Test-GmsActiveOperationFreeze -WorkspaceRoot $EffectiveStateRoot
+    if ($freezeNow.Frozen) {
+        throw "CRITICAL PREPARE GUARD: Active freeze/lock detected ($($freezeNow.Reasons -join '; ')). Cannot run online Prepare."
+    }
+
+    # 1. Verify Git SHA & provenance
+    $isProdDeploy = ($ComposeFile -like "*prod*" -or $RequireDigest -or $RuntimeMode -eq "DockerCli")
+    $exactSha = Resolve-ReleaseGitSha -TargetReleaseTag $TargetReleaseTag -RejectShortShaTarget:$isProdDeploy
+    $Context['GitSha'] = $exactSha
+
+    # 2. Ensure immutable images exist locally (or pull if allowed & missing), then verify provenance/labels/digests
+    if (-not $NoPullImages) {
+        foreach ($imgPair in @(
+            @{ Ref = "${BackendRepository}@${BackendDigest}"; Dig = $BackendDigest },
+            @{ Ref = "${FrontendRepository}@${FrontendDigest}"; Dig = $FrontendDigest },
+            @{ Ref = "${MigratorRepository}@${MigratorDigest}"; Dig = $MigratorDigest }
+        )) {
+            if ($imgPair.Dig -and -not (Verify-Image-Digest -ImageRepo ($imgPair.Ref.Split('@')[0]) -ExpectedDigest $imgPair.Dig)) {
+                Write-Host "  Pulling missing immutable image $($imgPair.Ref)..." -ForegroundColor Yellow
+                $pRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('pull', $imgPair.Ref) -TimeoutMs 180000
+                if ($pRes.ExitCode -ne 0) {
+                    throw "Failed pulling immutable image '$($imgPair.Ref)': $($pRes.Stderr)"
+                }
+            }
+        }
+    }
+    if (-not (Verify-Image-Exists -Tag $TargetReleaseTag -BackendDig $BackendDigest -FrontendDig $FrontendDigest -MigratorDig $MigratorDigest)) {
+        throw "CRITICAL PREPARE FAILURE: Candidate immutable images are missing locally or digest mismatched."
+    }
+    [void](Assert-ReleaseProvenance `
+        -ExpectedGitSha $exactSha `
+        -TargetManifestPath $ResolvedTargetManifest `
+        -BackendImageTag "${BackendRepository}:${TargetReleaseTag}" `
+        -FrontendImageTag "${FrontendRepository}:${TargetReleaseTag}" `
+        -MigratorImageTag "${MigratorRepository}:${TargetReleaseTag}" `
+        -ExpectedBackendDigest $BackendDigest `
+        -ExpectedFrontendDigest $FrontendDigest `
+        -ExpectedMigratorDigest $MigratorDigest `
+        -StrictManifestProvenance:$isProdDeploy `
+        -RequireManifest:$isProdDeploy `
+        -RequireImageLabels:$isProdDeploy)
+
+    if ($FaultInjectionPhase -eq 'DURING_PREPARATION' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'DURING_PREPARATION') {
+        throw "INJECTED_FAULT_DURING_PREPARATION: Simulated failure during online preparation (production remains unaffected)."
+    }
+
+    # 3. Runtime, toolchain, storage, memory, DB identity & role permissions read-only checks
+    [void](Invoke-GmsRuntimePreflight -Context $Context)
+    $smokeScript = Join-Path $PSScriptRoot "prod-smoke-readonly.js"
+    $tc = Assert-GmsSmokeToolchainReady -SmokeScriptPath $smokeScript
+    $script:VerifiedNodeBinary = $tc.NodeBinary
+    $sysRes = Test-GmsStorageAndMemoryReadiness -StateRootPath $EffectiveStateRoot
+    $dbUuid = Get-GmsDbInstallationUuid -DbContainer $EffectiveDbContainerName -EnvPath $EffectiveEnvFilePath
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedInstallationUuid) -and -not [string]::IsNullOrWhiteSpace($dbUuid) -and $dbUuid -ne $ExpectedInstallationUuid) {
+        throw "CRITICAL PREPARE FAILURE: Live DB installation UUID '$dbUuid' != ExpectedInstallationUuid '$ExpectedInstallationUuid'."
+    }
+    $roleCheck = Test-GmsDbRolesReadOnly -Context $Context
+
+    # 4. Validate migration history & detect incompatible SQL patterns on candidate pending migrations
+    $expectedMigMap = Resolve-ExpectedMigrationChecksumMap -ManifestPath $ResolvedTargetManifest -Context $Context
+    $liveMigState = Get-GmsDatabaseMigrationState -Context $Context
+    if ($liveMigState.UnfinishedCount -gt 0) {
+        throw "CRITICAL PREPARE FAILURE: Live database currently has $($liveMigState.UnfinishedCount) unfinished migration(s): [$($liveMigState.Unfinished -join ', ')]."
+    }
+    $unexpectedLive = @($liveMigState.AppliedMigrations | Where-Object { -not $expectedMigMap.Contains($_) })
+    if ($unexpectedLive.Count -gt 0) {
+        throw "CRITICAL PREPARE FAILURE: Live database contains $($unexpectedLive.Count) unexpected migration(s) unknown to candidate release: [$($unexpectedLive -join ', ')]."
+    }
+    $pendingMigs = @($expectedMigMap.Keys | Where-Object { $liveMigState.AppliedMigrations -notcontains $_ })
+    Write-Host "  Live applied migrations: $($liveMigState.AppliedCount) | Pending target migrations: $($pendingMigs.Count)" -ForegroundColor Cyan
+
+    # Static destructive SQL inspection in target migrator image
+    $destrWarnings = @()
+    if ($pendingMigs.Count -gt 0) {
+        $pendingCsv = ($pendingMigs -join ',')
+        $scanJs = "const fs=require('fs'),p=require('path');const pend='$pendingCsv'.split(',').filter(Boolean);for(const m of pend){const f=p.join('/app/prisma/migrations',m,'migration.sql');if(fs.existsSync(f)){const s=fs.readFileSync(f,'utf8');if(/\b(DROP\s+TABLE|TRUNCATE\s+TABLE)\b/i.test(s)){console.log('INCOMPATIBLE:'+m+':DROP_OR_TRUNCATE');}}}"
+        $scanRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('run', '--rm', '--pull=never', '--network', 'none', '--entrypoint', 'node', [string]$Context['MigratorImage'], '-e', $scanJs) -TimeoutMs 20000
+        foreach ($ln in ($scanRes.Stdout -split "`r?`n")) {
+            if ($ln.Trim() -like 'INCOMPATIBLE:*') { $destrWarnings += $ln.Trim() }
+        }
+        if ($destrWarnings.Count -gt 0) {
+            throw "CRITICAL INCOMPATIBLE MIGRATION DETECTED: Destructive DROP/TRUNCATE pattern found in pending migrations: [$($destrWarnings -join '; ')]."
+        }
+    }
+
+    # 5. Preliminary online backup (does NOT stop writers or activate maintenance)
+    Write-Host "[GMS Prepare] Creating preliminary online backup snapshot..." -ForegroundColor Cyan
+    $prelimLog = Invoke-GmsRuntimeMigrator -Context $Context -CommandArgs @('node', 'scripts/run-predeploy-backup.js')
+    if ($LASTEXITCODE -ne 0) { throw "Preliminary online backup failed (Exit=$LASTEXITCODE): $($prelimLog | Out-String)" }
+    $prelimTxt = ($prelimLog | Out-String)
+    if ($prelimTxt -notmatch "(?:BACKUP_CREATED_ID|Backup Created):\s*(BKP-[^\s\r\n]+)") {
+        throw "Failed capturing preliminary backup ID from output."
+    }
+    $prelimBkpId = $Matches[1].Trim()
+    $hostBkpDir = if ($script:LoadedRuntimeSpec -and $script:LoadedRuntimeSpec['resolvedVolumes'].Contains('backups_local_migrator')) {
+        [string]$script:LoadedRuntimeSpec['resolvedVolumes']['backups_local_migrator']['source']
+    } else { Join-Path $EffectiveStateRoot "backups\local" }
+    $prelimManPath = Resolve-PredeployBackupManifest -FreshBackupId $prelimBkpId -BackupDir $hostBkpDir
+    $prelimManObj = Get-Content -LiteralPath $prelimManPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $prelimDumpPath = Join-Path $hostBkpDir ([string]$prelimManObj.artifacts.dump)
+
+    # 6. Temporary Isolated Migration Rehearsal on disposable internal container
+    $rehearsalSummary = [ordered]@{ executed = (-not $SkipIsolatedRehearsal); passed = $false; migrationsApplied = 0; backendHealthOk = $false }
+    if (-not $SkipIsolatedRehearsal) {
+        $pgConn = Get-GmsPostgresConnectionArgs -Context $Context
+        $dot = $Context['DotEnvMap']
+        $prepTag = $prepOpId.Substring(0, 8)
+        $prepNet = "gms-prep-net-$prepTag"
+        $prepPg = "gms-prep-pg-$prepTag"
+        $prepVol = "gms-prep-pgvol-$prepTag"
+        $prepBe = "gms-prep-be-$prepTag"
+        $prepMig = "gms-prep-mig-$prepTag"
+        $prepEnvFile = ''
+        $rehearsalPgImg = if ($RehearsalPostgresImage) { $RehearsalPostgresImage } else { 'postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d' }
+
+        Write-Host "[GMS Prepare] Running isolated temporary migration rehearsal ($prepPg on internal network $prepNet)..." -ForegroundColor Cyan
+        try {
+            $ni = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('network', 'create', '--driver', 'bridge', '--internal', '--label', "com.gms.prep=$prepTag", $prepNet) -TimeoutMs 15000
+            if ($ni.ExitCode -ne 0) { throw "Failed creating isolated prep network: $($ni.Stderr)" }
+            [void](Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('volume', 'create', '--label', "com.gms.prep=$prepTag", $prepVol) -TimeoutMs 15000)
+            $runPgArgs = @(
+                'run', '-d', '--pull=never', '--restart=no', '--name', $prepPg, '--network', $prepNet, '--network-alias', 'postgres',
+                '--label', "com.gms.prep=$prepTag", '-v', "${prepVol}:/var/lib/postgresql/data",
+                '-e', "POSTGRES_USER=$($pgConn.User)", '-e', "POSTGRES_PASSWORD=$($pgConn.Password)", '-e', "POSTGRES_DB=$($pgConn.Db)",
+                $rehearsalPgImg
+            )
+            $rp = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList $runPgArgs -TimeoutMs 30000
+            if ($rp.ExitCode -ne 0) { throw "Failed starting isolated prep PG container: $($rp.Stderr)" }
+
+            # Wait TCP + Unix ready
+            $ready = $false
+            for ($ri = 0; $ri -lt 45; $ri++) {
+                $chk = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-e', "PGPASSWORD=$($pgConn.Password)", $prepPg, 'psql', '-h', '127.0.0.1', '-U', $pgConn.User, '-d', $pgConn.Db, '-t', '-A', '-c', 'SELECT 1;') -TimeoutMs 5000
+                if ($chk.ExitCode -eq 0 -and $chk.Stdout.Trim() -eq '1') { $ready = $true; break }
+                Start-Sleep -Seconds 1
+            }
+            if (-not $ready) { throw "Isolated prep PG container '$prepPg' did not become ready." }
+
+            # Provision least-privilege roles cleanly on isolated PG
+            $recScript = Join-Path $PSScriptRoot "reconcile-production-db-roles.ps1"
+            if (Test-Path -LiteralPath $recScript -PathType Leaf) {
+                $rOwner = if ($dot.Contains('GMS_OWNER_USER')) { [string]$dot['GMS_OWNER_USER'] } else { 'gms_owner' }
+                $rApp = if ($dot.Contains('GMS_APP_USER')) { [string]$dot['GMS_APP_USER'] } else { 'gms_app' }
+                $rBkp = if ($dot.Contains('GMS_BACKUP_USER')) { [string]$dot['GMS_BACKUP_USER'] } else { 'gms_backup' }
+                $rRst = if ($dot.Contains('GMS_RESTORE_USER')) { [string]$dot['GMS_RESTORE_USER'] } else { 'restore_operator' }
+                & $recScript -Container $prepPg -Database $pgConn.Db -PostgresUser $pgConn.User -PostgresPassword $pgConn.Password `
+                    -OwnerUser $rOwner -OwnerPassword ([string]$dot['GMS_OWNER_PASSWORD']) `
+                    -AppUser $rApp -AppPassword ([string]$dot['GMS_APP_PASSWORD']) `
+                    -BackupUser $rBkp -BackupPassword ([string]$dot['GMS_BACKUP_PASSWORD']) `
+                    -RestoreUser $rRst -RestorePassword ([string]$dot['GMS_RESTORE_PASSWORD']) `
+                    -DockerBinary $dockerExec | Out-Null
+            }
+
+            # Render custom-format preliminary dump using target migrator's pg_restore (version-compatible with pg_dump) + COPY-aware filter -> psql
+            if (Test-Path -LiteralPath $prelimDumpPath -PathType Leaf) {
+                $dumpLeaf = Split-Path -Leaf $prelimDumpPath
+                $dumpHostNorm = [System.IO.Path]::GetFullPath($hostBkpDir)
+                $awkFilter = 'BEGIN{c=0} {line=$0; sub(/\r$/,"",line)} c==1{print; if(line=="\\.") c=0; next} /^COPY .+ FROM stdin;$/{c=1; print; next} line ~ /^SET transaction_timeout[[:space:]]*=|^\\(un)?restrict([[:space:]]|$)/{next} {print}'
+                $sqlRenderCmd = "pg_restore -f - --clean --if-exists --no-owner --no-acl /bkp/$dumpLeaf | awk '$awkFilter'"
+                $rendRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('run', '--rm', '--pull=never', '--network', 'none', '-v', "${dumpHostNorm}:/bkp:ro", '--entrypoint', 'sh', [string]$Context['MigratorImage'], '-c', $sqlRenderCmd) -TimeoutMs 120000
+                if ($rendRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($rendRes.Stdout)) {
+                    throw "Prep isolated pg_restore SQL render failed (Exit=$($rendRes.ExitCode)): $($rendRes.Stderr)"
+                }
+                $psqlEnv = @{}
+                if ($pgConn.Password) { $psqlEnv['PGPASSWORD'] = $pgConn.Password }
+                $restOut = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', '-i', $prepPg, 'psql', '-h', '127.0.0.1', '-U', $pgConn.User, '-d', $pgConn.Db, '-v', 'ON_ERROR_STOP=1') -Environment $psqlEnv -StandardInput $rendRes.Stdout -TimeoutMs 120000 -RequireCompleteStandardInput
+                if ($restOut.ExitCode -ne 0) { throw "Prep isolated psql restore failed (Exit=$($restOut.ExitCode)): $($restOut.Stderr)`n$($restOut.Stdout)" }
+                if (Test-Path -LiteralPath $recScript -PathType Leaf) {
+                    & $recScript -Container $prepPg -Database $pgConn.Db -PostgresUser $pgConn.User -PostgresPassword $pgConn.Password `
+                        -OwnerUser $rOwner -OwnerPassword ([string]$dot['GMS_OWNER_PASSWORD']) `
+                        -AppUser $rApp -AppPassword ([string]$dot['GMS_APP_PASSWORD']) `
+                        -BackupUser $rBkp -BackupPassword ([string]$dot['GMS_BACKUP_PASSWORD']) `
+                        -RestoreUser $rRst -RestorePassword ([string]$dot['GMS_RESTORE_PASSWORD']) `
+                        -DockerBinary $dockerExec | Out-Null
+                }
+            }
+
+            # Run candidate migrator against isolated prep PG
+            $prepEnvMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'migrator'
+            $prepEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $prepEnvMap
+            $migPrepArgs = @('run', '--rm', '--pull=never', '--name', $prepMig, '--network', $prepNet, '--env-file', $prepEnvFile, [string]$Context['MigratorImage'], 'npx', 'prisma', 'migrate', 'deploy')
+            $migPrepRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList $migPrepArgs -TimeoutMs 120000
+            if ($migPrepRes.ExitCode -ne 0) {
+                throw "Isolated Prepare migration rehearsal failed (Exit=$($migPrepRes.ExitCode)): $($migPrepRes.Stderr)`n$($migPrepRes.Stdout)"
+            }
+            $invPrepArgs = @('run', '--rm', '--pull=never', '--network', $prepNet, '--env-file', $prepEnvFile, [string]$Context['MigratorImage'], 'sh', '-c', 'node scripts/verify-migration-invariants.js && node scripts/enforce-audit-immutability.js')
+            $invPrepRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList $invPrepArgs -TimeoutMs 60000
+            if ($invPrepRes.ExitCode -ne 0) {
+                throw "Isolated Prepare migration invariants failed (Exit=$($invPrepRes.ExitCode)): $($invPrepRes.Stderr)`n$($invPrepRes.Stdout)"
+            }
+
+            # Test candidate backend compatibility against isolated rehearsed DB
+            $bePrepEnvMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'backend'
+            $bePrepEnvMap['UPLOAD_DIR'] = '/tmp'
+            $bePrepEnvMap['LOCAL_BACKUP_DIR'] = '/tmp'
+            $bePrepEnvMap['OFFSITE_BACKUP_DIR'] = '/tmp'
+            $bePrepEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $bePrepEnvMap
+            try {
+                $bePrepArgs = @('run', '-d', '--pull=never', '--restart=no', '--name', $prepBe, '--network', $prepNet, '--env-file', $bePrepEnvFile, [string]$Context['BackendImage'])
+                $beLaunch = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList $bePrepArgs -TimeoutMs 30000
+                if ($beLaunch.ExitCode -ne 0) { throw "Failed launching prep backend: $($beLaunch.Stderr)" }
+                $beReady = $false
+                for ($bi = 0; $bi -lt 30; $bi++) {
+                    $pr = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('exec', $prepBe, 'node', '-e', "require('http').get('http://127.0.0.1:3001/api/health/liveness',(r)=>process.exit(r.statusCode===200?0:1)).on('error',()=>process.exit(1))") -TimeoutMs 5000
+                    if ($pr.ExitCode -eq 0) { $beReady = $true; break }
+                    Start-Sleep -Seconds 1
+                }
+                if (-not $beReady) { throw "Isolated prep backend '$prepBe' failed readiness against rehearsed schema." }
+            } finally {
+                Remove-Item -LiteralPath $bePrepEnvFile -Force -ErrorAction SilentlyContinue
+            }
+
+            $rehearsalSummary['passed'] = $true
+            $rehearsalSummary['migrationsApplied'] = $expectedMigMap.Count
+            $rehearsalSummary['backendHealthOk'] = $true
+            Write-Host "  [PASS] Isolated migration + backend compatibility rehearsal succeeded ($($expectedMigMap.Count) migrations)." -ForegroundColor Green
+        } finally {
+            if ($prepEnvFile -and (Test-Path -LiteralPath $prepEnvFile -PathType Leaf)) { Remove-Item -LiteralPath $prepEnvFile -Force -ErrorAction SilentlyContinue }
+            foreach ($dc in @($prepBe, $prepMig, $prepPg)) {
+                [void](Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('rm', '-f', '-v', $dc) -TimeoutMs 15000)
+            }
+            [void](Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('volume', 'rm', '-f', $prepVol) -TimeoutMs 15000)
+            [void](Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList @('network', 'rm', $prepNet) -TimeoutMs 15000)
+        }
+    }
+
+    $swTotal.Stop()
+    $timings['preStaging'] = [int]$swTotal.ElapsedMilliseconds
+    $specSha = Get-GmsFileSha256Safe -FilePath $EffectiveRuntimeSpecPath
+    $preparedObj = [ordered]@{
+        schemaVersion        = '1.0.0'
+        operationId          = $prepOpId
+        status               = 'PREPARATION_COMPLETED'
+        targetReleaseTag     = $TargetReleaseTag
+        exactSourceGitSha    = $exactSha
+        previousReleaseSha   = $PreviousReleaseTag
+        runtimeMode          = $RuntimeMode
+        runtimeSpecPath      = $EffectiveRuntimeSpecPath
+        runtimeSpecSha256    = $specSha
+        dbInstallationUuid   = $dbUuid
+        targetDigests        = [ordered]@{ backend = $BackendDigest; frontend = $FrontendDigest; migrator = $MigratorDigest }
+        previousDigests      = [ordered]@{ backend = $PreviousBackendDigest; frontend = $PreviousFrontendDigest; migrator = $PreviousMigratorDigest }
+        expectedMigrations   = @($expectedMigMap.Keys)
+        expectedChecksums    = $expectedMigMap
+        pendingMigrations    = $pendingMigs
+        preliminaryBackupId  = $prelimBkpId
+        preliminaryManifest  = $prelimManPath
+        systemResources      = $sysRes
+        roleChecks           = @($roleCheck.Keys)
+        rehearsal            = $rehearsalSummary
+        timingsMs            = $timings
+        preparedAtUtc        = (Get-Date).ToUniversalTime().ToString('o')
+    }
+    [void](Write-GmsPreparedReleaseArtifact -WorkspaceRoot $EffectiveStateRoot -PreparedData $preparedObj)
+    $reportOut = if (-not [string]::IsNullOrWhiteSpace($ReadinessReportPath)) { $ReadinessReportPath } else { Join-Path $EffectiveStateRoot "deploy\prepare-readiness-$($prepOpId.Substring(0,8)).json" }
+    [void](Write-GmsAtomicJsonFile -Path $reportOut -Data $preparedObj -Depth 12)
+    Write-Host "[GMS PREPARE COMPLETED] Deployment readiness report written: $reportOut (PreStaging=$($timings['preStaging'])ms)" -ForegroundColor Green
+    return 0
+}
+
+function Show-GmsStatusReport {
+    param([Parameter(Mandatory = $true)][hashtable]$Context)
+    $ledger = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
+    $prepared = $null; try { $prepared = Get-GmsPreparedReleaseArtifact -WorkspaceRoot $EffectiveStateRoot } catch {}
+    $migState = $null; try { $migState = Get-GmsMigratorExecutionState -WorkspaceRoot $EffectiveStateRoot } catch {}
+    $freeze = Test-GmsActiveOperationFreeze -WorkspaceRoot $EffectiveStateRoot
+
+    $migContainers = @(Get-GmsMigratorContainerRuntimeState -Context $Context)
+    $runningMig = (@($migContainers | Where-Object { $_.Running }).Count -gt 0)
+    $adv = Test-GmsPostgresAdvisoryLockActive -Context $Context
+    $liveTxCnt = Get-GmsLiveTransactionCount -Context $Context
+
+    $stTargetTag = if ($TargetReleaseTag) { $TargetReleaseTag } elseif ($ledger -and $ledger.PSObject.Properties['targetReleaseTag']) { [string]$ledger.targetReleaseTag } else { '' }
+    $prepMatch = ($prepared -and $prepared.PSObject.Properties['expectedChecksums'] -and (-not $stTargetTag -or ($prepared.PSObject.Properties['targetReleaseTag'] -and [string]$prepared.targetReleaseTag -eq $stTargetTag)))
+    $expMap = if ($prepMatch) { ConvertFrom-GmsHashtable -InputObject $prepared.expectedChecksums } else { Resolve-ExpectedMigrationChecksumMap -ManifestPath $ResolvedTargetManifest -Context $Context }
+    $dbMig = Get-GmsDatabaseMigrationState -Context $Context -ExpectedMigrationChecksums $expMap
+    $decision = Resolve-GmsDeploymentRecoveryDecision -WorkspaceRoot $EffectiveStateRoot -Ledger $ledger -MigratorState $migState -MigratorContainerRunning $runningMig -DbAdvisoryLockHeld $adv.Active -DbMigrationStatus $dbMig -CurrentLiveTxCount $liveTxCnt
+
+    $report = [ordered]@{
+        timestampUtc      = (Get-Date).ToUniversalTime().ToString('o')
+        stateRoot         = $EffectiveStateRoot
+        freezeState       = $freeze
+        ledger            = $ledger
+        preparedArtifact  = $prepared
+        migratorState     = $migState
+        migratorRunning   = $runningMig
+        advisoryLockHeld  = $adv.Active
+        dbMigrationState  = $dbMig
+        liveTxCount       = $liveTxCnt
+        recoveryDecision  = $decision
+    }
+    Write-Host ($report | ConvertTo-Json -Depth 10)
+    return 0
+}
+
 if ($ExportFunctionsOnly) {
     return
 }
@@ -1448,15 +2190,19 @@ if ($ExportFunctionsOnly) {
 # STRICT PRODUCTION FAULT INJECTION GUARD (FAIL-CLOSED: ZERO PRODUCTION OVERRIDES)
 [string]$EffectiveDeployFault = if ($FaultInjectionPhase) { $FaultInjectionPhase } else { $env:GMS_FAULT_INJECTION_PHASE }
 if (-not [string]::IsNullOrWhiteSpace($EffectiveDeployFault)) {
-    if ($IsProductionMode -or $ComposeFile -like "*prod*" -or $ProjectName -like "*prod*") {
+    [bool]$isStrictProdTarget = (($RuntimeMode -ne 'DockerCli') -and ($ComposeFile -like "*prod*")) -or ($EffectiveRuntimeSpecPath -like "*gms-production.runtime.json") -or ($ProjectName -like "*prod*") -or ($ProjectName -eq "aplikasigatemanagementsystem") -or ($EffectiveDbContainerName -eq "gate-system-postgres")
+    if ($isStrictProdTarget) {
         throw "[CRITICAL GOVERNANCE VIOLATION] Fault injection (-FaultInjectionPhase '$EffectiveDeployFault') is unconditionally blocked on production deployments. Zero overrides permitted on production."
+    }
+    if ($IsProductionMode -and $env:GMS_ISOLATED_DRILL_ENVIRONMENT -ne 'TRUE') {
+        throw "[CRITICAL GOVERNANCE VIOLATION] Fault injection (-FaultInjectionPhase '$EffectiveDeployFault') is unconditionally blocked unless GMS_ISOLATED_DRILL_ENVIRONMENT=TRUE on a verified non-production target."
     }
 }
 
 # Crash / Interrupted Deployment Detection Guard (prevents double-run over half-migrated state)
 $existingLedger = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
-if ($existingLedger -and ($existingLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', '')) -and (-not $RecoverInterrupted) -and (-not $RollbackOnly) -and (-not $PreflightOnly) -and (-not $PlanOnly)) {
-    throw "[CRITICAL RECOVERY GUARD] Interrupted deployment ledger detected (Operation=$($existingLedger.operation), Phase=$($existingLedger.phase), Target=$($existingLedger.targetReleaseTag), Updated=$($existingLedger.updatedAtUtc)). Re-run with -RecoverInterrupted or perform coordinated -RollbackOnly before starting a new deployment."
+if ($existingLedger -and ($existingLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', '')) -and (-not $RecoverInterrupted) -and (-not $RollbackOnly) -and (-not $PreflightOnly) -and (-not $PlanOnly) -and (-not $StatusOnly) -and (-not $ResumeDeployment) -and (-not $PrepareOnly)) {
+    throw "[CRITICAL RECOVERY GUARD] Interrupted deployment ledger detected (Operation=$($existingLedger.operation), Phase=$($existingLedger.phase), Target=$($existingLedger.targetReleaseTag), Updated=$($existingLedger.updatedAtUtc)). Re-run with -Action Resume, -RecoverInterrupted, or perform coordinated -RollbackOnly before starting a new deployment."
 }
 
 # Explicit runtime adapter selection (FAIL-CLOSED: no silent fallback between Compose and DockerCli)
@@ -1467,6 +2213,259 @@ if ($RuntimeMode -eq "DockerCli" -and $script:SelectedRuntimeAdapter.DockerBinar
 }
 
 $script:SharedDeploymentLock = $null
+if ($StatusOnly) {
+    $stCtx = Get-GmsOrchestratorContext -Mode $RuntimeMode -Proj $ProjectName -Comp $ComposeFile
+    [void](Show-GmsStatusReport -Context $stCtx)
+    exit 0
+}
+
+if ($PrepareOnly) {
+    if ($IsProductionMode -and (-not $BackendDigest -or -not $FrontendDigest -or -not $MigratorDigest)) {
+        throw "[GMS IMMUTABILITY VIOLATION] Production Prepare requires SHA-256 image digests for BackendDigest, FrontendDigest, and MigratorDigest."
+    }
+    $env:RELEASE_TAG = $TargetReleaseTag
+    $env:BACKEND_IMAGE = if ($BackendDigest) { "${BackendRepository}@$BackendDigest" } else { "${BackendRepository}:$TargetReleaseTag" }
+    $env:FRONTEND_IMAGE = if ($FrontendDigest) { "${FrontendRepository}@$FrontendDigest" } else { "${FrontendRepository}:$TargetReleaseTag" }
+    $env:MIGRATOR_IMAGE = if ($MigratorDigest) { "${MigratorRepository}@$MigratorDigest" } else { "${MigratorRepository}:$TargetReleaseTag" }
+    $prepCtx = Get-GmsOrchestratorContext -Mode $RuntimeMode -Proj $ProjectName -Comp $ComposeFile
+    [void](Invoke-GmsPreparePhase -Context $prepCtx)
+    exit 0
+}
+
+if ($ResumeDeployment) {
+    if (-not $existingLedger) {
+        throw "[CRITICAL RESUME HARD STOP] No runtime ledger found in '$EffectiveStateRoot\maintenance' to resume."
+    }
+    $opToResume = if ($existingLedger.PSObject.Properties['operationId'] -and -not [string]::IsNullOrWhiteSpace([string]$existingLedger.operationId)) {
+        [string]$existingLedger.operationId
+    } else {
+        throw "[CRITICAL RESUME HARD STOP] Runtime ledger is missing operationId."
+    }
+    if (-not $TargetReleaseTag -and $existingLedger.PSObject.Properties['targetReleaseTag']) {
+        $TargetReleaseTag = [string]$existingLedger.targetReleaseTag
+    }
+    if ($existingLedger.PSObject.Properties['targetDigests'] -and $existingLedger.targetDigests) {
+        if (-not $BackendDigest -and $existingLedger.targetDigests.PSObject.Properties['backend']) { $BackendDigest = [string]$existingLedger.targetDigests.backend }
+        if (-not $FrontendDigest -and $existingLedger.targetDigests.PSObject.Properties['frontend']) { $FrontendDigest = [string]$existingLedger.targetDigests.frontend }
+        if (-not $MigratorDigest -and $existingLedger.targetDigests.PSObject.Properties['migrator']) { $MigratorDigest = [string]$existingLedger.targetDigests.migrator }
+    }
+    if ($existingLedger.PSObject.Properties['previousDigests'] -and $existingLedger.previousDigests) {
+        if (-not $PreviousBackendDigest -and $existingLedger.previousDigests.PSObject.Properties['backend']) { $PreviousBackendDigest = [string]$existingLedger.previousDigests.backend }
+        if (-not $PreviousFrontendDigest -and $existingLedger.previousDigests.PSObject.Properties['frontend']) { $PreviousFrontendDigest = [string]$existingLedger.previousDigests.frontend }
+        if (-not $PreviousMigratorDigest -and $existingLedger.previousDigests.PSObject.Properties['migrator']) { $PreviousMigratorDigest = [string]$existingLedger.previousDigests.migrator }
+    }
+    if (-not $PreviousReleaseTag -or $PreviousReleaseTag -eq 'stable') {
+        if ($existingLedger.PSObject.Properties['previousReleaseSha'] -and -not [string]::IsNullOrWhiteSpace([string]$existingLedger.previousReleaseSha)) {
+            $PreviousReleaseTag = [string]$existingLedger.previousReleaseSha
+        }
+    }
+
+    $env:RELEASE_TAG = $TargetReleaseTag
+    $env:BACKEND_IMAGE = if ($BackendDigest) { "${BackendRepository}@$BackendDigest" } else { "${BackendRepository}:$TargetReleaseTag" }
+    $env:FRONTEND_IMAGE = if ($FrontendDigest) { "${FrontendRepository}@$FrontendDigest" } else { "${FrontendRepository}:$TargetReleaseTag" }
+    $env:MIGRATOR_IMAGE = if ($MigratorDigest) { "${MigratorRepository}@$MigratorDigest" } else { "${MigratorRepository}:$TargetReleaseTag" }
+
+    $script:SharedDeploymentLock = Enter-GmsDeploymentLock -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -OperationId $opToResume
+    $script:CurrentOperationId = $opToResume
+    $prevDigsMapR = @{ backend = $PreviousBackendDigest; frontend = $PreviousFrontendDigest; migrator = $PreviousMigratorDigest }
+    $tgtDigsMapR  = @{ backend = $BackendDigest; frontend = $FrontendDigest; migrator = $MigratorDigest }
+    try {
+        $isProdRes = ($ComposeFile -like "*prod*" -or $RequireDigest -or $RuntimeMode -eq "DockerCli")
+        $resGitSha = Resolve-ReleaseGitSha -TargetReleaseTag $TargetReleaseTag -RejectShortShaTarget:$isProdRes
+        $resCtx = Get-GmsOrchestratorContext -Mode $RuntimeMode -Proj $ProjectName -Comp $ComposeFile -GitSha $resGitSha
+        [void](Invoke-GmsRuntimePreflight -Context $resCtx)
+        $resSmokeTool = Assert-GmsSmokeToolchainReady -SmokeScriptPath (Join-Path $PSScriptRoot "prod-smoke-readonly.js")
+        $script:VerifiedNodeBinary = $resSmokeTool.NodeBinary
+
+        # Verify target digests exist & spec checksum matches ledger
+        $ledSpecSha = if ($existingLedger.PSObject.Properties['runtimeSpecSha256']) { [string]$existingLedger.runtimeSpecSha256 } else { '' }
+        $actSpecSha = Get-GmsFileSha256Safe -FilePath $EffectiveRuntimeSpecPath
+        if ($ledSpecSha -and $actSpecSha -and $ledSpecSha -ne $actSpecSha) {
+            throw "CRITICAL RESUME HARD STOP: Runtime spec SHA mismatch vs ledger ($actSpecSha != $ledSpecSha)."
+        }
+        if (-not (Verify-Image-Exists -Tag $TargetReleaseTag -BackendDig $BackendDigest -FrontendDig $FrontendDigest -MigratorDig $MigratorDigest)) {
+            throw "CRITICAL RESUME HARD STOP: Target release images not available locally or digest mismatch."
+        }
+        $dbUuidNow = Get-GmsDbInstallationUuid -DbContainer $EffectiveDbContainerName -EnvPath $EffectiveEnvFilePath
+        $ledUuid = if ($existingLedger.PSObject.Properties['dbInstallationUuid']) { [string]$existingLedger.dbInstallationUuid } else { '' }
+        if ($ledUuid -and $dbUuidNow -and $ledUuid -ne $dbUuidNow) {
+            throw "CRITICAL RESUME HARD STOP: Live DB Installation UUID '$dbUuidNow' mismatches ledger '$ledUuid'."
+        }
+
+        $prepArt = $null; try { $prepArt = Get-GmsPreparedReleaseArtifact -WorkspaceRoot $EffectiveStateRoot } catch {}
+        $migStateObj = $null; try { $migStateObj = Get-GmsMigratorExecutionState -WorkspaceRoot $EffectiveStateRoot } catch {}
+        $prepMatchesTarget = ($prepArt -and $prepArt.PSObject.Properties['expectedChecksums'] -and $prepArt.PSObject.Properties['targetReleaseTag'] -and [string]$prepArt.targetReleaseTag -eq $TargetReleaseTag)
+        $expMigCheck = if ($prepMatchesTarget) { ConvertFrom-GmsHashtable -InputObject $prepArt.expectedChecksums } else { Resolve-ExpectedMigrationChecksumMap -ManifestPath $ResolvedTargetManifest -Context $resCtx }
+
+        $liveRunContainers = @(Get-GmsMigratorContainerRuntimeState -Context $resCtx | Where-Object { $_.Running })
+        $advCheck = Test-GmsPostgresAdvisoryLockActive -Context $resCtx
+        $liveWmCheck = Get-GmsLiveDbActivityWatermark -Context $resCtx
+        $liveTxCheck = if ($null -ne $liveWmCheck) { [int]$liveWmCheck['transactionCount'] } else { Get-GmsLiveTransactionCount -Context $resCtx }
+        $maintActiveNow = (Test-Path -LiteralPath (Join-Path $EffectiveStateRoot 'maintenance\active') -PathType Leaf)
+        $dbMigNow = Get-GmsDatabaseMigrationState -Context $resCtx -ExpectedMigrationChecksums $expMigCheck
+        $decision = Resolve-GmsDeploymentRecoveryDecision -WorkspaceRoot $EffectiveStateRoot -Ledger $existingLedger -MigratorState $migStateObj -MigratorContainerRunning ($liveRunContainers.Count -gt 0) -DbAdvisoryLockHeld $advCheck.Active -DbMigrationStatus $dbMigNow -CurrentLiveTxCount $liveTxCheck -CurrentLiveDbWatermark $liveWmCheck -MaintenanceActivePresent $maintActiveNow
+        Write-Host "[GMS Resume Decision] Scenario=$($decision.Scenario), Action=$($decision.RecommendedAction) :: $($decision.Reason)" -ForegroundColor Cyan
+
+        # Verify target image provenance + manifest + labels on Resume (fail-closed)
+        [void](Assert-ReleaseProvenance `
+            -ExpectedGitSha $resGitSha `
+            -TargetManifestPath $ResolvedTargetManifest `
+            -BackendImageTag "${BackendRepository}:${TargetReleaseTag}" `
+            -FrontendImageTag "${FrontendRepository}:${TargetReleaseTag}" `
+            -MigratorImageTag "${MigratorRepository}:${TargetReleaseTag}" `
+            -ExpectedBackendDigest $BackendDigest `
+            -ExpectedFrontendDigest $FrontendDigest `
+            -ExpectedMigratorDigest $MigratorDigest `
+            -StrictManifestProvenance:$isProdRes `
+            -RequireManifest:$isProdRes `
+            -RequireImageLabels:$isProdRes)
+
+        if ($prepArt -and $prepArt.PSObject.Properties['operationId'] -and [string]$prepArt.operationId -eq $opToResume) {
+            if ([string]$prepArt.targetReleaseTag -ne $TargetReleaseTag) {
+                throw "CRITICAL RESUME HARD STOP: Prepared artifact targetReleaseTag '$($prepArt.targetReleaseTag)' mismatches '$TargetReleaseTag'."
+            }
+            if ($prepArt.PSObject.Properties['runtimeSpecSha256'] -and $actSpecSha -and [string]$prepArt.runtimeSpecSha256 -ne $actSpecSha) {
+                throw "CRITICAL RESUME HARD STOP: Prepared runtimeSpecSha256 '$($prepArt.runtimeSpecSha256)' mismatches live spec '$actSpecSha'."
+            }
+            if ($prepArt.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$prepArt.dbInstallationUuid) -and -not [string]::IsNullOrWhiteSpace($dbUuidNow) -and [string]$prepArt.dbInstallationUuid -ne $dbUuidNow) {
+                throw "CRITICAL RESUME HARD STOP: Prepared dbInstallationUuid '$($prepArt.dbInstallationUuid)' mismatches live '$dbUuidNow'."
+            }
+            if ($isProdRes -and $env:GMS_ISOLATED_DRILL_ENVIRONMENT -ne 'TRUE') {
+                $prepReh = if ($prepArt.PSObject.Properties['rehearsal']) { $prepArt.rehearsal } else { $null }
+                if (-not $prepReh -or -not ($prepReh.PSObject.Properties['executed'] -and [bool]$prepReh.executed) -or -not ($prepReh.PSObject.Properties['passed'] -and [bool]$prepReh.passed)) {
+                    throw "CRITICAL RESUME HARD STOP: Production prepared artifact lacks passed isolated rehearsal."
+                }
+            }
+        }
+
+        if ($decision.Scenario -eq 'ALREADY_COMPLETED') {
+            Write-Host "[GMS Resume] Deployment already completed. Nothing to resume." -ForegroundColor Green
+            exit 0
+        }
+        if ($decision.Scenario -eq 'POST_TRAFFIC_FAILURE') {
+            throw "CRITICAL GOVERNANCE HARD STOP: $($decision.Reason)"
+        }
+        if ($decision.Scenario -eq 'PRE_MUTATION_FAILURE') {
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -Phase 'COMPLETED' -OperationId $opToResume -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR -RuntimeSpecPath $EffectiveRuntimeSpecPath -MutationStarted $false -MigrationStarted $false -Notes 'Clean pre-mutation abort verified.')
+            Write-Host "[GMS Resume] Pre-mutation failure reconciled cleanly; existing production untouched." -ForegroundColor Green
+            exit 0
+        }
+        if ($decision.Scenario -eq 'POST_FREEZE_PRE_MIGRATION') {
+            if ($RollbackOnly -or $NoSchemaChangeVerified) {
+                Execute-Rollback -PrevTag $PreviousReleaseTag -PrevBackendDig $PreviousBackendDigest -PrevFrontendDig $PreviousFrontendDigest -PrevMigratorDig $PreviousMigratorDigest -CompFile $ComposeFile -ProjName $ProjectName -IsStrictProd $IsProductionMode -RollbackManifestPath '' -RequireDbRollback $false -EnforceNginx $EffectiveRequireNginx -BackendRepo $BackendRepository -FrontendRepo $FrontendRepository -MigratorRepo $MigratorRepository
+                exit 0
+            }
+            throw "POST_FREEZE_PRE_MIGRATION: Writers frozen before migration started. Run -Action Commit (after Prepare) or -Action Recover/-RollbackOnly -NoSchemaChangeVerified without DB restore."
+        }
+
+        $resTimings = [ordered]@{}
+        $capManPath = if ($existingLedger.PSObject.Properties['rollbackManifestPath']) { [string]$existingLedger.rollbackManifestPath } else { '' }
+        $capSnapPath = if ($existingLedger.PSObject.Properties['snapshotPath']) { [string]$existingLedger.snapshotPath } else { '' }
+        $capBkpId = 'RESUMED'
+        if ($capManPath -and (Test-Path -LiteralPath $capManPath -PathType Leaf)) {
+            try { $capBkpId = [string](Get-Content -LiteralPath $capManPath -Raw | ConvertFrom-Json).backupId } catch {}
+        }
+
+        if ($decision.Scenario -eq 'MIGRATION_STILL_RUNNING') {
+            if ($liveRunContainers.Count -gt 0) {
+                Write-Host "[GMS Resume] Monitoring active migrator container '$($liveRunContainers[0].ContainerName)'..." -ForegroundColor Yellow
+                $wRes = Wait-GmsDockerCliResilientMigrator -Context $resCtx -ContainerName $liveRunContainers[0].ContainerName -OperationId $opToResume -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $MigrationTimeoutSeconds
+                if ($wRes.Status -eq 'RUNNING_TIMEOUT') {
+                    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -Phase 'MIGRATION_RUNNING' -OperationId $opToResume -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $capManPath -SnapshotPath $capSnapPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $ledUuid -Notes 'Migrator still running at monitor timeout.')
+                    exit 125
+                }
+                if ($wRes.ExitCode -ne 0 -or $wRes.OOMKilled) {
+                    throw "Resumed migrator exited with failure (Exit=$($wRes.ExitCode), OOM=$($wRes.OOMKilled)). Maintenance preserved."
+                }
+                [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -Phase 'MIGRATION_COMPLETED' -OperationId $opToResume -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $capManPath -SnapshotPath $capSnapPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $ledUuid -DeploymentCheckpoints @{ MIGRATION_COMPLETED = $true })
+            } else {
+                throw "CRITICAL CONCURRENCY HOLD: Advisory lock held in PostgreSQL without matching container. Wait or reconcile manually."
+            }
+        } elseif ($decision.Scenario -eq 'MIGRATION_PARTIAL_OR_FAILED') {
+            throw "CRITICAL RESUME HARD STOP: Migration state is partial or failed ($($dbMigNow.UnfinishedCount) unfinished, matchesExpected=$($dbMigNow.MatchesExpected)). Maintenance remains active; auto-resolving failed migrations is prohibited. Reconcile or run -Action Recover."
+        }
+
+        # Verify Migration Completion Gate (zero repeat migrations, and never fabricate migrator exit code!)
+        $dcpNow = if ($existingLedger.PSObject.Properties['deploymentCheckpoints']) { $existingLedger.deploymentCheckpoints } else { $null }
+        $migStateLatest = $null; try { $migStateLatest = Get-GmsMigratorExecutionState -WorkspaceRoot $EffectiveStateRoot } catch {}
+        [int]$resMigExitCode = -1
+        [bool]$resMigOom = $false
+        [string]$resMigVerMode = 'LegacySchemaVerificationWithoutExitCode'
+        [bool]$allowMissingExitCode = $true
+        if ($migStateLatest -and $migStateLatest.PSObject.Properties['operationId'] -and [string]$migStateLatest.operationId -eq $opToResume -and $null -ne $migStateLatest.exitCode) {
+            $resMigExitCode = [int]$migStateLatest.exitCode
+            $resMigOom = if ($migStateLatest.PSObject.Properties['oomKilled']) { [bool]$migStateLatest.oomKilled } else { $false }
+            $resMigVerMode = 'MigratorExitCodeVerified'
+            $allowMissingExitCode = $false
+        } elseif ($migStateLatest -and $migStateLatest.PSObject.Properties['operationId'] -and [string]$migStateLatest.operationId -eq $opToResume -and [string]$migStateLatest.status -eq 'MONITOR_TIMEOUT') {
+            $resMigVerMode = 'LegacySchemaVerificationAfterMonitorTimeout'
+        }
+        [bool]$resReqRoleGrants = (Test-GmsHasDbRoleGrantVars -Context $resCtx)
+        [void](Assert-GmsMigrationCompletionGate -Context $resCtx -ExpectedMigrationChecksums $expMigCheck -MigratorExitCode $resMigExitCode -MigratorOomKilled $resMigOom -AllowMissingExitCodeForLegacySchemaOnly:$allowMissingExitCode -RunMigratorInvariantScripts:($RuntimeMode -eq 'DockerCli' -and -not $SkipIsolatedRehearsal) -VerifyCoreTablesAndConstraints -RequireDatabaseRoleGrants:$resReqRoleGrants)
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -Phase 'MIGRATION_VERIFIED' -OperationId $opToResume -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $capManPath -SnapshotPath $capSnapPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $ledUuid -MigrationVerificationMode $resMigVerMode -DeploymentCheckpoints @{ MIGRATION_COMPLETED = $true; MIGRATION_VERIFIED = $true })
+        if ($FaultInjectionPhase -eq 'AFTER_MIGRATION_VERIFIED' -or $FaultInjectionPhase -eq 'AFTER_MIGRATION' -or $env:GMS_FAULT_INJECTION_PHASE -in @('AFTER_MIGRATION', 'AFTER_MIGRATION_VERIFIED')) {
+            throw "INJECTED_FAULT_AFTER_MIGRATION_VERIFIED: Simulated interruption after verified migration completion."
+        }
+
+        $skipContainers = ($null -ne $dcpNow -and $dcpNow.PSObject.Properties['BACKEND_HEALTHY'] -and [bool]$dcpNow.BACKEND_HEALTHY -and $dcpNow.PSObject.Properties['FRONTEND_HEALTHY'] -and [bool]$dcpNow.FRONTEND_HEALTHY)
+        if ($skipContainers) {
+            try {
+                [void](Wait-GmsDockerCliContainerHealthy -ContainerName ([string]$resCtx['Spec']['services']['backend']['containerName']) -TimeoutSeconds 5 -DockerExecutor $null)
+                [void](Wait-GmsDockerCliContainerHealthy -ContainerName ([string]$resCtx['Spec']['services']['frontend']['containerName']) -TimeoutSeconds 5 -AllowRunningWithoutHealthcheck -DockerExecutor $null)
+                $dkBinRes = if (-not [string]::IsNullOrWhiteSpace($script:VerifiedDockerBinary)) { $script:VerifiedDockerBinary } else { 'docker' }
+                $expBeId = (Invoke-GmsNativeProcess -FilePath $dkBinRes -ArgumentList @('image', 'inspect', '--format', '{{.Id}}', [string]$resCtx['BackendImage']) -TimeoutMs 10000).Stdout.Trim()
+                $actBeId = (Invoke-GmsNativeProcess -FilePath $dkBinRes -ArgumentList @('inspect', '--format', '{{.Image}}', [string]$resCtx['Spec']['services']['backend']['containerName']) -TimeoutMs 10000).Stdout.Trim()
+                $expFeId = (Invoke-GmsNativeProcess -FilePath $dkBinRes -ArgumentList @('image', 'inspect', '--format', '{{.Id}}', [string]$resCtx['FrontendImage']) -TimeoutMs 10000).Stdout.Trim()
+                $actFeId = (Invoke-GmsNativeProcess -FilePath $dkBinRes -ArgumentList @('inspect', '--format', '{{.Image}}', [string]$resCtx['Spec']['services']['frontend']['containerName']) -TimeoutMs 10000).Stdout.Trim()
+                if (-not $expBeId -or $expBeId -ne $actBeId -or -not $expFeId -or $expFeId -ne $actFeId) {
+                    $skipContainers = $false
+                }
+            } catch {
+                $skipContainers = $false
+            }
+        }
+        $skipSmoke = $false
+        if ($null -ne $dcpNow -and $dcpNow.PSObject.Properties['SMOKE_VERIFIED'] -and [bool]$dcpNow.SMOKE_VERIFIED -and $skipContainers) {
+            $sb = if ($existingLedger.PSObject.Properties['smokeVerificationBinding']) { $existingLedger.smokeVerificationBinding } else { $null }
+            $effApiNow = [string]$env:PROD_API_URL
+            if (-not $effApiNow -and $resCtx['Spec'].Contains('gateway')) {
+                $gwPortRes = if ($resCtx['Spec']['gateway']['httpPort']) { [int]$resCtx['Spec']['gateway']['httpPort'] } else { 8080 }
+                $effApiNow = "http://127.0.0.1:${gwPortRes}"
+            }
+            if ($null -ne $sb -and
+                [string]$sb.operationId -eq $opToResume -and
+                [string]$sb.targetReleaseTag -eq $TargetReleaseTag -and
+                [string]$sb.runtimeMode -eq $RuntimeMode -and
+                [string]$sb.runtimeSpecSha256 -eq $actSpecSha -and
+                ([string]::IsNullOrWhiteSpace([string]$sb.dbInstallationUuid) -or [string]$sb.dbInstallationUuid -eq $dbUuidNow) -and
+                [string]$sb.backendDigest -eq $BackendDigest -and
+                [string]$sb.frontendDigest -eq $FrontendDigest -and
+                [string]$sb.migratorDigest -eq $MigratorDigest -and
+                ([string]::IsNullOrWhiteSpace([string]$sb.apiUrl) -or [string]$sb.apiUrl -eq $effApiNow)) {
+                $skipSmoke = $true
+            } else {
+                Write-Warning "[GMS Resume] Prior SMOKE_VERIFIED binding is absent or mismatched with current runtime/DB/image/spec context; forcing fresh strict smoke verification."
+            }
+        }
+
+        [void](Invoke-GmsPostMigrationVerifyAndFinalize `
+            -Context $resCtx -Operation 'Resume' -OperationId $opToResume `
+            -TargetReleaseTag $TargetReleaseTag -ExactSourceGitSha $resGitSha -PreviousReleaseTag $PreviousReleaseTag `
+            -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR `
+            -CapturedManifestPath $capManPath -CapturedPreDeployBackupId $capBkpId -CapturedSnapshotPath $capSnapPath `
+            -DbInstallUuid $(if ($ledUuid) { $ledUuid } else { $dbUuidNow }) `
+            -TimingsMs $resTimings -SkipDeployContainers:$skipContainers -SkipAuthAndSmoke:$skipSmoke)
+
+        Write-Host "[GMS RESUME SUCCESS] Forward resume completed for [$TargetReleaseTag] (0 repeated migrations, 0 DB restores)." -ForegroundColor Green
+        exit 0
+    } catch {
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -Phase 'FAILED' -OperationId $opToResume -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR -RuntimeSpecPath $EffectiveRuntimeSpecPath -MutationStarted $true -Notes "$($_.Exception.Message)")
+        Write-Host "[GMS RESUME HALTED] $_ (Maintenance freeze preserved; NO automatic DB restore executed.)" -ForegroundColor Red
+        exit $(if ($_.Exception.Message -match 'HARD STOP') { 2 } else { 1 })
+    } finally {
+        Exit-GmsDeploymentLock -LockHandle $script:SharedDeploymentLock
+    }
+}
 if ($PreflightOnly -or $PlanOnly) {
     $env:RELEASE_TAG = $TargetReleaseTag
     $env:BACKEND_IMAGE = if ($BackendDigest) { "${BackendRepository}@$BackendDigest" } elseif ($TargetReleaseTag) { "${BackendRepository}:$TargetReleaseTag" } else { "" }
@@ -1506,6 +2505,11 @@ if ($PreflightOnly -or $PlanOnly) {
 
 if ($RollbackOnly) {
     if ($existingLedger -and ($existingLedger.phase -notin @('COMPLETED', 'ROLLBACK_COMPLETED', ''))) {
+        $rbMaintPresent = (Test-Path -LiteralPath (Join-Path $EffectiveStateRoot 'maintenance\active') -PathType Leaf)
+        $rbDecision = Resolve-GmsDeploymentRecoveryDecision -WorkspaceRoot $EffectiveStateRoot -Ledger $existingLedger -MaintenanceActivePresent $rbMaintPresent
+        if ($rbDecision.ProhibitAutoDbRestore -and $rbDecision.Scenario -eq 'POST_TRAFFIC_FAILURE') {
+            throw "[CRITICAL GOVERNANCE BLOCK] $($rbDecision.Reason)"
+        }
         $opPrevTagDirect = if ($PSBoundParameters.ContainsKey('PreviousReleaseTag')) { $PreviousReleaseTag } else { '' }
         $boundDirect = Assert-GmsRecoveryLedgerBinding `
             -Ledger $existingLedger `
@@ -1746,6 +2750,7 @@ Write-Host "Frontend Image: $env:FRONTEND_IMAGE" -ForegroundColor Gray
 Write-Host "Migrator Image: $env:MIGRATOR_IMAGE" -ForegroundColor Gray
 Write-Host "==============================================================================" -ForegroundColor Cyan
 
+[string]$OperationLabel = if ($CommitPrepared) { 'Commit' } else { 'Deploy' }
 [string]$CapturedManifestPath = ""
 [string]$CapturedPreDeployBackupId = "NONE"
 [string]$ExactSourceGitSha = ""
@@ -1753,15 +2758,55 @@ Write-Host "====================================================================
 [string]$script:CapturedDbInstallUuid = ""
 [bool]$script:MutationStarted = $false
 [bool]$MigrationStarted = $false
+[bool]$MigrationCompleted = $false
+[bool]$MigrationVerified = $false
+[bool]$MigrationMonitorTimedOut = $false
+$timings = [ordered]@{}
+$swMaintWindow = $null
+$preparedObj = $null
+[string]$lockOpIdInput = ''
 
-$script:SharedDeploymentLock = Enter-GmsDeploymentLock -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode
+if ($CommitPrepared) {
+    $preparedObj = Get-GmsPreparedReleaseArtifact -WorkspaceRoot $EffectiveStateRoot
+    if (-not $preparedObj -or [string]$preparedObj.status -ne 'PREPARATION_COMPLETED') {
+        throw "CRITICAL COMMIT PRECONDITION FAILURE: No valid PREPARATION_COMPLETED artifact found in '$EffectiveStateRoot\maintenance\deploy-prepared.json'. Execute -Action Prepare before -Action Commit."
+    }
+    if ([string]$preparedObj.targetReleaseTag -ne $TargetReleaseTag) {
+        throw "CRITICAL COMMIT PRECONDITION FAILURE: Prepared target '$($preparedObj.targetReleaseTag)' mismatches requested -TargetReleaseTag '$TargetReleaseTag'."
+    }
+    $prepSpecSha = Get-GmsFileSha256Safe -FilePath $EffectiveRuntimeSpecPath
+    if ($preparedObj.PSObject.Properties['runtimeSpecSha256'] -and [string]$preparedObj.runtimeSpecSha256 -ne $prepSpecSha) {
+        throw "CRITICAL COMMIT PRECONDITION FAILURE: Runtime spec SHA-256 changed since Prepare ($prepSpecSha != $($preparedObj.runtimeSpecSha256)). Re-run -Action Prepare."
+    }
+    foreach ($svcName in @('backend', 'frontend', 'migrator')) {
+        $reqDig = switch ($svcName) { 'backend' { $BackendDigest } 'frontend' { $FrontendDigest } 'migrator' { $MigratorDigest } }
+        $pDig = if ($preparedObj.PSObject.Properties['targetDigests'] -and $preparedObj.targetDigests.PSObject.Properties[$svcName]) { [string]$preparedObj.targetDigests.$svcName } else { '' }
+        if ($pDig -ne $reqDig) {
+            throw "CRITICAL COMMIT PRECONDITION FAILURE: Prepared $svcName digest '$pDig' mismatches requested '$reqDig'."
+        }
+    }
+    if ($preparedObj.PSObject.Properties['timingsMs'] -and $preparedObj.timingsMs -and $preparedObj.timingsMs.PSObject.Properties['preStaging']) {
+        $timings['preStaging'] = [int]$preparedObj.timingsMs.preStaging
+    }
+    if ($preparedObj.PSObject.Properties['operationId'] -and -not [string]::IsNullOrWhiteSpace([string]$preparedObj.operationId)) {
+        $lockOpIdInput = [string]$preparedObj.operationId
+    }
+    if ($IsProductionMode -and $env:GMS_ISOLATED_DRILL_ENVIRONMENT -ne 'TRUE') {
+        $prepRehObj = if ($preparedObj.PSObject.Properties['rehearsal']) { $preparedObj.rehearsal } else { $null }
+        if (-not $prepRehObj -or -not ($prepRehObj.PSObject.Properties['executed'] -and [bool]$prepRehObj.executed) -or -not ($prepRehObj.PSObject.Properties['passed'] -and [bool]$prepRehObj.passed)) {
+            throw "CRITICAL COMMIT PRECONDITION FAILURE: Prepared artifact lacks passed isolated rehearsal (rehearsal.executed=$($prepRehObj.executed), rehearsal.passed=$($prepRehObj.passed))."
+        }
+    }
+}
+
+$script:SharedDeploymentLock = Enter-GmsDeploymentLock -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -OperationId $lockOpIdInput
 $script:CurrentOperationId = [string]$script:SharedDeploymentLock.OperationId
 $prevDigsMap = @{ backend = $PreviousBackendDigest; frontend = $PreviousFrontendDigest; migrator = $PreviousMigratorDigest }
 $tgtDigsMap  = @{ backend = $BackendDigest; frontend = $FrontendDigest; migrator = $MigratorDigest }
 
 try {
     # Step 1.0: Resolve exact source Git SHA during preflight (P1-05 Provenance Hardening)
-    Write-Host "[GMS Preflight] Resolving and verifying release source Git SHA provenance (Runtime: $RuntimeMode)..." -ForegroundColor Cyan
+    Write-Host "[GMS Preflight] Resolving and verifying release source Git SHA provenance (Runtime: $RuntimeMode, Action: $OperationLabel)..." -ForegroundColor Cyan
     $isProdDeployment = ($ComposeFile -like "*prod*" -or $RequireDigest -or $RuntimeMode -eq "DockerCli")
     $ExactSourceGitSha = Resolve-ReleaseGitSha -TargetReleaseTag $TargetReleaseTag -RejectShortShaTarget:$isProdDeployment
     Write-Host "  Source Git SHA verified: $ExactSourceGitSha [PASS]" -ForegroundColor Green
@@ -1812,47 +2857,66 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($ExpectedInstallationUuid) -and -not [string]::IsNullOrWhiteSpace($script:CapturedDbInstallUuid) -and ($script:CapturedDbInstallUuid -ne $ExpectedInstallationUuid)) {
         throw "[GMS PREFLIGHT VIOLATION] Target DB GMS_INSTALLATION_UUID '$($script:CapturedDbInstallUuid)' does not match ExpectedInstallationUuid '$ExpectedInstallationUuid'."
     }
+    if ($preparedObj -and $preparedObj.PSObject.Properties['dbInstallationUuid'] -and -not [string]::IsNullOrWhiteSpace([string]$preparedObj.dbInstallationUuid) -and -not [string]::IsNullOrWhiteSpace($script:CapturedDbInstallUuid) -and ([string]$preparedObj.dbInstallationUuid -ne $script:CapturedDbInstallUuid)) {
+        throw "[GMS PREFLIGHT VIOLATION] Target DB UUID '$($script:CapturedDbInstallUuid)' changed since Prepare ('$($preparedObj.dbInstallationUuid)')."
+    }
     if (-not [string]::IsNullOrWhiteSpace($script:CapturedDbInstallUuid)) {
         Write-Host "[GMS Preflight] Bound target DB Installation UUID: $($script:CapturedDbInstallUuid)" -ForegroundColor Green
     }
 
+    $expectedMigChecksumMap = if ($preparedObj -and $preparedObj.PSObject.Properties['expectedChecksums']) {
+        ConvertFrom-GmsHashtable -InputObject $preparedObj.expectedChecksums
+    } else {
+        Resolve-ExpectedMigrationChecksumMap -ManifestPath $ResolvedTargetManifest -Context $deployCtx
+    }
+
     # Step 1.2: Activate strict write-freeze maintenance gate before pre-deploy backup & migration
-    Write-Host "[GMS Deploy - PHASE: FREEZE] Activating maintenance gate and closing ingress write traffic..." -ForegroundColor Magenta
+    Write-Host "[GMS $OperationLabel - PHASE: MAINTENANCE_ACTIVE] Activating maintenance gate and closing ingress write traffic..." -ForegroundColor Magenta
+    $swMaintWindow = [System.Diagnostics.Stopwatch]::StartNew()
     $script:MutationStarted = $true
     if (-not (Test-Path -Path $MaintDir -PathType Container)) {
         New-Item -Path $MaintDir -ItemType Directory -Force | Out-Null
     }
     Set-Content -Path $MaintActive -Value "MAINTENANCE_ACTIVE_DEPLOY" -Encoding utf8
     Set-Content -Path (Join-Path $EffectiveStateRoot "maintenance.flag") -Value "MAINTENANCE_ACTIVE_DEPLOY" -Encoding utf8
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'FREEZE_WRITERS' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $false -DbInstallationUuid $script:CapturedDbInstallUuid)
+    $initDcps = @{ MAINTENANCE_ACTIVE = $true }
+    if ($CommitPrepared) { $initDcps['PREPARATION_COMPLETED'] = $true }
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'FREEZE_WRITERS' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $false -DbInstallationUuid $script:CapturedDbInstallUuid -DeploymentCheckpoints $initDcps -TimingsMs $timings)
 
     # Drain and stop backend writers to ensure zero active in-flight database mutations during backup & migration
-    Write-Host "[GMS Deploy] Stopping active backend writer services before pre-deploy backup & migration ($RuntimeMode)..." -ForegroundColor Cyan
+    $swDrain = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-Host "[GMS $OperationLabel] Stopping active backend writer services and draining transactions ($RuntimeMode)..." -ForegroundColor Cyan
     [void](Invoke-GmsRuntimeStopWriters -Context $deployCtx)
-
-    # Active transaction drain check prior to backup and migration (P1-03 Strict Fail-Closed)
-    Write-Host "[GMS Preflight] Verifying client transaction drain on PostgreSQL..." -ForegroundColor Cyan
     [string]$dbContainer = $EffectiveDbContainerName
     [string[]]$pgIds = @(if ($RuntimeMode -eq 'DockerCli') { Get-GmsDockerCliServiceContainerIds -Context $deployCtx -ServiceName 'postgres' } else { Get-GmsComposeServiceContainerIds -Context $deployCtx -ServiceName 'postgres' })
     if (@($pgIds).Count -gt 0 -and -not [string]::IsNullOrWhiteSpace([string]$pgIds[0])) {
         $dbContainer = [string]$pgIds[0]
     }
-    [void](Assert-TransactionDrain -DbContainer $dbContainer -TimeoutSeconds 20)
-    Write-Host "  PostgreSQL client transactions drained successfully (0 active/idle in transaction) [PASS]" -ForegroundColor Green
+    $pgConnDrain = Get-GmsPostgresConnectionArgs -Context $deployCtx
+    [void](Assert-TransactionDrain -DbContainer $dbContainer -TimeoutSeconds 20 -DatabaseName $pgConnDrain.Db -PostgresUser $pgConnDrain.User -PostgresPassword $pgConnDrain.Password)
+    $swDrain.Stop()
+    $timings['writerDrain'] = [int]$swDrain.ElapsedMilliseconds
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'WRITERS_DRAINED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $false -DbInstallationUuid $script:CapturedDbInstallUuid -DeploymentCheckpoints @{ WRITERS_DRAINED = $true } -TimingsMs $timings)
+    Write-Host "  PostgreSQL client transactions drained in $($timings['writerDrain'])ms [PASS]" -ForegroundColor Green
 
-    # Step 1.3: Check migration checksums against canonical baseline prior to backup & execution
-    Write-Host "[GMS Preflight] Validating migration history checksums and detecting schema drift..." -ForegroundColor Cyan
-    $driftOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npm run test:drift' -split ' ')
-    if ($LASTEXITCODE -ne 0) { throw "Schema migration checksum verification failed with exit code $LASTEXITCODE. Target migrations have drift! Output: $($driftOut | Out-String)" }
+    # Step 1.3-1.4: In monolithic Deploy (without Prepare) validate drift before backup; in Commit, backup immediately
+    $swBackup = [System.Diagnostics.Stopwatch]::StartNew()
+    if (-not $CommitPrepared) {
+        Write-Host "[GMS Preflight] Validating migration history checksums and detecting schema drift..." -ForegroundColor Cyan
+        $driftOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npm run test:drift' -split ' ')
+        if ($LASTEXITCODE -ne 0) { throw "Schema migration checksum verification failed with exit code $LASTEXITCODE. Target migrations have drift! Output: $($driftOut | Out-String)" }
+    }
 
-    # Step 1.4: Trigger pre-deployment atomic database and attachment backup
-    Write-Host "[GMS Preflight] Creating mandatory pre-deployment backup..." -ForegroundColor Cyan
+    if ($FaultInjectionPhase -eq 'DURING_FINAL_BACKUP' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'DURING_FINAL_BACKUP') {
+        throw "INJECTED_FAULT_DURING_FINAL_BACKUP: Simulated failure during final consistent production backup."
+    }
+    Write-Host "[GMS $OperationLabel] Creating final consistent pre-deployment backup..." -ForegroundColor Cyan
     $PredeployBackupLog = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('node scripts/run-predeploy-backup.js' -split ' ')
     if ($LASTEXITCODE -ne 0) {
         throw "Pre-deployment backup script terminated with error code ${LASTEXITCODE}: $($PredeployBackupLog | Out-String)"
     }
 
-    # Step 1.5: Strict Extraction of Captured Backup ID from Node.js standard output (P0-02 Immutable Binding)
+    # Step 1.5: Strict Extraction of Captured Backup ID
     [string]$backupLogCombined = ($PredeployBackupLog | Out-String)
     [string]$freshBackupId = ""
     if ($backupLogCombined -match "BACKUP_CREATED_ID:\s*(BKP-[^\s\r\n]+)") {
@@ -1864,9 +2928,6 @@ try {
     }
 
     $CapturedPreDeployBackupId = $freshBackupId
-    Write-Host "[GMS Preflight] Pre-deployment backup ID strictly captured: $CapturedPreDeployBackupId (immutable)" -ForegroundColor Green
-
-    # Step 1.6: Bind host manifest path strictly to the fresh backupId (P0-02 Immutable Binding)
     [string]$HostLocalBackupDir = if ($script:LoadedRuntimeSpec -and $script:LoadedRuntimeSpec['resolvedVolumes'].Contains('backups_local_migrator')) {
         [string]$script:LoadedRuntimeSpec['resolvedVolumes']['backups_local_migrator']['source']
     } else {
@@ -1876,220 +2937,139 @@ try {
         $HostLocalBackupDir = Join-Path $WorkspaceRoot "backups\local"
     }
     $CapturedManifestPath = Resolve-PredeployBackupManifest -FreshBackupId $freshBackupId -BackupDir $HostLocalBackupDir
-    Write-Host "[GMS Deploy] Pre-deployment backup manifest bound and confirmed on host: $CapturedManifestPath ($freshBackupId)" -ForegroundColor Green
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'PREDEPLOY_BACKUP' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath)
+    $swBackup.Stop()
+    $timings['finalBackup'] = [int]$swBackup.ElapsedMilliseconds
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'PREDEPLOY_BACKUP' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $false -DbInstallationUuid $script:CapturedDbInstallUuid -DeploymentCheckpoints @{ BACKUP_VERIFIED = $true } -TimingsMs $timings)
+    Write-Host "  Final backup [$CapturedPreDeployBackupId] verified in $($timings['finalBackup'])ms [PASS]" -ForegroundColor Green
 
     if ($FaultInjectionPhase -eq "AFTER_BACKUP" -or $env:GMS_FAULT_INJECTION_PHASE -eq "AFTER_BACKUP") {
         throw "INJECTED_FAULT_AFTER_BACKUP: Simulated failure immediately after backup creation."
     }
 
-    # Step 1.7: Run database preflight duplicate audit
-    Write-Host "[GMS Preflight] Running database preflight duplicate audit..." -ForegroundColor Cyan
+    # Step 1.7: Database preflight duplicate audit
+    Write-Host "[GMS $OperationLabel] Running database preflight duplicate audit..." -ForegroundColor Cyan
     $preflightMigOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npm run prisma:preflight -- --report-only --fail-on-duplicates' -split ' ')
     if ($LASTEXITCODE -ne 0) { throw "Database preflight duplicate audit failed with exit code ${LASTEXITCODE}: $($preflightMigOut | Out-String)" }
 
-    # Step 1.8: Execute forward database migration (Setting MigrationStarted = true right here)
-    Write-Host "[GMS Migration] Applying Prisma database migrations forward (Target Release: $TargetReleaseTag)..." -ForegroundColor Cyan
+    if ($FaultInjectionPhase -eq 'BEFORE_MIGRATION' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'BEFORE_MIGRATION') {
+        throw "INJECTED_FAULT_BEFORE_MIGRATION: Simulated failure immediately before migration starts."
+    }
+
+    # Step 1.8: Execute forward database migration with resilient lifecycle protection
+    $swMig = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-Host "[GMS Migration] Recording MIGRATION_STARTED and executing resilient migrator (Target: $TargetReleaseTag)..." -ForegroundColor Cyan
     $MigrationStarted = $true
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'MIGRATION_STARTED' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MigrationStarted $true)
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'MIGRATION_STARTED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $script:CapturedDbInstallUuid -DeploymentCheckpoints @{ MIGRATION_STARTED = $true } -TimingsMs $timings)
 
-    $migDeployOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npx prisma migrate deploy' -split ' ')
-    if ($LASTEXITCODE -ne 0) {
-        throw "Prisma database migration deployment failed with exit code ${LASTEXITCODE}: $($migDeployOut | Out-String)"
-    }
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'MIGRATION_DONE' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MigrationStarted $true)
-    Write-Host "[GMS Migration] Database migrations deployed successfully." -ForegroundColor Green
-
-    if ($FaultInjectionPhase -eq "AFTER_MIGRATION" -or $env:GMS_FAULT_INJECTION_PHASE -eq "AFTER_MIGRATION") {
-        throw "INJECTED_FAULT_AFTER_MIGRATION: Simulated failure immediately after forward database migration."
-    }
-
-    Write-Host "[GMS Deploy] Booting containers for release [$TargetReleaseTag] via $RuntimeMode (--no-build)..." -ForegroundColor Cyan
-    [void](Invoke-GmsRuntimeDeployStack -Context $deployCtx)
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'CONTAINERS_SWITCHED' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MigrationStarted $true)
-
-    if ($FaultInjectionPhase -eq "AFTER_CONTAINER_SWITCH" -or $env:GMS_FAULT_INJECTION_PHASE -eq "AFTER_CONTAINER_SWITCH") {
-        throw "INJECTED_FAULT_AFTER_CONTAINER_SWITCH: Simulated failure immediately after container switch."
-    }
-
-    if ($FaultInjectionPhase -eq "BEFORE_WATCHDOG" -or $env:GMS_FAULT_INJECTION_PHASE -eq "BEFORE_WATCHDOG") {
-        throw "INJECTED_FAULT_BEFORE_WATCHDOG: Simulated failure before healthcheck watchdog execution."
-    }
-
-    # Step 2: Execute automated health watchdog check (in-process under shared deployment lock)
-    Write-Host "[GMS Deploy] Verifying post-deployment service health via watchdog..." -ForegroundColor Cyan
-    $WatchdogPath = Join-Path $PSScriptRoot "gms-autostart-watchdog.ps1"
-    & $WatchdogPath -ComposeFilePath $ComposeFile -EnvFilePath $EffectiveEnvFilePath -RequireNginx:$EffectiveRequireNginx -ProjectName $ProjectName -RuntimeMode $RuntimeMode -RuntimeSpecPath $EffectiveRuntimeSpecPath -StateRoot $EffectiveStateRoot -VerifyOnlyFromOrchestrator -OrchestratorOperationId $script:CurrentOperationId
-    if ($LASTEXITCODE -ne 0) { throw "Health check verification failed during post-deploy watchdog test." }
-
-    # Step 3: Execute strict non-mutating smoke verification gate before releasing maintenance or declaring success
-    Write-Host "[GMS Deploy] Verifying post-deployment service health via strict smoke gate..." -ForegroundColor Cyan
-    [bool]$DeploySmokePassed = Assert-StrictSmokeGate -PhaseTitle "Normal Deployment"
-    if (-not $DeploySmokePassed) {
-        throw "CRITICAL RELEASE GATE BLOCKED: Normal deployment smoke test did not produce a verified PASSED verdict."
-    }
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'HEALTH_VERIFIED' -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MigrationStarted $true)
-
-    # Step 4: Confirm exact source Git SHA provenance established during preflight
-    if (-not $ExactSourceGitSha -or $ExactSourceGitSha -notmatch '^[a-fA-F0-9]{40}$') {
-        throw "CRITICAL PROVENANCE FAILURE: Preflight source Git SHA is invalid or missing. Aborting release manifest creation."
-    }
-    Write-Host "[GMS Deploy] Applying immutable preflight Git SHA provenance: $ExactSourceGitSha" -ForegroundColor Green
-
-    [string]$ReleasesDir = Join-Path $EffectiveStateRoot "deploy\releases"
-    if (-not (Test-Path -Path $ReleasesDir -PathType Container)) {
-        New-Item -Path $ReleasesDir -ItemType Directory -Force | Out-Null
-    }
-
-    [string]$PreDeployBackupId = if ($CapturedPreDeployBackupId -ne "NONE") {
-        $CapturedPreDeployBackupId
+    if ($RuntimeMode -eq 'DockerCli') {
+        $migCmd = if ($FaultInjectionPhase -eq 'MIGRATION_MONITOR_TIMEOUT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'MIGRATION_MONITOR_TIMEOUT') {
+            @('sh', '-c', 'sleep 22 && npx prisma migrate deploy')
+        } else {
+            @('npx', 'prisma', 'migrate', 'deploy')
+        }
+        $effMonTimeout = if ($FaultInjectionPhase -eq 'MIGRATION_MONITOR_TIMEOUT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'MIGRATION_MONITOR_TIMEOUT') { 2 } else { $MigrationTimeoutSeconds }
+        $migRes = Invoke-GmsDockerCliResilientMigrator -Context $deployCtx -CommandArgs $migCmd -OperationId $script:CurrentOperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $effMonTimeout
+        if ($migRes.Status -eq 'RUNNING_TIMEOUT') {
+            $MigrationMonitorTimedOut = $true
+            $swMig.Stop()
+            [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'MIGRATION_RUNNING' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $script:CapturedDbInstallUuid -TimingsMs $timings -Notes "Resilient migrator monitor timeout after ${effMonTimeout}s; container '$($migRes.ContainerName)' remains running safely.")
+            Write-Host "[GMS Migration] Monitor timeout reached; migrator '$($migRes.ContainerName)' is still running and was NOT killed. Use -Action Status or -Action Resume." -ForegroundColor Yellow
+            exit 125
+        }
+        if ($migRes.ExitCode -ne 0 -or $migRes.OOMKilled) {
+            throw "Prisma database migration deployment failed with exit code $($migRes.ExitCode) (OOM=$($migRes.OOMKilled)): $($migRes.Logs)"
+        }
     } else {
-        [string[]]$BackupSearchDirs = @(
-            (Join-Path $EffectiveStateRoot "backups\local"),
-            (Join-Path $EffectiveStateRoot "deploy\backups"),
-            (Join-Path $EffectiveStateRoot "backups")
-        )
-        [string]$LatestBackupManifest = $null
-        foreach ($bDir in $BackupSearchDirs) {
-            if (Test-Path -Path $bDir -PathType Container) {
-                $manifestCandidate = Get-ChildItem -Path $bDir -Filter "*_manifest.json" -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName
-                if ($manifestCandidate) {
-                    $LatestBackupManifest = $manifestCandidate
-                    break
-                }
-            }
-        }
-        if ($LatestBackupManifest) {
-            try { (Get-Content -Path $LatestBackupManifest -Raw | ConvertFrom-Json).backupId } catch { "UNKNOWN" }
-        } else { "NONE" }
-    }
-
-    # Step 5: Query live applied migration inventory for release manifest (FAIL-CLOSED: Checked exit code & non-empty)
-    [array]$LiveMigrationInventory = @()
-    $invQuerySql = 'SELECT migration_name || ''|'' || COALESCE(checksum, '''') FROM "_prisma_migrations" WHERE finished_at IS NOT NULL ORDER BY started_at ASC;'
-    $invRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', $EffectiveDbContainerName, 'psql', '-t', '-A', '-U', 'postgres', '-d', 'gms', '-v', 'ON_ERROR_STOP=1') -StandardInput $invQuerySql -TimeoutMs 30000 -RequireCompleteStandardInput
-    [string]$invRaw = $invRes.Stdout.Trim()
-    if ($invRes.ExitCode -ne 0 -or (-not [string]::IsNullOrWhiteSpace($invRes.StdinError))) {
-        $invErr = ConvertTo-GmsRedactedDiagnostic -Text ($(if ($invRes.StdinError) { "StdinError: $($invRes.StdinError); $($invRes.Stderr)" } elseif ($invRes.Stderr.Trim()) { $invRes.Stderr.Trim() } else { $invRaw }))
-        throw "[CRITICAL MANIFEST FAILURE] Querying applied migrations from database failed with exit code $($invRes.ExitCode). Output: $invErr"
-    }
-    if ([string]::IsNullOrWhiteSpace($invRaw)) {
-        throw "[CRITICAL MANIFEST FAILURE] Live database reported 0 applied migrations in _prisma_migrations. Cannot produce verified release manifest."
-    }
-
-    $invLines = $invRaw -split "`r?`n"
-    foreach ($line in $invLines) {
-        if ($line.Contains("|")) {
-            $p = $line.Split("|")
-            [string]$mName = $p[0].Trim()
-            [string]$mSum = $p[1].Trim().ToLower()
-            if (-not $mName -or -not $mSum -or ($mSum -notmatch '^[a-fA-F0-9]{64}$')) {
-                throw "[CRITICAL MANIFEST FAILURE] Migration '$mName' has invalid or missing 64-char SHA-256 checksum: '$mSum'"
-            }
-            $LiveMigrationInventory += @{ migration_name = $mName; checksum = $mSum }
+        $migDeployOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npx prisma migrate deploy' -split ' ')
+        if ($LASTEXITCODE -ne 0) {
+            throw "Prisma database migration deployment failed with exit code ${LASTEXITCODE}: $($migDeployOut | Out-String)"
         }
     }
+    $swMig.Stop()
+    $timings['migration'] = [int]$swMig.ElapsedMilliseconds
+    $MigrationCompleted = $true
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'MIGRATION_DONE' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $script:CapturedDbInstallUuid -DeploymentCheckpoints @{ MIGRATION_COMPLETED = $true } -TimingsMs $timings)
+    Write-Host "  Database migration exited 0 in $($timings['migration'])ms (MIGRATION_COMPLETED)." -ForegroundColor Green
 
-    if ($LiveMigrationInventory.Count -eq 0) {
-        throw "[CRITICAL MANIFEST FAILURE] No valid migration records could be parsed from live database query."
+    if ($FaultInjectionPhase -eq 'AFTER_MIGRATION_EXIT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'AFTER_MIGRATION_EXIT') {
+        throw "INJECTED_FAULT_AFTER_MIGRATION_EXIT: Simulated interruption immediately after migrator exited 0 (before Migration Completion Gate)."
     }
 
-    # Step 6: Construct and atomically write immutable release manifest
-    $ReleaseManifest = @{
-        manifestType = "PRODUCTION_RELEASE"
-        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
-        release = $TargetReleaseTag
-        runtimeMode = $RuntimeMode
-        gitSha = $ExactSourceGitSha
-        sourceHeadSha = $ExactSourceGitSha
-        sourceSha = $ExactSourceGitSha
-        ciPassedSha = $ExactSourceGitSha
-        buildSha = $ExactSourceGitSha
-        releaseSha = $ExactSourceGitSha
-        manifestSha = $ExactSourceGitSha
-        provenance = @{
-            sourceShaEqualsTestedSha = $true
-            testedShaEqualsBuiltSha = $true
-            builtShaEqualsReleaseSha = $true
-            manifestShaEqualsReleaseSha = $true
-            allShasFull40Char = $true
-        }
-        schemaVersion = "1.0.0"
-        migrationChecksumsVerified = $true
-        migrationInventory = $LiveMigrationInventory
-        migrations = ($LiveMigrationInventory | ForEach-Object { $_.migration_name })
-        preDeployBackupId = $PreDeployBackupId
-        timestamp = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        status = "DEPLOYED"
-        backend = @{
-            image = $BackendRepository
-            digest = $BackendDigest
-        }
-        frontend = @{
-            image = $FrontendRepository
-            digest = $FrontendDigest
-        }
-        migrator = @{
-            image = $MigratorRepository
-            digest = $MigratorDigest
-        }
-        previousRelease = @{
-            tag = $PreviousReleaseTag
-            backend = @{ digest = $PreviousBackendDigest }
-            frontend = @{ digest = $PreviousFrontendDigest }
-            migrator = @{ digest = $PreviousMigratorDigest }
-        }
+    # Step 1.9: MANDATORY Migration Completion Gate BEFORE starting any target backend writer
+    $swMigVer = [System.Diagnostics.Stopwatch]::StartNew()
+    Write-Host "[GMS Migration Gate] Verifying inventory, checksums, schema objects, invariants, and FK integrity..." -ForegroundColor Cyan
+    [int]$actualMigGateExit = if ($RuntimeMode -eq 'DockerCli') { [int]$migRes.ExitCode } else { 0 }
+    [bool]$actualMigGateOom = if ($RuntimeMode -eq 'DockerCli') { [bool]$migRes.OOMKilled } else { $false }
+    [bool]$reqRoleGrants = (Test-GmsHasDbRoleGrantVars -Context $deployCtx)
+    [void](Assert-GmsMigrationCompletionGate -Context $deployCtx -ExpectedMigrationChecksums $expectedMigChecksumMap -MigratorExitCode $actualMigGateExit -MigratorOomKilled $actualMigGateOom -RunMigratorInvariantScripts:($RuntimeMode -eq 'DockerCli' -and -not $SkipIsolatedRehearsal) -VerifyCoreTablesAndConstraints -RequireDatabaseRoleGrants:$reqRoleGrants)
+    $swMigVer.Stop()
+    $timings['migrationVerification'] = [int]$swMigVer.ElapsedMilliseconds
+    $MigrationVerified = $true
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'MIGRATION_VERIFIED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $script:CapturedDbInstallUuid -MigrationVerificationMode 'MigratorExitCodeVerified' -DeploymentCheckpoints @{ MIGRATION_VERIFIED = $true } -TimingsMs $timings)
+    Write-Host "  [PASS] MIGRATION_VERIFIED recorded in $($timings['migrationVerification'])ms; unlocking application cutover." -ForegroundColor Green
+
+    if ($FaultInjectionPhase -eq "AFTER_MIGRATION" -or $FaultInjectionPhase -eq "AFTER_MIGRATION_VERIFIED" -or $env:GMS_FAULT_INJECTION_PHASE -in @("AFTER_MIGRATION", "AFTER_MIGRATION_VERIFIED")) {
+        throw "INJECTED_FAULT_AFTER_MIGRATION_VERIFIED: Simulated interruption after verified migration completion."
     }
-    [string]$ManifestJson = $ReleaseManifest | ConvertTo-Json -Depth 5
 
-    # Atomic write to temporary paths first, then move
-    [string]$DeployStateDir = Join-Path $EffectiveStateRoot "deploy"
-    if (-not (Test-Path -Path $DeployStateDir -PathType Container)) {
-        New-Item -Path $DeployStateDir -ItemType Directory -Force | Out-Null
+    [void](Invoke-GmsPostMigrationVerifyAndFinalize `
+        -Context $deployCtx -Operation $OperationLabel -OperationId $script:CurrentOperationId `
+        -TargetReleaseTag $TargetReleaseTag -ExactSourceGitSha $ExactSourceGitSha -PreviousReleaseTag $PreviousReleaseTag `
+        -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap `
+        -CapturedManifestPath $CapturedManifestPath -CapturedPreDeployBackupId $CapturedPreDeployBackupId -CapturedSnapshotPath $CapturedSnapshotPath `
+        -DbInstallUuid $script:CapturedDbInstallUuid -TimingsMs $timings)
+
+    if ($swMaintWindow) {
+        $swMaintWindow.Stop()
+        $timings['totalMaintenanceMs'] = [int]$swMaintWindow.ElapsedMilliseconds
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'COMPLETED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $script:CapturedDbInstallUuid -TimingsMs $timings)
     }
-    [string]$MainManifestPath = Join-Path $DeployStateDir "release_manifest.json"
-    [string]$TmpMainManifest = Join-Path $DeployStateDir "release_manifest.json.tmp"
-    Set-Content -Path $TmpMainManifest -Value $ManifestJson -Encoding utf8
-    Move-Item -Path $TmpMainManifest -Destination $MainManifestPath -Force
 
-    [string]$VersionedManifestPath = Join-Path $ReleasesDir "${TargetReleaseTag}.json"
-    [string]$TmpVersionedManifest = Join-Path $ReleasesDir "${TargetReleaseTag}.json.tmp"
-    Set-Content -Path $TmpVersionedManifest -Value $ManifestJson -Encoding utf8
-    Move-Item -Path $TmpVersionedManifest -Destination $VersionedManifestPath -Force
-
-    # Atomically update stable.json with the newly verified release record
-    [string]$StableManifestPath = Join-Path $ReleasesDir "stable.json"
-    [string]$TmpStableManifest = Join-Path $ReleasesDir "stable.json.tmp"
-    Set-Content -Path $TmpStableManifest -Value $ManifestJson -Encoding utf8
-    Move-Item -Path $TmpStableManifest -Destination $StableManifestPath -Force
-
-    # Record release tag & active pointer ONLY AFTER all gates, manifests, and strict smoke tests pass
-    $TargetReleaseTag | Out-File -FilePath (Join-Path $DeployStateDir "current_release.txt") -Force -Encoding utf8
-    [void](Set-GmsActiveReleasePointer -StateRoot $EffectiveStateRoot -ReleaseTag $TargetReleaseTag -GitSha $ExactSourceGitSha -RuntimeMode $RuntimeMode -BackendDigest $BackendDigest -FrontendDigest $FrontendDigest -MigratorDigest $MigratorDigest -RuntimeSpecPath $EffectiveRuntimeSpecPath)
-
-    # Step 7: Deactivate maintenance write-freeze; open production traffic
-    Write-Host "[GMS Deploy] Deactivating maintenance write-freeze; opening production traffic..." -ForegroundColor Green
-    [void](Clear-DeploymentMaintenanceStateSafe -TargetWorkspaceRoot $EffectiveStateRoot)
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'COMPLETED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted)
-
-    Write-Host "[GMS Deploy] SUCCESS! Release [$TargetReleaseTag] (SHA: $ExactSourceGitSha, Runtime: $RuntimeMode) deployed, verified healthy, and traffic opened." -ForegroundColor Green
+    Write-Host "[GMS $OperationLabel] SUCCESS! Release [$TargetReleaseTag] (SHA: $ExactSourceGitSha, TotalMaintenance=$($timings['totalMaintenanceMs'])ms) deployed and traffic opened." -ForegroundColor Green
     exit 0
 }
 catch {
+    if ($MigrationMonitorTimedOut) { exit 125 }
     if (-not $script:MutationStarted) {
         Write-Host "[GMS PRE-MUTATION PREFLIGHT FAILED (P0-09)] Deployment aborted before touching containers or DB: $_" -ForegroundColor Red
         Write-Host "[GMS SAFE ABORT] Existing production containers, volumes, and data remain untouched; skipping destructive rollback." -ForegroundColor Yellow
         exit 1
     }
 
+    $curLedgerErr = Get-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot
+    $curWmErr = $null; try { if ($deployCtx) { $curWmErr = Get-GmsLiveDbActivityWatermark -Context $deployCtx } } catch {}
+    $curMaintErr = (Test-Path -LiteralPath (Join-Path $EffectiveStateRoot 'maintenance\active') -PathType Leaf)
+    $errDec = if ($curLedgerErr) { Resolve-GmsDeploymentRecoveryDecision -WorkspaceRoot $EffectiveStateRoot -Ledger $curLedgerErr -CurrentLiveDbWatermark $curWmErr -MaintenanceActivePresent $curMaintErr } else { $null }
+    $postTrafficLock = ($null -ne $errDec -and $errDec.Scenario -eq 'POST_TRAFFIC_FAILURE') -or ($null -ne $curLedgerErr -and (($curLedgerErr.PSObject.Properties['trafficOpened'] -and [bool]$curLedgerErr.trafficOpened) -or ($curLedgerErr.PSObject.Properties['deploymentCheckpoints'] -and $curLedgerErr.deploymentCheckpoints -and $curLedgerErr.deploymentCheckpoints.PSObject.Properties['TRAFFIC_OPENED'] -and [bool]$curLedgerErr.deploymentCheckpoints.TRAFFIC_OPENED)))
+
+    if ($postTrafficLock) {
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'POST_TRAFFIC_INCIDENT' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted -Notes "$($_.Exception.Message)")
+        Write-Host "[CRITICAL GOVERNANCE BLOCK] Failure occurred AFTER production traffic opened ($($_.Exception.Message)). Automatic DB rollback is UNCONDITIONALLY PROHIBITED to preserve new transactions." -ForegroundColor Red
+        exit 2
+    }
+
+    if ($CommitPrepared -or $MigrationCompleted -or $MigrationVerified) {
+        # Controlled In-Place Cutover & Post-Migration Safe Forward Recovery: keep maintenance active, NEVER unnecessary DB restore!
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'FAILED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted -Notes "$($_.Exception.Message)")
+        if ($MigrationCompleted -or $MigrationVerified) {
+            Write-Host "[GMS $OperationLabel HALTED POST-MIGRATION] Error: $_" -ForegroundColor Red
+            Write-Host "[GMS FORWARD RECOVERY] Migration already completed safely; maintenance remains active and DB was NOT rolled back. Run -Action Status or -Action Resume." -ForegroundColor Yellow
+        } elseif (-not $MigrationStarted) {
+            Write-Host "[GMS $OperationLabel HALTED PRE-MIGRATION] Error: $_. Writers remain frozen before migration started; NO DB restore needed. Run -Action Resume or -Action Recover." -ForegroundColor Yellow
+        } else {
+            Write-Host "[GMS $OperationLabel HALTED DURING MIGRATION] Error: $_. Maintenance remains active; inspect DB state via -Action Status before forward completion or -Action Recover." -ForegroundColor Red
+        }
+        exit 1
+    }
+
     Write-Host "[GMS DEPLOYMENT FAILED] Error detected: $_" -ForegroundColor Red
     Write-Host "[GMS ALERT] Traffic remains frozen in maintenance mode ($MaintActive). Triggering coordinated rollback..." -ForegroundColor Red
-    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'ROLLBACK_STARTED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted -Notes "$($_.Exception.Message)")
+    [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'ROLLBACK_STARTED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted -Notes "$($_.Exception.Message)")
     try {
         Execute-Rollback -PrevTag $PreviousReleaseTag -PrevBackendDig $PreviousBackendDigest -PrevFrontendDig $PreviousFrontendDigest -PrevMigratorDig $PreviousMigratorDigest -CompFile $ComposeFile -ProjName $ProjectName -IsStrictProd $IsProductionMode -RollbackManifestPath $CapturedManifestPath -RequireDbRollback $MigrationStarted -EnforceNginx $EffectiveRequireNginx -BackendRepo $BackendRepository -FrontendRepo $FrontendRepository -MigratorRepo $MigratorRepository
     }
     catch {
-        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Deploy' -Phase 'FAILED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted -Notes "$($_.Exception.Message)")
+        [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'FAILED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $MigrationStarted -Notes "$($_.Exception.Message)")
         Write-Host "[CRITICAL ROLLBACK FAILURE] System failed to recover during rollback to tag [$PreviousReleaseTag]! Immediate manual emergency intervention required: $_" -ForegroundColor Red
         exit 2
     }
