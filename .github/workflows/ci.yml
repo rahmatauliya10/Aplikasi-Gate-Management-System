@@ -556,6 +556,19 @@ jobs:
           set -Eeuo pipefail
           node scripts/test-prod-smoke.js
 
+      - name: Pull Approved Digest-Pinned Test Images (CI Pre-Test Setup)
+        run: |
+          set -Eeuo pipefail
+          for img in \
+            "postgres@sha256:d8b7ec839863b06e7767043b78fe457abac4a467d515669f33db72fa6a232f0d" \
+            "postgres@sha256:526f86d93c6ea08fd3f1fe5605650cacc781b2c6013169a0ad8f42c7d3d84f32" \
+            "nginx@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8" \
+            "node@sha256:2dcba0c1231f6aeb65339ab6c76a46f4c1e5f697de5a48243abdcbf50edbc498" \
+            "registry@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373" \
+            "postgres:15-alpine"; do
+            docker pull "$img"
+          done
+
       - name: Execute Target Guard Policy & Integration Suite (P1-04)
         run: |
           set -Eeuo pipefail
