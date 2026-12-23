@@ -147,6 +147,182 @@ try {
         $smokeResolved.CorsOrigin -eq 'http://10.13.19.100:8080'
     ) -Detail "Api=$($smokeResolved.ApiUrl) Cors=$($smokeResolved.CorsOrigin)"
 
+    # --- 1B. Deterministic Legacy Staging & Config Failure-Injection (Deploy-GmsComposeServices) ---
+    function New-GmsSimComposeDockerEngine {
+        param(
+            [hashtable]$Containers,
+            [string]$InjectFailStage = '',
+            [string]$InjectFailTarget = ''
+        )
+        $calls = New-Object System.Collections.Generic.List[string]
+        $exec = {
+            param([string[]]$CmdArgs)
+            $callLine = ($CmdArgs -join ' ')
+            $calls.Add($callLine)
+            $cmd = if ($CmdArgs.Count -gt 0) { $CmdArgs[0] } else { '' }
+            if ($cmd -eq 'context' -or $cmd -eq 'info') { $global:LASTEXITCODE = 0; return 'ok' }
+            if ($cmd -eq 'image' -and $CmdArgs.Count -ge 2 -and $CmdArgs[1] -eq 'inspect') { $global:LASTEXITCODE = 0; return 'sha256:simimg' }
+            if ($cmd -eq 'volume' -and $CmdArgs.Count -ge 2 -and $CmdArgs[1] -eq 'inspect') { $global:LASTEXITCODE = 0; return '{}' }
+            if ($cmd -eq 'network' -and $CmdArgs.Count -ge 2 -and $CmdArgs[1] -eq 'ls') { $global:LASTEXITCODE = 0; return 'net1' }
+            if ($cmd -eq 'network' -and $CmdArgs.Count -ge 2 -and $CmdArgs[1] -eq 'inspect') {
+                $nk = $CmdArgs[-1]
+                $isInt = ($nk -like '*_db-net')
+                $global:LASTEXITCODE = 0
+                return (@{ Name = $nk; Driver = 'bridge'; Internal = $isInt } | ConvertTo-Json -Compress)
+            }
+            if ($cmd -eq 'port') { $global:LASTEXITCODE = 0; return '' }
+            if ($cmd -eq 'compose') {
+                if ($CmdArgs -contains 'config') {
+                    if ($InjectFailStage -eq 'compose_config') { $global:LASTEXITCODE = 1; return 'injected config error' }
+                    $global:LASTEXITCODE = 0; return ''
+                }
+                if ($CmdArgs -contains 'up') {
+                    if ($InjectFailStage -eq 'compose_up') {
+                        # Create partial backend container blocking fallback name before failing!
+                        $beNm = @($Containers.Keys | Where-Object { $_ -like '*-backend' })[0]
+                        if ($beNm) {
+                            $Containers[$beNm] = @{ Name = $beNm; Id = 'partial-new-be'; Status = 'created'; Restart = 'unless-stopped'; Labels = @{ 'com.gms.project' = 'aplikasigatemanagementsystem'; 'com.gms.service' = 'backend'; 'com.docker.compose.project' = 'aplikasigatemanagementsystem'; 'com.docker.compose.service' = 'backend' }; Mounts = @() }
+                        }
+                        $global:LASTEXITCODE = 1; return 'injected compose up error'
+                    }
+                    $global:LASTEXITCODE = 0; return 'up ok'
+                }
+            }
+            if ($cmd -eq 'ps') {
+                $filterArg = ''
+                for ($fi = 0; $fi -lt $CmdArgs.Count - 1; $fi++) { if ($CmdArgs[$fi] -eq '-f') { $filterArg = $CmdArgs[$fi + 1] } }
+                if ($filterArg -match 'name=\^/(.+)\$$') {
+                    $qName = $Matches[1]
+                    $global:LASTEXITCODE = 0
+                    if ($Containers.ContainsKey($qName)) { return [string]$Containers[$qName].Id }
+                    return ''
+                }
+                $global:LASTEXITCODE = 0; return ''
+            }
+            if ($cmd -eq 'inspect') {
+                $fmt = ''
+                for ($ii = 0; $ii -lt $CmdArgs.Count - 1; $ii++) { if ($CmdArgs[$ii] -eq '--format') { $fmt = $CmdArgs[$ii + 1] } }
+                $target = $CmdArgs[-1]
+                if (-not $Containers.ContainsKey($target)) { $global:LASTEXITCODE = 1; return "No such object: $target" }
+                $c = $Containers[$target]
+                $global:LASTEXITCODE = 0
+                if ($fmt -eq '{{.Id}}') { return [string]$c.Id }
+                if ($fmt -eq '{{.State.Status}}') { return [string]$c.Status }
+                if ($fmt -eq '{{json .Config.Labels}}') { return ($c.Labels | ConvertTo-Json -Compress) }
+                if ($fmt -eq '{{json .Config.Mounts}}' -or $fmt -eq '{{json .Mounts}}') { return (ConvertTo-Json @($c.Mounts) -Compress) }
+                if ($fmt -like '*State.Health*') { return 'healthy' }
+                $full = @{
+                    Id = $c.Id; Name = "/$($c.Name)"
+                    State = @{ Status = $c.Status; Health = @{ Status = 'healthy' } }
+                    Config = @{ Labels = $c.Labels }
+                    HostConfig = @{ RestartPolicy = @{ Name = $c.Restart; MaximumRetryCount = 0 } }
+                    Mounts = @($c.Mounts)
+                }
+                return ($full | ConvertTo-Json -Depth 6 -Compress)
+            }
+            if ($cmd -eq 'update') {
+                $target = $CmdArgs[-1]
+                $rst = @($CmdArgs | Where-Object { $_ -like '--restart=*' })[0]
+                if ($InjectFailStage -eq 'update' -and (-not $InjectFailTarget -or $target -eq $InjectFailTarget)) { $global:LASTEXITCODE = 1; return 'injected update error' }
+                if ($Containers.ContainsKey($target) -and $rst) { $Containers[$target].Restart = $rst.Substring(10) }
+                $global:LASTEXITCODE = 0; return $target
+            }
+            if ($cmd -eq 'stop') {
+                $target = $CmdArgs[-1]
+                if ($InjectFailStage -eq 'stop' -and (-not $InjectFailTarget -or $target -eq $InjectFailTarget)) { $global:LASTEXITCODE = 1; return 'injected stop error' }
+                if ($Containers.ContainsKey($target)) { $Containers[$target].Status = 'exited' }
+                $global:LASTEXITCODE = 0; return $target
+            }
+            if ($cmd -eq 'start') {
+                $target = $CmdArgs[-1]
+                if ($Containers.ContainsKey($target)) { $Containers[$target].Status = 'running' }
+                $global:LASTEXITCODE = 0; return $target
+            }
+            if ($cmd -eq 'rename') {
+                $src = $CmdArgs[-2]; $dst = $CmdArgs[-1]
+                if ($InjectFailStage -eq 'rename' -and (-not $InjectFailTarget -or $src -eq $InjectFailTarget)) { $global:LASTEXITCODE = 1; return 'injected rename error' }
+                if (-not $Containers.ContainsKey($src)) { $global:LASTEXITCODE = 1; return "missing $src" }
+                $obj = $Containers[$src]; $obj.Name = $dst; $Containers.Remove($src); $Containers[$dst] = $obj
+                $global:LASTEXITCODE = 0; return ''
+            }
+            if ($cmd -eq 'rm') {
+                $target = $CmdArgs[-1]
+                [void]$Containers.Remove($target)
+                $global:LASTEXITCODE = 0; return $target
+            }
+            $global:LASTEXITCODE = 0; return ''
+        }.GetNewClosure()
+        return @{ Executor = $exec; Calls = $calls }
+    }
+
+    function New-GmsSimBaseContainers {
+        param([bool]$BackendRunning = $true, [string]$BackendRestart = 'unless-stopped')
+        $pgMounts = @(
+            @{ Type = 'volume'; Name = 'aplikasigatemanagementsystem_pgdata'; Destination = '/var/lib/postgresql/data' },
+            @{ Type = 'bind'; Source = 'D:\GMS-Production\postgres-init\01-init-least-privilege-roles.sh'; Destination = '/docker-entrypoint-initdb.d/01-init-least-privilege-roles.sh' }
+        )
+        return @{
+            'gate-system-postgres' = @{ Name = 'gate-system-postgres'; Id = 'pg-id-1'; Status = 'running'; Restart = 'unless-stopped'; Labels = @{ 'com.docker.compose.project' = 'aplikasigatemanagementsystem'; 'com.docker.compose.service' = 'postgres' }; Mounts = $pgMounts }
+            'gate-system-nginx'    = @{ Name = 'gate-system-nginx'; Id = 'ng-id-1'; Status = 'running'; Restart = 'unless-stopped'; Labels = @{ 'com.docker.compose.project' = 'aplikasigatemanagementsystem'; 'com.docker.compose.service' = 'nginx-proxy' }; Mounts = @() }
+            'gate-system-backend'  = @{ Name = 'gate-system-backend'; Id = 'be-id-1'; Status = $(if ($BackendRunning) { 'running' } else { 'exited' }); Restart = $BackendRestart; Labels = @{ 'com.gms.project' = 'aplikasigatemanagementsystem'; 'com.gms.service' = 'backend' }; Mounts = @() }
+            'gate-system-frontend' = @{ Name = 'gate-system-frontend'; Id = 'fe-id-1'; Status = 'running'; Restart = 'unless-stopped'; Labels = @{ 'com.gms.project' = 'aplikasigatemanagementsystem'; 'com.gms.service' = 'frontend' }; Mounts = @() }
+        }
+    }
+
+    # Modify unitSpec nginx requirement false so simulated host test needs no nginx exec reload mock
+    $simSpec = @{}
+    foreach ($sk in $unitSpec.Keys) { $simSpec[$sk] = $unitSpec[$sk] }
+    $simGw = @{}; foreach ($gk in $unitSpec['gateway'].Keys) { $simGw[$gk] = $unitSpec['gateway'][$gk] }; $simGw['requireNginx'] = $false
+    $simSpec['gateway'] = $simGw
+
+    # 1f. Config validation failure BEFORE any container stop/rename
+    $simC1 = New-GmsSimBaseContainers
+    $eng1 = New-GmsSimComposeDockerEngine -Containers $simC1 -InjectFailStage 'compose_config'
+    $simCtx1 = $unitCtx.Clone(); $simCtx1['Spec'] = $simSpec; $simCtx1['DockerExecutor'] = $eng1.Executor
+    $threw1f = $false; try { [void](Deploy-GmsComposeServices -Context $simCtx1) } catch { $threw1f = $true }
+    $mutCalls1f = @($eng1.Calls | Where-Object { $_ -match '^(update|stop|rename|rm)\s' -or $_ -match '^compose .* up ' })
+    $leftJson1f = @(Get-ChildItem -LiteralPath (Join-Path $WorkRoot 'maintenance/compose') -Filter 'gms-compose-*.json' -ErrorAction SilentlyContinue)
+    Assert-Eq -Name '1f. Compose config failure aborts before mutating any container and cleans transient files' -Condition (
+        $threw1f -and $mutCalls1f.Count -eq 0 -and $simC1['gate-system-backend'].Status -eq 'running' -and $simC1['gate-system-frontend'].Status -eq 'running' -and $leftJson1f.Count -eq 0
+    )
+
+    # 1g. Mid-staging stop failure on frontend rolls back staged backend deterministically
+    $simC2 = New-GmsSimBaseContainers
+    $eng2 = New-GmsSimComposeDockerEngine -Containers $simC2 -InjectFailStage 'stop' -InjectFailTarget 'gate-system-frontend'
+    $simCtx2 = $unitCtx.Clone(); $simCtx2['Spec'] = $simSpec; $simCtx2['DockerExecutor'] = $eng2.Executor
+    $threw1g = $false; try { [void](Deploy-GmsComposeServices -Context $simCtx2) } catch { $threw1g = $true }
+    $legacy2 = @($simC2.Keys | Where-Object { $_ -like '*-legacy-*' })
+    Assert-Eq -Name '1g. Mid-staging stop failure on frontend restores staged backend and frontend cleanly without legacy leftovers' -Condition (
+        $threw1g -and $legacy2.Count -eq 0 -and
+        $simC2.ContainsKey('gate-system-backend') -and $simC2['gate-system-backend'].Status -eq 'running' -and $simC2['gate-system-backend'].Restart -eq 'unless-stopped' -and
+        $simC2.ContainsKey('gate-system-frontend') -and $simC2['gate-system-frontend'].Status -eq 'running' -and $simC2['gate-system-frontend'].Restart -eq 'unless-stopped'
+    )
+
+    # 1h. Mid-staging rename failure on frontend never deletes frontend and restores both writers
+    $simC3 = New-GmsSimBaseContainers
+    $eng3 = New-GmsSimComposeDockerEngine -Containers $simC3 -InjectFailStage 'rename' -InjectFailTarget 'gate-system-frontend'
+    $simCtx3 = $unitCtx.Clone(); $simCtx3['Spec'] = $simSpec; $simCtx3['DockerExecutor'] = $eng3.Executor
+    $threw1h = $false; try { [void](Deploy-GmsComposeServices -Context $simCtx3) } catch { $threw1h = $true }
+    $rmFeCalls3 = @($eng3.Calls | Where-Object { $_ -match '^rm .*gate-system-frontend' })
+    $legacy3 = @($simC3.Keys | Where-Object { $_ -like '*-legacy-*' })
+    Assert-Eq -Name '1h. Mid-staging rename failure never deletes unrenamed frontend and restores running state + restart policy' -Condition (
+        $threw1h -and $rmFeCalls3.Count -eq 0 -and $legacy3.Count -eq 0 -and
+        $simC3['gate-system-backend'].Id -eq 'be-id-1' -and $simC3['gate-system-backend'].Status -eq 'running' -and
+        $simC3['gate-system-frontend'].Id -eq 'fe-id-1' -and $simC3['gate-system-frontend'].Status -eq 'running' -and $simC3['gate-system-frontend'].Restart -eq 'unless-stopped'
+    )
+
+    # 1i. Frozen stopped backend (WasRunning=false, Restart=no) stays stopped after compose up failure
+    $simC4 = New-GmsSimBaseContainers -BackendRunning $false -BackendRestart 'no'
+    $eng4 = New-GmsSimComposeDockerEngine -Containers $simC4 -InjectFailStage 'compose_up'
+    $simCtx4 = $unitCtx.Clone(); $simCtx4['Spec'] = $simSpec; $simCtx4['DockerExecutor'] = $eng4.Executor
+    $threw1i = $false; try { [void](Deploy-GmsComposeServices -Context $simCtx4) } catch { $threw1i = $true }
+    $legacy4 = @($simC4.Keys | Where-Object { $_ -like '*-legacy-*' })
+    Assert-Eq -Name '1i. Frozen stopped writer (WasRunning=false, restart=no) is restored stopped without restarting on compose up failure' -Condition (
+        $threw1i -and $legacy4.Count -eq 0 -and
+        $simC4['gate-system-backend'].Id -eq 'be-id-1' -and $simC4['gate-system-backend'].Status -eq 'exited' -and $simC4['gate-system-backend'].Restart -eq 'no' -and
+        $simC4['gate-system-frontend'].Id -eq 'fe-id-1' -and $simC4['gate-system-frontend'].Status -eq 'running' -and $simC4['gate-system-frontend'].Restart -eq 'unless-stopped'
+    )
+
     # --- 2. Live Docker Integration (`-WithLiveDocker`) ---
     if ($WithLiveDocker) {
         Write-Host "`n--- Running Live Isolated Compose Grouping Rehearsal on Local Docker ---" -ForegroundColor Cyan
@@ -517,6 +693,38 @@ ON CONFLICT (id) DO NOTHING;
             try { [void](Assert-GmsContainerOwnership -Context $labCtx -ContainerName $foreignName) } catch { $foreignThrew = ($_.Exception.Message -match 'CRITICAL OWNERSHIP VIOLATION') }
             [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $foreignName) -TimeoutMs 10000)
             Assert-Eq -Name '2j. Foreign container without project ownership labels rejected fail-closed' -Condition $foreignThrew
+
+            # Live Docker fault-injection during CLI->Compose staging: fail rename on real frontend, prove real backend/frontend restored cleanly
+            $cliCtx['BackendImage'] = $beNew
+            $cliCtx['FrontendImage'] = $feNew
+            $cliCtx['GitSha'] = 'ff6c4782f31a4ed0b71898a7fc4de9a25a341da1'
+            [void](Deploy-GmsDockerCliServices -Context $cliCtx)
+            $liveBeIdPre = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format', '{{.Id}}', "$labProj-backend") -TimeoutMs 10000).Stdout.Trim()
+            $liveFeIdPre = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format', '{{.Id}}', "$labProj-frontend") -TimeoutMs 10000).Stdout.Trim()
+            $liveFaultExec = {
+                param([string[]]$CmdArgs)
+                if ($CmdArgs.Count -ge 3 -and $CmdArgs[0] -eq 'rename' -and $CmdArgs[1] -eq "$labProj-frontend") {
+                    $global:LASTEXITCODE = 1
+                    return 'INJECTED_LIVE_FRONTEND_RENAME_FAILURE'
+                }
+                $r = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList $CmdArgs -TimeoutMs 60000
+                $global:LASTEXITCODE = [int]$r.ExitCode
+                if ($r.ExitCode -eq 0) { return $r.Stdout }
+                return ($r.Stdout + "`n" + $r.Stderr)
+            }.GetNewClosure()
+            $liveFaultCtx = $labCtx.Clone(); $liveFaultCtx['DockerExecutor'] = $liveFaultExec
+            $liveFaultThrew = $false
+            try { [void](Deploy-GmsComposeServices -Context $liveFaultCtx) } catch { $liveFaultThrew = $true }
+            $liveBePost = ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format', '{{.Id}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}', "$labProj-backend") -TimeoutMs 10000).Stdout.Trim())
+            $liveFePost = ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format', '{{.Id}}|{{.State.Status}}|{{.HostConfig.RestartPolicy.Name}}', "$labProj-frontend") -TimeoutMs 10000).Stdout.Trim())
+            $liveLegLeft = @(Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('ps', '-a', '-q', '--filter', "name=${labProj}-.*-legacy-") -TimeoutMs 10000 | ForEach-Object { $_.Stdout.Trim() } | Where-Object { $_ })
+            $pgId4 = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('inspect', '--format', '{{.Id}}', "$labProj-postgres") -TimeoutMs 10000).Stdout.Trim()
+            Assert-Eq -Name '2k. Live Docker mid-staging rename failure deterministically restored real backend & frontend IDs/running/restart without legacy leftovers' -Condition (
+                $liveFaultThrew -and $liveLegLeft.Count -eq 0 -and
+                $liveBePost -eq "${liveBeIdPre}|running|unless-stopped" -and
+                $liveFePost -eq "${liveFeIdPre}|running|unless-stopped" -and
+                $pgId4 -eq $pgId0
+            ) -Detail "BE=$liveBePost FE=$liveFePost Legacy=$($liveLegLeft -join ',')"
         } finally {
             foreach ($cn in @("$labProj-backend", "$labProj-frontend", "$labProj-nginx", "$labProj-postgres")) {
                 [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $cn) -TimeoutMs 15000)

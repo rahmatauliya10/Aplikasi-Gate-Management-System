@@ -29,7 +29,7 @@ param(
     [string]$BackupRoot = 'D:\GMS-Backup',
 
     [Parameter(Mandatory = $false)]
-    [string]$StateRoot = 'D:\GMS-Production',
+    [string]$StateRoot = 'D:\GMS-Release-8050dc6',
 
     [Parameter(Mandatory = $false)]
     [string]$RuntimeSpecPath = '',
@@ -95,6 +95,9 @@ param(
     [string]$TaskName = 'GMS_Backup_Local_Copy',
 
     [Parameter(Mandatory = $false)]
+    [string]$BackupExistingXmlPath = '',
+
+    [Parameter(Mandatory = $false)]
     [string]$ConfirmPhrase = '',
 
     [Parameter(Mandatory = $false)]
@@ -105,6 +108,12 @@ param(
 
     [Parameter(Mandatory = $false)]
     [switch]$SkipDockerEndpointCheck,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$BuildActionOnly,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$ExportFunctionsOnly,
 
     [Parameter(Mandatory = $false)]
     [switch]$PassThru
@@ -208,12 +217,17 @@ function Resolve-GmsExpectedBackendImageRef {
 
     $ptrDig = ''
     $manDig = ''
+    $ptrSha = ''
+    $manSha = ''
     $resolvedRepo = $Repo
 
     if (Test-Path -LiteralPath $effPointer -PathType Leaf) {
         $ptrObj = Get-Content -LiteralPath $effPointer -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($ptrObj.PSObject.Properties['digests'] -and $ptrObj.digests -and $ptrObj.digests.PSObject.Properties['backend']) {
             $ptrDig = ([string]$ptrObj.digests.backend).Trim().ToLowerInvariant()
+        }
+        if ($ptrObj.PSObject.Properties['gitSha'] -and -not [string]::IsNullOrWhiteSpace([string]$ptrObj.gitSha)) {
+            $ptrSha = ([string]$ptrObj.gitSha).Trim().ToLowerInvariant()
         }
         if ($ptrDig -and $ptrDig -notmatch '^sha256:[a-f0-9]{64}$') {
             throw "Invalid backend digest format in active-release.json: '$ptrDig'."
@@ -229,6 +243,11 @@ function Resolve-GmsExpectedBackendImageRef {
                 $resolvedRepo = ([string]$manObj.backend.image).Split('@')[0].Trim()
             }
         }
+        if ($manObj.PSObject.Properties['gitSha'] -and -not [string]::IsNullOrWhiteSpace([string]$manObj.gitSha)) {
+            $manSha = ([string]$manObj.gitSha).Trim().ToLowerInvariant()
+        } elseif ($manObj.PSObject.Properties['releaseSha'] -and -not [string]::IsNullOrWhiteSpace([string]$manObj.releaseSha)) {
+            $manSha = ([string]$manObj.releaseSha).Trim().ToLowerInvariant()
+        }
         if ($manDig -and $manDig -notmatch '^sha256:[a-f0-9]{64}$') {
             throw "Invalid backend digest format in release_manifest.json: '$manDig'."
         }
@@ -237,11 +256,394 @@ function Resolve-GmsExpectedBackendImageRef {
     if ($ptrDig -and $manDig -and ($ptrDig -cne $manDig)) {
         throw "CRITICAL CONTINUITY MISMATCH: active-release.json backend digest ($ptrDig) disagrees with release_manifest.json ($manDig). Resolve release metadata before copying backups."
     }
+    if ($ptrSha -and $manSha -and ($ptrSha -cne $manSha)) {
+        throw "CRITICAL CONTINUITY MISMATCH: active-release.json gitSha ($ptrSha) disagrees with release_manifest.json gitSha ($manSha). Resolve release metadata before copying backups."
+    }
     $finalDig = if ($ptrDig) { $ptrDig } else { $manDig }
     if (-not $finalDig) {
         throw "Unable to resolve verified immutable backend digest from active-release.json ('$effPointer') or release_manifest.json ('$effManifest')."
     }
     return "${resolvedRepo}@${finalDig}"
+}
+
+function Resolve-GmsBackupConfig {
+    param(
+        [string]$RuntimeSpecPathArg,
+        [string]$StateRootArg,
+        [string]$ProjectNameArg,
+        [string]$BackendContainerArg,
+        [string]$BackendRepoArg,
+        [string]$BackupVolumeArg,
+        [hashtable]$BoundParams = @{}
+    )
+    $effStateRoot = $StateRootArg
+    $effProj = $ProjectNameArg
+    $effBeCont = $BackendContainerArg
+    $effBeRepo = $BackendRepoArg
+    $effBkpVol = $BackupVolumeArg
+
+    if (-not [string]::IsNullOrWhiteSpace($RuntimeSpecPathArg)) {
+        if (-not (Test-Path -LiteralPath $RuntimeSpecPathArg -PathType Leaf)) {
+            throw "Runtime specification file not found: '$RuntimeSpecPathArg'."
+        }
+        $specObj = Get-Content -LiteralPath $RuntimeSpecPathArg -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($specObj.PSObject.Properties['stateRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$specObj.stateRoot) -and -not $BoundParams.ContainsKey('StateRoot')) {
+            $effStateRoot = [string]$specObj.stateRoot
+        }
+        if ($specObj.PSObject.Properties['projectName'] -and -not [string]::IsNullOrWhiteSpace([string]$specObj.projectName) -and -not $BoundParams.ContainsKey('ProjectName')) {
+            $effProj = [string]$specObj.projectName
+        }
+        if ($specObj.PSObject.Properties['services'] -and $specObj.services.PSObject.Properties['backend']) {
+            $beSvc = $specObj.services.backend
+            if ($beSvc.PSObject.Properties['containerName'] -and -not [string]::IsNullOrWhiteSpace([string]$beSvc.containerName) -and -not $BoundParams.ContainsKey('BackendContainerName')) {
+                $effBeCont = [string]$beSvc.containerName
+            }
+            if ($beSvc.PSObject.Properties['repository'] -and -not [string]::IsNullOrWhiteSpace([string]$beSvc.repository) -and -not $BoundParams.ContainsKey('BackendRepository')) {
+                $effBeRepo = [string]$beSvc.repository
+            }
+        }
+        if ($specObj.PSObject.Properties['volumes'] -and $specObj.volumes.PSObject.Properties['backups_local_backend'] -and -not $BoundParams.ContainsKey('BackupVolumeName')) {
+            $effBkpVol = [string]$specObj.volumes.backups_local_backend.source
+        }
+    }
+
+    return [PSCustomObject]@{
+        StateRoot            = [System.IO.Path]::GetFullPath($effStateRoot)
+        ProjectName          = $effProj
+        BackendContainerName = $effBeCont
+        BackendRepository    = $effBeRepo
+        BackupVolumeName     = $effBkpVol
+    }
+}
+
+function Build-GmsBackupTaskArguments {
+    param(
+        [Parameter(Mandatory = $true)][string]$InstalledScriptPath,
+        [Parameter(Mandatory = $true)][string]$StateRootPath,
+        [Parameter(Mandatory = $true)][string]$DestRootPath,
+        [Parameter(Mandatory = $true)][string]$BkpRootPath,
+        [Parameter(Mandatory = $true)][string]$HostName,
+        [string]$SpecPath = '',
+        [string]$PointerPath = '',
+        [string]$ManifestPath = '',
+        [string]$ProjectNameArg = 'aplikasigatemanagementsystem',
+        [string]$BackendContainerArg = 'gate-system-backend',
+        [string]$BackendRepoArg = 'ghcr.io/rahmatauliya10/gms-backend',
+        [string]$BackupVolumeArg = 'aplikasigatemanagementsystem_backups_local',
+        [string]$BackupTypeArg = 'AUTOMATIC_6HR',
+        [double]$MaxAgeArg = 8.0,
+        [int]$MinAttArg = 1,
+        [hashtable]$BoundParams = @{}
+    )
+    $parts = New-Object System.Collections.Generic.List[string]
+    foreach ($t in @(
+        '-NoLogo', '-NoProfile', '-NonInteractive',
+        '-File', ('"' + $InstalledScriptPath + '"'),
+        '-Action', 'Run',
+        '-StateRoot', ('"' + $StateRootPath + '"'),
+        '-DestinationRoot', ('"' + $DestRootPath + '"'),
+        '-BackupRoot', ('"' + $BkpRootPath + '"'),
+        '-ExpectedHostname', ('"' + $HostName + '"')
+    )) { $parts.Add($t) }
+
+    if (-not [string]::IsNullOrWhiteSpace($SpecPath)) {
+        $parts.Add('-RuntimeSpecPath'); $parts.Add('"' + [System.IO.Path]::GetFullPath($SpecPath) + '"')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($PointerPath)) {
+        $parts.Add('-ActiveReleasePointerPath'); $parts.Add('"' + [System.IO.Path]::GetFullPath($PointerPath) + '"')
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ManifestPath)) {
+        $parts.Add('-ReleaseManifestPath'); $parts.Add('"' + [System.IO.Path]::GetFullPath($ManifestPath) + '"')
+    }
+    if ($BoundParams.ContainsKey('ProjectName') -or $ProjectNameArg -cne 'aplikasigatemanagementsystem') {
+        $parts.Add('-ProjectName'); $parts.Add('"' + $ProjectNameArg + '"')
+    }
+    if ($BoundParams.ContainsKey('BackendContainerName') -or $BackendContainerArg -cne 'gate-system-backend') {
+        $parts.Add('-BackendContainerName'); $parts.Add('"' + $BackendContainerArg + '"')
+    }
+    if ($BoundParams.ContainsKey('BackendRepository') -or $BackendRepoArg -cne 'ghcr.io/rahmatauliya10/gms-backend') {
+        $parts.Add('-BackendRepository'); $parts.Add('"' + $BackendRepoArg + '"')
+    }
+    if ($BoundParams.ContainsKey('BackupVolumeName') -or $BackupVolumeArg -cne 'aplikasigatemanagementsystem_backups_local') {
+        $parts.Add('-BackupVolumeName'); $parts.Add('"' + $BackupVolumeArg + '"')
+    }
+    if ($BoundParams.ContainsKey('BackupTypeFilter') -or $BackupTypeArg -cne 'AUTOMATIC_6HR') {
+        $parts.Add('-BackupTypeFilter'); $parts.Add('"' + $BackupTypeArg + '"')
+    }
+    if ($BoundParams.ContainsKey('MaxAgeHours') -or $MaxAgeArg -ne 8.0) {
+        $parts.Add('-MaxAgeHours'); $parts.Add([string]$MaxAgeArg)
+    }
+    if ($BoundParams.ContainsKey('MinAttachmentsCount') -or $MinAttArg -ne 1) {
+        $parts.Add('-MinAttachmentsCount'); $parts.Add([string]$MinAttArg)
+    }
+    return ($parts -join ' ')
+}
+
+function Invoke-GmsBackupTaskInstall {
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceScriptPath,
+        [Parameter(Mandatory = $true)][hashtable]$BoundParams,
+        [string]$InstallDirArg = '',
+        [string]$TaskNameArg = 'GMS_Backup_Local_Copy',
+        [string]$BackupExistingXmlPathArg = '',
+        [string]$ConfirmPhraseArg = '',
+        [string]$DestinationRootArg = 'D:\GMS-Backup\Automatic',
+        [string]$BackupRootArg = 'D:\GMS-Backup',
+        [string]$StateRootArg = 'D:\GMS-Release-8050dc6',
+        [string]$RuntimeSpecPathArg = '',
+        [string]$ActiveReleasePointerPathArg = '',
+        [string]$ReleaseManifestPathArg = '',
+        [string]$ExpectedHostnameArg = 'FMS-SKD',
+        [string]$ProjectNameArg = 'aplikasigatemanagementsystem',
+        [string]$BackendContainerArg = 'gate-system-backend',
+        [string]$BackendRepoArg = 'ghcr.io/rahmatauliya10/gms-backend',
+        [string]$ExpectedBackendImageArg = '',
+        [string]$BackupVolumeArg = 'aplikasigatemanagementsystem_backups_local',
+        [string]$BackupTypeArg = 'AUTOMATIC_6HR',
+        [double]$MaxAgeArg = 8.0,
+        [int]$MinAttArg = 1,
+        [switch]$BuildActionOnlySwitch,
+        [hashtable]$TaskSchedulerOps = $null
+    )
+
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedBackendImageArg)) {
+        throw "DYNAMIC CONTINUITY VIOLATION: -ExpectedBackendImage cannot be pinned during -Action Install. Scheduled task must resolve release digest dynamically from ActiveReleasePointerPath and ReleaseManifestPath."
+    }
+
+    $resolved = Resolve-GmsBackupConfig `
+        -RuntimeSpecPathArg $RuntimeSpecPathArg `
+        -StateRootArg $StateRootArg `
+        -ProjectNameArg $ProjectNameArg `
+        -BackendContainerArg $BackendContainerArg `
+        -BackendRepoArg $BackendRepoArg `
+        -BackupVolumeArg $BackupVolumeArg `
+        -BoundParams $BoundParams
+
+    $effInstallDir = if (-not [string]::IsNullOrWhiteSpace($InstallDirArg)) {
+        [System.IO.Path]::GetFullPath($InstallDirArg)
+    } elseif ($env:ProgramFiles) {
+        Join-Path $env:ProgramFiles 'GMS-Backup-Automatic'
+    } else {
+        '/opt/gms-backup-automatic'
+    }
+    $installedScript = Join-Path $effInstallDir 'backup-gms-local-copy.ps1'
+
+    $argsText = Build-GmsBackupTaskArguments `
+        -InstalledScriptPath $installedScript `
+        -StateRootPath $resolved.StateRoot `
+        -DestRootPath $DestinationRootArg `
+        -BkpRootPath $BackupRootArg `
+        -HostName $ExpectedHostnameArg `
+        -SpecPath $RuntimeSpecPathArg `
+        -PointerPath $ActiveReleasePointerPathArg `
+        -ManifestPath $ReleaseManifestPathArg `
+        -ProjectNameArg $resolved.ProjectName `
+        -BackendContainerArg $resolved.BackendContainerName `
+        -BackendRepoArg $resolved.BackendRepository `
+        -BackupVolumeArg $resolved.BackupVolumeName `
+        -BackupTypeArg $BackupTypeArg `
+        -MaxAgeArg $MaxAgeArg `
+        -MinAttArg $MinAttArg `
+        -BoundParams $BoundParams
+
+    $psExePreview = if ($env:SystemRoot) { Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe' } else { 'powershell.exe' }
+    if ($BuildActionOnlySwitch) {
+        return [PSCustomObject]@{
+            TaskName                  = $TaskNameArg
+            Execute                   = $psExePreview
+            Arguments                 = $argsText
+            WorkingDirectory          = $effInstallDir
+            StateRoot                 = $resolved.StateRoot
+            RuntimeSpecPath           = if ($RuntimeSpecPathArg) { [System.IO.Path]::GetFullPath($RuntimeSpecPathArg) } else { '' }
+            ActiveReleasePointerPath  = if ($ActiveReleasePointerPathArg) { [System.IO.Path]::GetFullPath($ActiveReleasePointerPathArg) } else { (Join-Path $resolved.StateRoot 'state/active-release.json') }
+            ReleaseManifestPath       = if ($ReleaseManifestPathArg) { [System.IO.Path]::GetFullPath($ReleaseManifestPathArg) } else { (Join-Path $resolved.StateRoot 'deploy/release_manifest.json') }
+            UsesExecutionPolicyBypass = ($argsText -match '(?i)ExecutionPolicy\s+Bypass')
+        }
+    }
+
+    # --- Pre-mutation Validation BEFORE touching existing task or script ---
+    Test-GmsSafeDirectory -Path $resolved.StateRoot
+    Test-GmsSafeDirectory -Path $BackupRootArg
+    $expectedImgRef = Resolve-GmsExpectedBackendImageRef `
+        -ExplicitImage '' `
+        -Repo $resolved.BackendRepository `
+        -StateDir $resolved.StateRoot `
+        -PointerPath $ActiveReleasePointerPathArg `
+        -ManifestPath $ReleaseManifestPathArg
+
+    if ($argsText -match '(?i)ExecutionPolicy\s+Bypass' -or $argsText -notmatch '-Action Run') {
+        throw "Invalid generated backup scheduled task arguments: '$argsText'."
+    }
+
+    $ops = if ($null -ne $TaskSchedulerOps) { $TaskSchedulerOps } else { @{} }
+    $fnGetTask = if ($ops.ContainsKey('GetTask')) { $ops['GetTask'] } else { { param($tn) Get-ScheduledTask -TaskName $tn -TaskPath '\' -ErrorAction SilentlyContinue } }
+    $fnExportXml = if ($ops.ContainsKey('ExportXml')) { $ops['ExportXml'] } else { { param($tn) Export-ScheduledTask -TaskName $tn -TaskPath '\' -ErrorAction Stop } }
+    $fnUnregister = if ($ops.ContainsKey('Unregister')) { $ops['Unregister'] } else { { param($tn) Unregister-ScheduledTask -TaskName $tn -TaskPath '\' -Confirm:$false -ErrorAction Stop | Out-Null } }
+    $fnRegisterNew = if ($ops.ContainsKey('RegisterNew')) {
+        $ops['RegisterNew']
+    } else {
+        {
+            param($tn, $act, $trigs, $princ, $sett, $desc)
+            Register-ScheduledTask -TaskName $tn -TaskPath '\' -Action $act -Trigger $trigs -Principal $princ -Settings $sett -Description $desc -ErrorAction Stop | Out-Null
+        }
+    }
+    $fnRegisterXml = if ($ops.ContainsKey('RegisterXml')) { $ops['RegisterXml'] } else { { param($tn, $xml) Register-ScheduledTask -TaskName $tn -TaskPath '\' -Xml $xml -ErrorAction Stop | Out-Null } }
+    $fnDisableTask = if ($ops.ContainsKey('DisableTask')) { $ops['DisableTask'] } else { { param($tn) Disable-ScheduledTask -TaskName $tn -TaskPath '\' -ErrorAction SilentlyContinue | Out-Null } }
+
+    $identity = $null
+    $isSim = ($null -ne $TaskSchedulerOps)
+    if (-not $isSim) {
+        $IsAdmin = ([Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator)
+        if (-not $IsAdmin) {
+            throw 'GMS backup task installation requires Administrator privileges.'
+        }
+        $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+        $auto = & $fnGetTask 'GMS_Production_Autostart'
+        if (-not $auto -or -not $auto.Settings.Enabled -or $auto.Principal.LogonType -ne 'Interactive') {
+            throw 'GMS_Production_Autostart task is not enabled or lacks Interactive logon.'
+        }
+        $account = [string]$auto.Principal.UserId
+        $sid = if ($account -match '^S-1-') { $account } else {
+            ([System.Security.Principal.NTAccount]::new($account)).Translate([System.Security.Principal.SecurityIdentifier]).Value
+        }
+        if ($sid -ne $identity.User.Value) {
+            throw "Run installation under the interactive GMS Windows account ($account)."
+        }
+    }
+    if ($ConfirmPhraseArg -cne 'JADWAL-GMS') {
+        if ((Read-Host 'Type JADWAL-GMS to register or update GMS_Backup_Local_Copy') -cne 'JADWAL-GMS') {
+            Write-Host 'Cancelled'
+            return $null
+        }
+    }
+
+    if ([System.Environment]::OSVersion.Platform -eq [System.PlatformID]::Win32NT -and -not $isSim) {
+        $acl = New-GmsRestrictedDirectorySecurity
+        [System.IO.Directory]::CreateDirectory($effInstallDir, $acl) | Out-Null
+    } else {
+        New-Item -Path $effInstallDir -ItemType Directory -Force | Out-Null
+    }
+
+    # --- Backup Existing Scheduled Task XML & Previously Installed Script BEFORE Mutation ---
+    $existingTask = & $fnGetTask $TaskNameArg
+    $backupXmlOut = $BackupExistingXmlPathArg
+    if ($existingTask) {
+        if ([string]::IsNullOrWhiteSpace($backupXmlOut)) {
+            $bkpLogDir = Join-Path $resolved.StateRoot 'artifacts\logs'
+            New-Item -Path $bkpLogDir -ItemType Directory -Force | Out-Null
+            $backupXmlOut = Join-Path $bkpLogDir ("${TaskNameArg}_backup_" + (Get-Date).ToString('yyyyMMdd_HHmmss') + '.xml')
+        } else {
+            $parentXmlDir = Split-Path -Path $backupXmlOut -Parent
+            if ($parentXmlDir) { New-Item -Path $parentXmlDir -ItemType Directory -Force | Out-Null }
+        }
+        $oldTaskXml = [string](& $fnExportXml $TaskNameArg)
+        if ([string]::IsNullOrWhiteSpace($oldTaskXml)) {
+            throw "CRITICAL TASK GUARD: Exported XML for existing '$TaskNameArg' is empty."
+        }
+        [void]([xml]$oldTaskXml)
+        Set-Content -LiteralPath $backupXmlOut -Value $oldTaskXml -Encoding UTF8
+        if (-not (Test-Path -LiteralPath $backupXmlOut -PathType Leaf)) {
+            throw "CRITICAL TASK GUARD: Failed writing backup XML for '$TaskNameArg' to '$backupXmlOut'."
+        }
+        Write-Host "[GMS Backup Install] Existing task XML backed up to: $backupXmlOut" -ForegroundColor Green
+    }
+
+    $scriptHadPriorCopy = Test-Path -LiteralPath $installedScript -PathType Leaf
+    $installedScriptBackup = if ($scriptHadPriorCopy) { "$installedScript.bak." + [System.Guid]::NewGuid().ToString('N').Substring(0, 8) } else { '' }
+    if ($scriptHadPriorCopy) {
+        Copy-Item -LiteralPath $installedScript -Destination $installedScriptBackup -Force
+    }
+
+    try {
+        Copy-Item -LiteralPath $SourceScriptPath -Destination $installedScript -Force
+        if ((Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $SourceScriptPath -Algorithm SHA256).Hash) {
+            throw 'Installed backup script SHA-256 verification failed.'
+        }
+
+        if ($isSim) {
+            $taskAction = [PSCustomObject]@{ Execute = 'powershell.exe'; Arguments = $argsText; WorkingDirectory = $effInstallDir }
+            $hourly = [PSCustomObject]@{ Trigger = 'Hourly' }
+            $logon = [PSCustomObject]@{ Trigger = 'AtLogOn' }
+            $principal = [PSCustomObject]@{ UserId = 'SIMULATED\fmssk'; LogonType = 'Interactive'; RunLevel = 'Highest' }
+            $settings = [PSCustomObject]@{ Enabled = $true }
+        } else {
+            $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+            $taskAction = New-ScheduledTaskAction -Execute $exe -Argument $argsText -WorkingDirectory $effInstallDir
+            $hourly = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionInterval (New-TimeSpan -Hours 1)
+            $logon = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
+            $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
+            $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
+        }
+
+        if ($existingTask) {
+            & $fnUnregister $TaskNameArg
+        }
+        & $fnRegisterNew $TaskNameArg $taskAction @($hourly, $logon) $principal $settings 'GMS verified local backup copy (dynamic release digest; zero DB mutation or implicit deletion)'
+
+        $verifiedTask = & $fnGetTask $TaskNameArg
+        $verifiedXml = [string](& $fnExportXml $TaskNameArg)
+        if (-not $verifiedTask -or -not $verifiedTask.Settings.Enabled) {
+            throw "Post-registration verification failed: '$TaskNameArg' is missing or disabled."
+        }
+        $regArgs = if ($verifiedTask.Actions -and @($verifiedTask.Actions).Count -gt 0) { [string]$verifiedTask.Actions[0].Arguments } else { '' }
+        if ($regArgs -match '(?i)ExecutionPolicy\s+Bypass' -or $verifiedXml -match '(?i)ExecutionPolicy\s+Bypass') {
+            throw "Post-registration verification failed: prohibited ExecutionPolicy Bypass detected."
+        }
+        if ($regArgs -notmatch [regex]::Escape($installedScript) -or $regArgs -notmatch [regex]::Escape($resolved.StateRoot) -or $regArgs -notmatch '-Action Run') {
+            throw "Post-registration verification failed: registered task arguments missing script path, -Action Run, or resolved StateRoot."
+        }
+        if ($RuntimeSpecPathArg -and $regArgs -notmatch [regex]::Escape([System.IO.Path]::GetFullPath($RuntimeSpecPathArg))) {
+            throw "Post-registration verification failed: -RuntimeSpecPath missing from registered task arguments."
+        }
+        if ($ActiveReleasePointerPathArg -and $regArgs -notmatch [regex]::Escape([System.IO.Path]::GetFullPath($ActiveReleasePointerPathArg))) {
+            throw "Post-registration verification failed: -ActiveReleasePointerPath missing from registered task arguments."
+        }
+        if ($ReleaseManifestPathArg -and $regArgs -notmatch [regex]::Escape([System.IO.Path]::GetFullPath($ReleaseManifestPathArg))) {
+            throw "Post-registration verification failed: -ReleaseManifestPath missing from registered task arguments."
+        }
+
+        if ($installedScriptBackup -and (Test-Path -LiteralPath $installedScriptBackup -PathType Leaf)) {
+            Remove-Item -LiteralPath $installedScriptBackup -Force -ErrorAction SilentlyContinue
+        }
+        Write-Host "TASK REGISTERED [PASS]: $TaskNameArg (ExpectedBackend=$expectedImgRef)" -ForegroundColor Green
+        return [PSCustomObject]@{
+            Status               = 'REGISTERED'
+            TaskName             = $TaskNameArg
+            InstalledScript      = $installedScript
+            BackupXmlPath        = $backupXmlOut
+            StateRoot            = $resolved.StateRoot
+            Arguments            = $regArgs
+            ExpectedBackendImage = $expectedImgRef
+        }
+    } catch {
+        $regErr = $_
+        Write-Warning "Scheduled Task registration/verification failed: $regErr"
+        if ($installedScriptBackup -and (Test-Path -LiteralPath $installedScriptBackup -PathType Leaf)) {
+            Copy-Item -LiteralPath $installedScriptBackup -Destination $installedScript -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $installedScriptBackup -Force -ErrorAction SilentlyContinue
+        } elseif (-not $scriptHadPriorCopy -and (Test-Path -LiteralPath $installedScript -PathType Leaf)) {
+            Remove-Item -LiteralPath $installedScript -Force -ErrorAction SilentlyContinue
+        }
+
+        if ($existingTask -and $backupXmlOut -and (Test-Path -LiteralPath $backupXmlOut -PathType Leaf)) {
+            Write-Warning "Restoring previous working Scheduled Task '$TaskNameArg' from XML backup: $backupXmlOut"
+            $restoreXml = Get-Content -LiteralPath $backupXmlOut -Raw -Encoding UTF8
+            try { & $fnUnregister $TaskNameArg } catch {}
+            & $fnRegisterXml $TaskNameArg $restoreXml
+            $restoredTask = & $fnGetTask $TaskNameArg
+            if (-not $restoredTask -or -not $restoredTask.Settings.Enabled) {
+                throw "CRITICAL TASK ROLLBACK FAILURE: Restored task '$TaskNameArg' from '$backupXmlOut' is missing or disabled after failure: $regErr"
+            }
+            Write-Host "[GMS Backup Install] Rolled back Scheduled Task '$TaskNameArg' cleanly to previous working definition." -ForegroundColor Yellow
+        } elseif (-not $existingTask) {
+            try { & $fnDisableTask $TaskNameArg } catch {}
+        }
+        throw "FAILED to register Scheduled Task '$TaskNameArg' (previous configuration preserved): $regErr"
+    }
+}
+
+if ($ExportFunctionsOnly) {
+    return
 }
 
 function Test-GmsCopiedBackupFolder {
@@ -289,7 +691,7 @@ function Test-GmsCopiedBackupFolder {
 }
 
 $CurrentHostname = if ($env:COMPUTERNAME) { [string]$env:COMPUTERNAME } else { [System.Net.Dns]::GetHostName() }
-if ($CurrentHostname -ne $ExpectedHostname) {
+if (-not ($Action -eq 'Install' -and $BuildActionOnly) -and $CurrentHostname -ne $ExpectedHostname) {
     throw "Hostname mismatch: current='$CurrentHostname', expected='$ExpectedHostname'."
 }
 
@@ -424,93 +826,49 @@ if ($Action -eq 'ApplyRetention') {
 }
 
 if ($Action -eq 'Install') {
-    $IsAdmin = ([Security.Principal.WindowsPrincipal][System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    if (-not $IsAdmin) {
-        throw 'GMS backup task installation requires Administrator privileges.'
+    $resInstall = Invoke-GmsBackupTaskInstall `
+        -SourceScriptPath $PSCommandPath `
+        -BoundParams $PSBoundParameters `
+        -InstallDirArg $InstallDir `
+        -TaskNameArg $TaskName `
+        -BackupExistingXmlPathArg $BackupExistingXmlPath `
+        -ConfirmPhraseArg $ConfirmPhrase `
+        -DestinationRootArg $DestinationRoot `
+        -BackupRootArg $BackupRoot `
+        -StateRootArg $StateRoot `
+        -RuntimeSpecPathArg $RuntimeSpecPath `
+        -ActiveReleasePointerPathArg $ActiveReleasePointerPath `
+        -ReleaseManifestPathArg $ReleaseManifestPath `
+        -ExpectedHostnameArg $ExpectedHostname `
+        -ProjectNameArg $ProjectName `
+        -BackendContainerArg $BackendContainerName `
+        -BackendRepoArg $BackendRepository `
+        -ExpectedBackendImageArg $ExpectedBackendImage `
+        -BackupVolumeArg $BackupVolumeName `
+        -BackupTypeArg $BackupTypeFilter `
+        -MaxAgeArg $MaxAgeHours `
+        -MinAttArg $MinAttachmentsCount `
+        -BuildActionOnlySwitch:$BuildActionOnly
+    if ($BuildActionOnly -or $PassThru) {
+        Write-Output $resInstall
     }
-    $effInstallDir = if (-not [string]::IsNullOrWhiteSpace($InstallDir)) { $InstallDir } else { Join-Path $env:ProgramFiles 'GMS-Backup-Automatic' }
-    $installedScript = Join-Path $effInstallDir 'backup-gms-local-copy.ps1'
-
-    $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent()
-    $auto = Get-ScheduledTask -TaskName 'GMS_Production_Autostart' -TaskPath '\' -ErrorAction Stop
-    if (-not $auto.Settings.Enabled -or $auto.Principal.LogonType -ne 'Interactive') {
-        throw 'GMS_Production_Autostart task is not enabled or lacks Interactive logon.'
-    }
-    $account = [string]$auto.Principal.UserId
-    $sid = if ($account -match '^S-1-') { $account } else {
-        ([System.Security.Principal.NTAccount]::new($account)).Translate([System.Security.Principal.SecurityIdentifier]).Value
-    }
-    if ($sid -ne $identity.User.Value) {
-        throw "Run installation under the interactive GMS Windows account ($account)."
-    }
-    if ($ConfirmPhrase -cne 'JADWAL-GMS') {
-        if ((Read-Host 'Type JADWAL-GMS to register or update GMS_Backup_Local_Copy') -cne 'JADWAL-GMS') {
-            Write-Host 'Cancelled'
-            exit 0
-        }
-    }
-
-    $acl = New-GmsRestrictedDirectorySecurity
-    [System.IO.Directory]::CreateDirectory($effInstallDir, $acl) | Out-Null
-    Copy-Item -LiteralPath $PSCommandPath -Destination $installedScript -Force
-    if ((Get-FileHash -LiteralPath $installedScript -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath $PSCommandPath -Algorithm SHA256).Hash) {
-        throw 'Installed backup script SHA-256 verification failed.'
-    }
-
-    $exe = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
-    $argsList = @(
-        '-NoLogo', '-NoProfile', '-NonInteractive',
-        '-File', ('"' + $installedScript + '"'),
-        '-Action', 'Run',
-        '-StateRoot', ('"' + $StateRoot + '"'),
-        '-DestinationRoot', ('"' + $DestinationRoot + '"'),
-        '-BackupRoot', ('"' + $BackupRoot + '"'),
-        '-ExpectedHostname', ('"' + $ExpectedHostname + '"')
-    )
-    if ($RuntimeSpecPath) { $argsList += @('-RuntimeSpecPath', ('"' + $RuntimeSpecPath + '"')) }
-    $argsText = ($argsList -join ' ')
-
-    $taskAction = New-ScheduledTaskAction -Execute $exe -Argument $argsText -WorkingDirectory $effInstallDir
-    $hourly = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(10) -RepetitionInterval (New-TimeSpan -Hours 1)
-    $logon = New-ScheduledTaskTrigger -AtLogOn -User $identity.Name
-    $principal = New-ScheduledTaskPrincipal -UserId $identity.Name -LogonType Interactive -RunLevel Highest
-    $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 20) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
-
-    if (Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction SilentlyContinue) {
-        Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false | Out-Null
-    }
-    Register-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $taskAction -Trigger @($hourly, $logon) -Principal $principal -Settings $settings -Description 'GMS verified local backup copy (dynamic release digest; zero DB mutation or implicit deletion)' | Out-Null
-    $verifiedTask = Get-ScheduledTask -TaskName $TaskName -TaskPath '\' -ErrorAction Stop
-    if (-not $verifiedTask.Settings.Enabled -or $verifiedTask.Actions[0].Arguments -match '(?i)ExecutionPolicy\s+Bypass') {
-        Disable-ScheduledTask -TaskName $TaskName -TaskPath '\' | Out-Null
-        throw 'Post-registration backup task verification failed.'
-    }
-    Write-Host "TASK REGISTERED [PASS]: $TaskName" -ForegroundColor Green
     exit 0
 }
 
 # --- Action: Run (Verified Non-Destructive Copy) ---
-$effStateRoot = $StateRoot
-if (-not [string]::IsNullOrWhiteSpace($RuntimeSpecPath) -and (Test-Path -LiteralPath $RuntimeSpecPath -PathType Leaf)) {
-    try {
-        $specObj = Get-Content -LiteralPath $RuntimeSpecPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($specObj.PSObject.Properties['stateRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$specObj.stateRoot) -and -not $PSBoundParameters.ContainsKey('StateRoot')) {
-            $effStateRoot = [string]$specObj.stateRoot
-        }
-        if ($specObj.PSObject.Properties['projectName'] -and -not [string]::IsNullOrWhiteSpace([string]$specObj.projectName) -and -not $PSBoundParameters.ContainsKey('ProjectName')) {
-            $ProjectName = [string]$specObj.projectName
-        }
-        if ($specObj.PSObject.Properties['services'] -and $specObj.services.PSObject.Properties['backend'] -and $specObj.services.backend.PSObject.Properties['containerName'] -and -not $PSBoundParameters.ContainsKey('BackendContainerName')) {
-            $BackendContainerName = [string]$specObj.services.backend.containerName
-        }
-        if ($specObj.PSObject.Properties['services'] -and $specObj.services.PSObject.Properties['backend'] -and $specObj.services.backend.PSObject.Properties['repository'] -and -not $PSBoundParameters.ContainsKey('BackendRepository')) {
-            $BackendRepository = [string]$specObj.services.backend.repository
-        }
-        if ($specObj.PSObject.Properties['volumes'] -and $specObj.volumes.PSObject.Properties['backups_local_backend'] -and -not $PSBoundParameters.ContainsKey('BackupVolumeName')) {
-            $BackupVolumeName = [string]$specObj.volumes.backups_local_backend.source
-        }
-    } catch {}
-}
+$resolvedRunCfg = Resolve-GmsBackupConfig `
+    -RuntimeSpecPathArg $RuntimeSpecPath `
+    -StateRootArg $StateRoot `
+    -ProjectNameArg $ProjectName `
+    -BackendContainerArg $BackendContainerName `
+    -BackendRepoArg $BackendRepository `
+    -BackupVolumeArg $BackupVolumeName `
+    -BoundParams $PSBoundParameters
+$effStateRoot         = $resolvedRunCfg.StateRoot
+$ProjectName          = $resolvedRunCfg.ProjectName
+$BackendContainerName = $resolvedRunCfg.BackendContainerName
+$BackendRepository    = $resolvedRunCfg.BackendRepository
+$BackupVolumeName     = $resolvedRunCfg.BackupVolumeName
 
 $docker = Resolve-GmsBackupDockerBinary -ExplicitBinary $DockerBinary -SkipSig:$SkipBinarySignatureCheck -SkipEndpoint:$SkipDockerEndpointCheck
 $expectedImageRef = Resolve-GmsExpectedBackendImageRef -ExplicitImage $ExpectedBackendImage -Repo $BackendRepository -StateDir $effStateRoot -PointerPath $ActiveReleasePointerPath -ManifestPath $ReleaseManifestPath

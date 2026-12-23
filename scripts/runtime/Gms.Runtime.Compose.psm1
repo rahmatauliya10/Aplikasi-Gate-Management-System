@@ -629,40 +629,105 @@ function Deploy-GmsComposeServices {
         }
     }
 
-    # 3. Inspect backend & frontend: stage legacy Standalone CLI containers ONLY on first transition; NEVER rename Compose-owned containers!
+    # 3. Build and validate scoped Compose configuration BEFORE mutating any containers!
     $targetServices = @('backend', 'frontend')
-    $stagedLegacy = @{}
-    foreach ($svcName in $targetServices) {
-        $svcSpec = $Spec['services'][$svcName]
-        $cname = [string]$svcSpec['containerName']
-        $existsId = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${cname}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
-        if ([string]::IsNullOrWhiteSpace($existsId)) { continue }
+    $compObj = Build-GmsSpecDrivenComposeObject -Context $Context -ServicesToInclude $targetServices
+    $tmpFiles = $null
+    $stageRecords = New-Object System.Collections.Generic.List[hashtable]
+    $composeDeploySucceeded = $false
+    $composeUpStarted = $false
 
-        [void](Assert-GmsContainerOwnership -Context $Context -ContainerName $cname)
-        $lblJson = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{json .Config.Labels}}', $cname) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
-        $lblObj = if ($lblJson) { $lblJson | ConvertFrom-Json } else { $null }
-        $cProj = if ($lblObj -and $lblObj.PSObject.Properties['com.docker.compose.project']) { [string]$lblObj.'com.docker.compose.project' } else { '' }
-        $cSvc  = if ($lblObj -and $lblObj.PSObject.Properties['com.docker.compose.service']) { [string]$lblObj.'com.docker.compose.service' } else { '' }
+    try {
+        $tmpFiles = Write-GmsTransientComposeConfigFiles -Context $Context -ComposeObject $compObj
+        $cfgArgs = @('config', '--quiet')
+        $cfgOut = Invoke-GmsComposeCommand -ProjectName $ProjectName -ComposeFile $tmpFiles.ComposeFile -EnvFilePath $tmpFiles.EmptyEnvFile -Args $cfgArgs -DockerExecutor $DockerExecutor
+        if ($LASTEXITCODE -ne 0) {
+            throw "Scoped Compose configuration validation failed before container mutation (Exit=${LASTEXITCODE}): $($cfgOut | Out-String)"
+        }
 
-        if ($cProj -ne $ProjectName -or $cSvc -ne $svcName) {
-            $legacyName = "${cname}-legacy-$([System.Guid]::NewGuid().ToString('N').Substring(0, 6))"
-            $origRestart = if ($svcSpec.Contains('restartPolicy') -and $svcSpec['restartPolicy']) { [string]$svcSpec['restartPolicy'] } else { 'unless-stopped' }
-            [void](Invoke-GmsDockerCliRaw -Args @('update', '--restart=no', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
-            [void](Invoke-GmsDockerCliRaw -Args @('stop', '-t', '15', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+        # 4. Pre-inspect ALL target services BEFORE touching any container (fail fast without half-staged state)
+        $legacyPlans = New-Object System.Collections.Generic.List[hashtable]
+        foreach ($svcName in $targetServices) {
+            $svcSpec = $Spec['services'][$svcName]
+            $cname = [string]$svcSpec['containerName']
+            $existsId = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${cname}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed querying existing container '$cname' prior to Compose staging."
+            }
+            if ([string]::IsNullOrWhiteSpace($existsId)) { continue }
+
+            [void](Assert-GmsContainerOwnership -Context $Context -ContainerName $cname)
+            $inspJson = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{json .}}', $cname) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+            if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($inspJson)) {
+                throw "Failed inspecting existing container '$cname' prior to Compose staging."
+            }
+            $inspObj = $inspJson | ConvertFrom-Json
+            $lblObj = if ($inspObj.Config -and $inspObj.Config.PSObject.Properties['Labels']) { $inspObj.Config.Labels } else { $null }
+            $cProj = if ($lblObj -and $lblObj.PSObject.Properties['com.docker.compose.project']) { [string]$lblObj.'com.docker.compose.project' } else { '' }
+            $cSvc  = if ($lblObj -and $lblObj.PSObject.Properties['com.docker.compose.service']) { [string]$lblObj.'com.docker.compose.service' } else { '' }
+
+            if ($cProj -ne $ProjectName -or $cSvc -ne $svcName) {
+                $wasRunning = ($inspObj.State -and [string]$inspObj.State.Status -eq 'running')
+                $actualRestart = if ($inspObj.HostConfig -and $inspObj.HostConfig.RestartPolicy -and -not [string]::IsNullOrWhiteSpace([string]$inspObj.HostConfig.RestartPolicy.Name)) {
+                    [string]$inspObj.HostConfig.RestartPolicy.Name
+                } elseif ($svcSpec.Contains('restartPolicy') -and $svcSpec['restartPolicy']) {
+                    [string]$svcSpec['restartPolicy']
+                } else {
+                    'unless-stopped'
+                }
+                if ($actualRestart -eq 'on-failure' -and $inspObj.HostConfig.RestartPolicy.MaximumRetryCount -gt 0) {
+                    $actualRestart = "on-failure:$($inspObj.HostConfig.RestartPolicy.MaximumRetryCount)"
+                }
+                $legacyName = "${cname}-legacy-$([System.Guid]::NewGuid().ToString('N').Substring(0, 6))"
+                $legacyPlans.Add(@{
+                    ServiceName         = $svcName
+                    ContainerName       = $cname
+                    LegacyName          = $legacyName
+                    ActualRestartPolicy = $actualRestart
+                    WasRunning          = [bool]$wasRunning
+                })
+            }
+        }
+
+        # 5. Stage legacy Standalone CLI containers INSIDE try/finally with per-step state tracking
+        foreach ($plan in $legacyPlans) {
+            $cname = [string]$plan['ContainerName']
+            $legacyName = [string]$plan['LegacyName']
+            $rec = @{
+                Plan            = $plan
+                RestartModified = $false
+                StoppedByUs     = $false
+                RenamedToLegacy = $false
+            }
+            $stageRecords.Add($rec)
+
+            $updOut = Invoke-GmsDockerCliRaw -Args @('update', '--restart=no', $cname) -DockerExecutor $DockerExecutor
+            if ($LASTEXITCODE -ne 0) {
+                throw "Failed disabling restart policy while staging '$cname': $($updOut | Out-String)"
+            }
+            $rec['RestartModified'] = $true
+
+            if ($plan['WasRunning']) {
+                $stpOut = Invoke-GmsDockerCliRaw -Args @('stop', '-t', '15', $cname) -DockerExecutor $DockerExecutor
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Failed stopping legacy container '$cname' during staging: $($stpOut | Out-String)"
+                }
+                $postStopStatus = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{.State.Status}}', $cname) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+                if ($LASTEXITCODE -ne 0 -or $postStopStatus -eq 'running') {
+                    throw "Legacy container '$cname' did not stop cleanly during staging (status=$postStopStatus)."
+                }
+                $rec['StoppedByUs'] = $true
+            }
+
             $renOut = Invoke-GmsDockerCliRaw -Args @('rename', $cname, $legacyName) -DockerExecutor $DockerExecutor
             if ($LASTEXITCODE -ne 0) {
                 throw "Failed staging legacy container '$cname' -> '$legacyName': $($renOut | Out-String)"
             }
-            $stagedLegacy[$svcName] = @{ ContainerName = $cname; LegacyName = $legacyName; OriginalRestart = $origRestart }
+            $rec['RenamedToLegacy'] = $true
         }
-    }
 
-    # 4. Build scoped Compose config (backend + frontend only, external networks/volumes, pull_policy=never) & apply
-    $compObj = Build-GmsSpecDrivenComposeObject -Context $Context -ServicesToInclude $targetServices
-    $tmpFiles = $null
-    $composeDeploySucceeded = $false
-    try {
-        $tmpFiles = Write-GmsTransientComposeConfigFiles -Context $Context -ComposeObject $compObj
+        # 6. Apply scoped Compose replacement (backend + frontend only, external networks/volumes, pull_policy=never)
+        $composeUpStarted = $true
         $upArgs = @('up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '120') + $targetServices
         $upOut = Invoke-GmsComposeCommand -ProjectName $ProjectName -ComposeFile $tmpFiles.ComposeFile -EnvFilePath $tmpFiles.EmptyEnvFile -Args $upArgs -DockerExecutor $DockerExecutor -TimeoutMs 240000
         if ($LASTEXITCODE -ne 0) {
@@ -716,16 +781,68 @@ function Deploy-GmsComposeServices {
         return $true
     } finally {
         Remove-GmsTransientComposeConfigFiles -FilesObj $tmpFiles
-        foreach ($svcName in $stagedLegacy.Keys) {
-            $item = $stagedLegacy[$svcName]
+        for ($idx = $stageRecords.Count - 1; $idx -ge 0; $idx--) {
+            $rec = $stageRecords[$idx]
+            $plan = $rec['Plan']
+            $cname = [string]$plan['ContainerName']
+            $legacyName = [string]$plan['LegacyName']
+            $origRestart = [string]$plan['ActualRestartPolicy']
+            $wasRunning = [bool]$plan['WasRunning']
+
             if ($composeDeploySucceeded) {
-                [void](Invoke-GmsDockerCliRaw -Args @('rm', '-f', $item.LegacyName) -DockerExecutor $DockerExecutor -SuppressStderr)
+                if ($rec['RenamedToLegacy']) {
+                    [void](Invoke-GmsDockerCliRaw -Args @('rm', '-f', $legacyName) -DockerExecutor $DockerExecutor -SuppressStderr)
+                }
+                continue
+            }
+
+            if ($rec['RenamedToLegacy']) {
+                $legacyExists = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${legacyName}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+                if (-not [string]::IsNullOrWhiteSpace($legacyExists)) {
+                    Write-Host "  [WARN] Compose deploy/staging failed; restoring staged fallback '$legacyName' -> '$cname'..." -ForegroundColor Yellow
+                    if ($composeUpStarted) {
+                        $partialNewId = (Invoke-GmsDockerCliRaw -Args @('ps', '-a', '-q', '-f', "name=^/${cname}$") -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+                        if (-not [string]::IsNullOrWhiteSpace($partialNewId)) {
+                            [void](Invoke-GmsDockerCliRaw -Args @('update', '--restart=no', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+                            [void](Invoke-GmsDockerCliRaw -Args @('stop', '-t', '10', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+                            $rmOut = Invoke-GmsDockerCliRaw -Args @('rm', '-f', $cname) -DockerExecutor $DockerExecutor -SuppressStderr
+                            if ($LASTEXITCODE -ne 0) {
+                                Write-Warning "Cleanup could not remove partial Compose container '$cname': $($rmOut | Out-String)"
+                            }
+                        }
+                    }
+                    $renBackOut = Invoke-GmsDockerCliRaw -Args @('rename', $legacyName, $cname) -DockerExecutor $DockerExecutor -SuppressStderr
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Warning "Failed restoring legacy container '$legacyName' -> '$cname': $($renBackOut | Out-String)"
+                        continue
+                    }
+                } else {
+                    Write-Warning "Expected staged fallback container '$legacyName' was not found during rollback."
+                    continue
+                }
             } else {
-                Write-Host "  [WARN] Compose deploy failed; restoring staged fallback '$($item.LegacyName)' -> '$($item.ContainerName)'..." -ForegroundColor Yellow
-                [void](Invoke-GmsDockerCliRaw -Args @('rm', '-f', $item.ContainerName) -DockerExecutor $DockerExecutor -SuppressStderr)
-                [void](Invoke-GmsDockerCliRaw -Args @('rename', $item.LegacyName, $item.ContainerName) -DockerExecutor $DockerExecutor -SuppressStderr)
-                [void](Invoke-GmsDockerCliRaw -Args @('update', "--restart=$($item.OriginalRestart)", $item.ContainerName) -DockerExecutor $DockerExecutor -SuppressStderr)
-                [void](Invoke-GmsDockerCliRaw -Args @('start', $item.ContainerName) -DockerExecutor $DockerExecutor -SuppressStderr)
+                Write-Host "  [WARN] Compose staging aborted before rename for '$cname'; restoring pre-staging state..." -ForegroundColor Yellow
+            }
+
+            if ($rec['RestartModified'] -or $rec['RenamedToLegacy']) {
+                $rstUpd = Invoke-GmsDockerCliRaw -Args @('update', "--restart=$origRestart", $cname) -DockerExecutor $DockerExecutor -SuppressStderr
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Warning "Failed restoring restart policy '$origRestart' on '$cname': $($rstUpd | Out-String)"
+                }
+            }
+            if ($wasRunning) {
+                $curSt = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{.State.Status}}', $cname) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+                if ($curSt -ne 'running') {
+                    $stOut = Invoke-GmsDockerCliRaw -Args @('start', $cname) -DockerExecutor $DockerExecutor -SuppressStderr
+                    if ($LASTEXITCODE -ne 0) {
+                        Write-Warning "Failed restarting preserved container '$cname': $($stOut | Out-String)"
+                    }
+                }
+            } else {
+                $curSt = (Invoke-GmsDockerCliRaw -Args @('inspect', '--format', '{{.State.Status}}', $cname) -DockerExecutor $DockerExecutor -SuppressStderr | Out-String).Trim()
+                if ($curSt -eq 'running') {
+                    [void](Invoke-GmsDockerCliRaw -Args @('stop', '-t', '15', $cname) -DockerExecutor $DockerExecutor -SuppressStderr)
+                }
             }
         }
     }
