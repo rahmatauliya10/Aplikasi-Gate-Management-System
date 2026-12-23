@@ -221,7 +221,8 @@ try {
     }
 
     # --- Step 1: Check Compose / Runtime Spec and Env File Existence ---
-    if ($RuntimeMode -eq "Compose" -and -not (Test-Path -Path $ComposeFilePath -PathType Leaf)) {
+    [bool]$UseSpecDrivenCompose = ($RuntimeMode -eq "Compose" -and $null -ne $LoadedWatchdogSpec -and ($PSBoundParameters.ContainsKey('RuntimeSpecPath') -or -not $PSBoundParameters.ContainsKey('ComposeFilePath')))
+    if ($RuntimeMode -eq "Compose" -and (-not $UseSpecDrivenCompose) -and -not (Test-Path -Path $ComposeFilePath -PathType Leaf)) {
         throw "Production Compose File missing: $ComposeFilePath"
     }
     if (-not (Test-Path -Path $EnvFilePath -PathType Leaf)) {
@@ -378,7 +379,112 @@ try {
         exit 0
     }
 
-    # --- Compose Runtime Path (explicitly retains `-p $ProjectName` on every command) ---
+    # --- Spec-Driven Compose Runtime Path (Group `aplikasigatemanagementsystem`, zero postgres/nginx recreation) ---
+    if ($UseSpecDrivenCompose) {
+        [void](Assert-GmsComposePreflight -Context $WatchdogContext -SkipCredentialCheck:$VerifyOnlyFromOrchestrator)
+
+        if (-not $VerifyOnlyFromOrchestrator) {
+            Write-SanitizedLog -Message "Checking stopped/missing GMS Production containers in Spec-Driven Compose cold-boot recovery mode..." -Level "INFO"
+            $releaseManifestPath = if (-not [string]::IsNullOrWhiteSpace($ActiveReleaseManifestPath)) {
+                [System.IO.Path]::GetFullPath($ActiveReleaseManifestPath)
+            } else {
+                Join-Path $EffectiveStateRoot "deploy\releases\stable.json"
+            }
+            if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
+                $releaseManifestPath = Join-Path $EffectiveStateRoot "deploy\release_manifest.json"
+            }
+            $activePointerPath = if (-not [string]::IsNullOrWhiteSpace($ActiveReleasePointerPath)) {
+                [System.IO.Path]::GetFullPath($ActiveReleasePointerPath)
+            } else {
+                Join-Path $EffectiveStateRoot "state\active-release.json"
+            }
+
+            $pgIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres' -IncludeStopped)
+            $pgRunning = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'postgres')
+            if ($pgIds.Count -gt 0 -and $pgRunning.Count -eq 0) {
+                $pgCname = [string]$LoadedWatchdogSpec['services']['postgres']['containerName']
+                Write-SanitizedLog -Message "Starting existing stopped PostgreSQL container [$pgCname]..." -Level "INFO"
+                $pgStartRes = Invoke-GmsDockerCliResult -Args @('start', $pgCname) -TimeoutMs 60000
+                if ($pgStartRes.ExitCode -ne 0) {
+                    Write-SanitizedLog -Message "PostgreSQL start returned Exit=$($pgStartRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $pgStartRes.Stderr.Trim())" -Level "WARN"
+                }
+            }
+
+            $needComposeRecover = $false
+            foreach ($svcNeed in @('backend', 'frontend')) {
+                $scName = [string]$LoadedWatchdogSpec['services'][$svcNeed]['containerName']
+                $allIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName $svcNeed -IncludeStopped)
+                $runIds = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName $svcNeed)
+                if ($allIds.Count -gt 0 -and $runIds.Count -eq 0) {
+                    $lblProj = (Invoke-GmsDockerCliResult -Args @('inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', $scName) -TimeoutMs 10000).Stdout.Trim()
+                    if ($lblProj -ne $ProjectName) {
+                        $needComposeRecover = $true
+                    } else {
+                        Write-SanitizedLog -Message "Starting stopped Compose container [$scName]..." -Level "INFO"
+                        $svcStartRes = Invoke-GmsDockerCliResult -Args @('start', $scName) -TimeoutMs 60000
+                        if ($svcStartRes.ExitCode -ne 0) {
+                            Write-SanitizedLog -Message "Container [$scName] start returned Exit=$($svcStartRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $svcStartRes.Stderr.Trim())" -Level "WARN"
+                        }
+                    }
+                } elseif ($allIds.Count -eq 0) {
+                    $needComposeRecover = $true
+                } else {
+                    $lblProj = (Invoke-GmsDockerCliResult -Args @('inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', $scName) -TimeoutMs 10000).Stdout.Trim()
+                    if ($lblProj -ne $ProjectName) {
+                        $needComposeRecover = $true
+                    }
+                }
+            }
+            if ($needComposeRecover) {
+                $manBackendDig = ""
+                $manFrontendDig = ""
+                $manGitSha = ""
+                if (Test-Path -LiteralPath $activePointerPath -PathType Leaf) {
+                    $apObj = Get-Content -LiteralPath $activePointerPath -Raw | ConvertFrom-Json
+                    if ($apObj.digests.backend -and $apObj.digests.frontend) {
+                        $manBackendDig = [string]$apObj.digests.backend
+                        $manFrontendDig = [string]$apObj.digests.frontend
+                        $manGitSha = if ($apObj.PSObject.Properties['gitSha']) { [string]$apObj.gitSha } else { '' }
+                    }
+                }
+                if (-not $manBackendDig -or -not $manFrontendDig) {
+                    if (-not (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf)) {
+                        throw "Missing/ungrouped container(s) detected and no verified release manifest or active-release pointer found."
+                    }
+                    $manObj = Get-Content -LiteralPath $releaseManifestPath -Raw | ConvertFrom-Json
+                    $manBackendDig = if ($manObj.backend.digest) { [string]$manObj.backend.digest } else { '' }
+                    $manFrontendDig = if ($manObj.frontend.digest) { [string]$manObj.frontend.digest } else { '' }
+                    $manGitSha = if ($manObj.PSObject.Properties['gitSha']) { [string]$manObj.gitSha } else { '' }
+                }
+                $beRepo = [string]$LoadedWatchdogSpec['services']['backend']['repository']
+                $feRepo = [string]$LoadedWatchdogSpec['services']['frontend']['repository']
+                if (-not $manBackendDig -or -not $manFrontendDig) {
+                    throw "Release manifest lacks immutable backend/frontend digests for Compose recovery."
+                }
+                $WatchdogContext['BackendImage'] = "${beRepo}@${manBackendDig}"
+                $WatchdogContext['FrontendImage'] = "${feRepo}@${manFrontendDig}"
+                $WatchdogContext['GitSha'] = $manGitSha
+                Write-SanitizedLog -Message "Booting/grouping application containers strictly from immutable manifest/pointer digests via Compose..." -Level "WARN"
+                [void](Deploy-GmsComposeServices -Context $WatchdogContext)
+            }
+            if ($EffectiveRequireNginx -and $LoadedWatchdogSpec['services'].Contains('nginx-proxy')) {
+                $ngAll = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy' -IncludeStopped)
+                $ngRun = @(Get-GmsDockerCliServiceContainerIds -Context $WatchdogContext -ServiceName 'nginx-proxy')
+                if ($ngAll.Count -gt 0 -and $ngRun.Count -eq 0) {
+                    $ngStartRes = Invoke-GmsDockerCliResult -Args @('start', [string]$LoadedWatchdogSpec['services']['nginx-proxy']['containerName']) -TimeoutMs 30000
+                    if ($ngStartRes.ExitCode -ne 0) {
+                        Write-SanitizedLog -Message "Nginx start returned Exit=$($ngStartRes.ExitCode): $(ConvertTo-GmsRedactedDiagnostic -Text $ngStartRes.Stderr.Trim())" -Level "WARN"
+                    }
+                }
+            }
+        }
+
+        [void](Test-GmsComposeHealth -Context $WatchdogContext -RequireFrontend:$RequireFrontend -RequireNginx:$EffectiveRequireNginx)
+        Write-SanitizedLog -Message "Spec-Driven Compose Watchdog verification PASSED in $($OverallTimer.Elapsed.TotalSeconds) seconds." -Level "SUCCESS"
+        exit 0
+    }
+
+    # --- Legacy Static Compose Runtime Path (explicitly retains `-p $ProjectName` on every command) ---
     Write-SanitizedLog -Message "Validating Docker Compose configuration syntax..." -Level "INFO"
     $cmpCfgRes = Invoke-GmsNativeProcess -FilePath $VerifiedDockerBin -ArgumentList @('compose', '-p', $ProjectName, '--env-file', $EnvFilePath, '-f', $ComposeFilePath, 'config', '--quiet') -TimeoutMs 30000
     if ($cmpCfgRes.ExitCode -ne 0) {

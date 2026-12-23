@@ -1,7 +1,9 @@
 # GMS Controlled In-Place Production Deployment & Resumable Migration Runbook (Windows PowerShell 5.1)
 
 **Scope:** Authorized operators on **FMS-SKD** running **Windows PowerShell 5.1** under organizational `RemoteSigned` policy (**without** `-ExecutionPolicy Bypass`).
-**Runtime Mode:** `-RuntimeMode DockerCli` using immutable `@sha256:...` digests and `deploy\runtime\gms-production.runtime.json`.
+**Runtime Modes:**
+- **Primary Unified Grouping (`-RuntimeMode Compose`):** Spec-driven Compose grouping inside `aplikasigatemanagementsystem` (`gate-system-backend`, `gate-system-frontend` unified with `gate-system-postgres`, `gate-system-nginx`, and historical `gate-system-migrator`) using `deploy\runtime\gms-localbackup.runtime.json` (or `gms-production.runtime.json`) and immutable `@sha256:...` digests — never running the outdated static `docker-compose.localbackup.prod.yml` verbatim and never recreating `gate-system-postgres` or `gate-system-nginx`.
+- **Verified Fallback (`-RuntimeMode DockerCli`):** Explicit non-Compose container management preserved if host security policies block `docker compose`.
 
 > [!CAUTION]
 > **Production Protection Boundaries:** NEVER modify or restart Windows, Rancher Desktop, WSL, IIS, Pacific (`port 55` / `port 66`), Trend Micro, Windows Firewall, Smart App Control, PostgreSQL data volumes, or historical backups/releases outside explicit Change-Owner authorization. Never pass `-ExecutionPolicy Bypass`.
@@ -14,11 +16,12 @@ Run before planning or authorizing any `Prepare`, `Commit`, `Resume`, or `Recove
 
 ```powershell
 $Control = 'C:\gms\release_control'  # verified immutable control-plane release dir
-$Spec    = 'C:\gms\deploy\runtime\gms-production.runtime.json'
+$Spec    = 'C:\gms\deploy\runtime\gms-localbackup.runtime.json'
 $EnvFile = 'C:\gms\backend\.env'
+$Mode    = 'Compose'  # Use 'DockerCli' only if docker compose is blocked by host policy
 
 powershell.exe -NoProfile -File (Join-Path $Control 'scripts\Update-GMS.ps1') `
-  -Action Status -RuntimeMode DockerCli -RuntimeSpecPath $Spec -EnvFilePath $EnvFile | ConvertFrom-Json
+  -Action Status -RuntimeMode $Mode -RuntimeSpecPath $Spec -EnvFilePath $EnvFile | ConvertFrom-Json
 ```
 
 Also inspect read-only on host:
@@ -67,7 +70,7 @@ All release validation, image staging, role/storage checks, preliminary backup, 
 ```powershell
 powershell.exe -NoProfile -File (Join-Path $Control 'scripts\Update-GMS.ps1') `
   -Action Prepare `
-  -RuntimeMode DockerCli `
+  -RuntimeMode $Mode `
   -RuntimeSpecPath $Spec `
   -ExpectedRuntimeSpecSha256 $SpecSha `
   -EnvFilePath $EnvFile `
@@ -76,10 +79,10 @@ powershell.exe -NoProfile -File (Join-Path $Control 'scripts\Update-GMS.ps1') `
   -BackendDigest 'sha256:<64-HEX>' `
   -FrontendDigest 'sha256:<64-HEX>' `
   -MigratorDigest 'sha256:<64-HEX>' `
-  -PreviousReleaseTag '637fe0251430ee40a056cf7dc3f00078c71a4c40' `
-  -PreviousBackendDigest 'sha256:2fbcb98b5ee705cbd8172e56f97604d52bccaa36ec1e1b3a73f2d1bb307775dd' `
-  -PreviousFrontendDigest 'sha256:86e3cd916e26912e7ad4a58fa21d0e20d86f11cb6b69101b83dbdfbad77f9bd6' `
-  -PreviousMigratorDigest 'sha256:10579c0fae26d417b02d56f234fdeb6b16a5062144c700015adb7baf89f89458'
+  -PreviousReleaseTag '<40-CHAR-PREV-GIT-SHA>' `
+  -PreviousBackendDigest 'sha256:<64-HEX>' `
+  -PreviousFrontendDigest 'sha256:<64-HEX>' `
+  -PreviousMigratorDigest 'sha256:<64-HEX>'
 ```
 
 - Output: `C:\gms\maintenance\deploy-prepared.json` (`status = PREPARATION_COMPLETED`) and `C:\gms\deploy\prepare-readiness-<id>.json`.
@@ -89,17 +92,17 @@ powershell.exe -NoProfile -File (Join-Path $Control 'scripts\Update-GMS.ps1') `
 
 ## 3. Phase 2 — Controlled `Commit` (Maintenance Window)
 
-Execute only after `-Action Prepare` succeeds and the maintenance window is authorized. Supply a `SECURITY` smoke operator account (or `WAREHOUSE`/`QC` with non-empty `UserWarehouseAccess` scope) securely at runtime:
+Execute only after `-Action Prepare` succeeds and the maintenance window is authorized. Supply a `SECURITY` smoke operator account (preferred), `ADMIN` account (supported when explicitly chosen by operator), or `WAREHOUSE`/`QC` with non-empty `UserWarehouseAccess` scope securely at runtime. `Assert-StrictSmokeGate` automatically resolves the official `CORS_ORIGIN` configured in `$EnvFile` (for example `http://10.13.19.100:8080`):
 
 ```powershell
-$secUser = Read-Host 'Smoke operator username (SECURITY recommended)'
+$secUser = Read-Host 'Smoke operator username (SECURITY recommended; ADMIN or scoped WAREHOUSE/QC accepted)'
 $secPass = Read-Host 'Smoke operator password' -AsSecureString
 $bstr = [System.Runtime.InteropServices.Marshal]::SecureStringToBSTR($secPass)
 try {
     $plainPass = [System.Runtime.InteropServices.Marshal]::PtrToStringAuto($bstr)
     powershell.exe -NoProfile -File (Join-Path $Control 'scripts\Update-GMS.ps1') `
       -Action Commit `
-      -RuntimeMode DockerCli `
+      -RuntimeMode $Mode `
       -RuntimeSpecPath $Spec `
       -ExpectedRuntimeSpecSha256 $SpecSha `
       -EnvFilePath $EnvFile `
@@ -108,10 +111,10 @@ try {
       -BackendDigest 'sha256:<64-HEX>' `
       -FrontendDigest 'sha256:<64-HEX>' `
       -MigratorDigest 'sha256:<64-HEX>' `
-      -PreviousReleaseTag '637fe0251430ee40a056cf7dc3f00078c71a4c40' `
-      -PreviousBackendDigest 'sha256:2fbcb98b5ee705cbd8172e56f97604d52bccaa36ec1e1b3a73f2d1bb307775dd' `
-      -PreviousFrontendDigest 'sha256:86e3cd916e26912e7ad4a58fa21d0e20d86f11cb6b69101b83dbdfbad77f9bd6' `
-      -PreviousMigratorDigest 'sha256:10579c0fae26d417b02d56f234fdeb6b16a5062144c700015adb7baf89f89458' `
+      -PreviousReleaseTag '<40-CHAR-PREV-GIT-SHA>' `
+      -PreviousBackendDigest 'sha256:<64-HEX>' `
+      -PreviousFrontendDigest 'sha256:<64-HEX>' `
+      -PreviousMigratorDigest 'sha256:<64-HEX>' `
       -SmokeOperatorUser $secUser `
       -SmokeOperatorPassword $plainPass `
       -MigrationTimeoutSeconds 600
@@ -148,7 +151,7 @@ Execute forward recovery when recommended (`RecommendedAction = ForwardResume` o
 ```powershell
 powershell.exe -NoProfile -File (Join-Path $Control 'scripts\Update-GMS.ps1') `
   -Action Resume `
-  -RuntimeMode DockerCli `
+  -RuntimeMode $Mode `
   -RuntimeSpecPath $Spec `
   -ExpectedRuntimeSpecSha256 $SpecSha `
   -EnvFilePath $EnvFile `
@@ -190,3 +193,25 @@ Every successful `Commit` / `Resume` atomically reconciles:
 3. `C:\gms\deploy\current_release.txt`.
 4. `C:\gms\state\active-release.json` (only updated after `SMOKE_VERIFIED = true`).
 5. `C:\gms\maintenance\runtime-ledger.json` (`COMPLETED`, `TRAFFIC_OPENED = true`, `postDeployTxBaselineCount`, and phase `timingsMs`), removing stale `deploy-prepared.json` and clearing maintenance **last**.
+
+---
+
+## 6. Autostart Task, Local Backup Continuity & Safe GFS Retention Procedure
+
+After a successful cutover to a new verified release SHA or Compose runtime mode:
+
+```powershell
+# 1. Re-register GMS_Production_Autostart for the active runtime mode (NO -ExecutionPolicy Bypass)
+powershell.exe -NoProfile -File (Join-Path $Control 'scripts\register-gms-autostart-task.ps1') `
+  -RuntimeMode $Mode -RuntimeSpecPath $Spec -EnvFilePath $EnvFile -StateRoot 'D:\GMS-Production'
+
+# 2. Update/register GMS_Backup_Local_Copy so hourly verified copies dynamically follow active-release.json
+powershell.exe -NoProfile -File (Join-Path $Control 'scripts\backup-gms-local-copy.ps1') `
+  -Action Install -RuntimeSpecPath $Spec -StateRoot 'D:\GMS-Production' `
+  -DestinationRoot 'D:\GMS-Backup\Automatic' -BackupRoot 'D:\GMS-Backup' -ExpectedHostname 'FMS-SKD'
+
+# 3. Preview GFS retention cleanup safely (Dry-Run default: deletes 0 files; inspects SHA256.csv & protects .partial-*)
+powershell.exe -NoProfile -File (Join-Path $Control 'scripts\backup-gms-local-copy.ps1') `
+  -Action ApplyRetention -DestinationRoot 'D:\GMS-Backup\Automatic' -ExpectedHostname 'FMS-SKD' `
+  -KeepRecentHours 48 -KeepDailyDays 14 -KeepWeeklyWeeks 8 -KeepMonthlyMonths 6 -MinKeepCount 5
+```
