@@ -60,8 +60,13 @@ if (-not (Test-Path -Path $WatchdogScriptPath -PathType Leaf)) {
     throw "Watchdog script not found at path: $WatchdogScriptPath"
 }
 
-if (-not $RuntimeSpecPath -and $RuntimeMode -eq "DockerCli") {
-    $RuntimeSpecPath = Join-Path -Path $ProjectRootDir -ChildPath "deploy\runtime\gms-localbackup.runtime.json"
+if (-not $RuntimeSpecPath) {
+    $localBackupSpec = Join-Path -Path $ProjectRootDir -ChildPath "deploy\runtime\gms-localbackup.runtime.json"
+    if (Test-Path -LiteralPath $localBackupSpec -PathType Leaf) {
+        $RuntimeSpecPath = $localBackupSpec
+    } elseif ($RuntimeMode -eq "DockerCli") {
+        $RuntimeSpecPath = Join-Path -Path $ProjectRootDir -ChildPath "deploy\runtime\gms-production.runtime.json"
+    }
 }
 [string]$EffectiveEnvFilePath = if (-not [string]::IsNullOrWhiteSpace($EnvFilePath)) {
     [System.IO.Path]::GetFullPath($EnvFilePath)

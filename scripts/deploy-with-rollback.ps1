@@ -289,11 +289,11 @@ function Get-GmsOrchestratorContext {
 }
 
 function Invoke-GmsRuntimePreflight {
-    param([hashtable]$Context, [switch]$SkipDaemonCheck)
+    param([hashtable]$Context, [switch]$SkipDaemonCheck, [switch]$SkipCredentialCheck)
     if ($Context['RuntimeMode'] -eq 'DockerCli') {
-        return (Assert-GmsDockerCliPreflight -Context $Context -SkipDaemonCheck:$SkipDaemonCheck)
+        return (Assert-GmsDockerCliPreflight -Context $Context -SkipDaemonCheck:$SkipDaemonCheck -SkipCredentialCheck:$SkipCredentialCheck)
     }
-    return (Assert-GmsComposePreflight -Context $Context -SkipDaemonCheck:$SkipDaemonCheck)
+    return (Assert-GmsComposePreflight -Context $Context -SkipDaemonCheck:$SkipDaemonCheck -SkipCredentialCheck:$SkipCredentialCheck)
 }
 
 function Invoke-GmsRuntimeStopWriters {
@@ -318,6 +318,31 @@ function Invoke-GmsRuntimeDeployStack {
         return (Deploy-GmsDockerCliServices -Context $Context)
     }
     return (Deploy-GmsComposeServices -Context $Context)
+}
+
+function Invoke-GmsRuntimeResilientMigrator {
+    param(
+        [Parameter(Mandatory = $true)][hashtable]$Context,
+        [Parameter(Mandatory = $true)][string[]]$CommandArgs,
+        [Parameter(Mandatory = $true)][string]$OperationId,
+        [Parameter(Mandatory = $false)][string]$TargetReleaseTag = '',
+        [Parameter(Mandatory = $false)][int]$MonitorTimeoutSeconds = 600
+    )
+    if ($Context['RuntimeMode'] -eq 'DockerCli') {
+        return (Invoke-GmsDockerCliResilientMigrator -Context $Context -CommandArgs $CommandArgs -OperationId $OperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $MonitorTimeoutSeconds)
+    }
+    if ($null -ne $Context['Spec'] -and (Get-Command Invoke-GmsComposeResilientMigrator -ErrorAction SilentlyContinue)) {
+        return (Invoke-GmsComposeResilientMigrator -Context $Context -CommandArgs $CommandArgs -OperationId $OperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $MonitorTimeoutSeconds)
+    }
+    $migOut = Invoke-GmsComposeMigrator -Context $Context -CommandArgs $CommandArgs
+    return [PSCustomObject]@{
+        Status           = if ($LASTEXITCODE -eq 0) { 'COMPLETED' } else { 'FAILED' }
+        ContainerRunning = $false
+        ExitCode         = [int]$LASTEXITCODE
+        OOMKilled        = $false
+        ContainerName    = 'migrator'
+        Logs             = ($migOut | Out-String)
+    }
 }
 
 function Verify-Image-Digest {
@@ -961,6 +986,46 @@ function Resolve-PredeployBackupManifest {
     return $resolvedPath
 }
 
+function Resolve-GmsSmokeTargetUrls {
+    param(
+        [Parameter(Mandatory = $false)][System.Collections.IDictionary]$Spec = $null,
+        [Parameter(Mandatory = $false)][string]$EnvPath = ''
+    )
+    $dotEnvMap = @{}
+    if ($EnvPath -and (Test-Path -LiteralPath $EnvPath -PathType Leaf)) {
+        $dotEnvMap = Read-GmsDotEnv -EnvFilePath $EnvPath
+    }
+    [string]$apiUrl = [string]$env:PROD_API_URL
+    [string]$feUrl  = [string]$env:PROD_FRONTEND_URL
+    [string]$cors   = [string]$env:CORS_ORIGIN
+
+    if ($Spec -and $Spec.Contains('gateway')) {
+        $gwMode = [string]$Spec['gateway']['mode']
+        $gwPort = if ($Spec['gateway']['httpPort']) { [int]$Spec['gateway']['httpPort'] } else { 8080 }
+        if ($gwMode -in @('frontend-http-8080', 'nginx-proxy-existing-http-8080')) {
+            if ([string]::IsNullOrWhiteSpace($apiUrl)) { $apiUrl = "http://127.0.0.1:${gwPort}" }
+            if ([string]::IsNullOrWhiteSpace($feUrl))  { $feUrl  = "http://127.0.0.1:${gwPort}" }
+        }
+        if ([string]::IsNullOrWhiteSpace($cors)) {
+            if ($dotEnvMap.Contains('CORS_ORIGIN') -and -not [string]::IsNullOrWhiteSpace([string]$dotEnvMap['CORS_ORIGIN'])) {
+                $cors = ([string]$dotEnvMap['CORS_ORIGIN']).Split(',')[0].Trim()
+            } elseif ($Spec['gateway'].Contains('officialOrigin') -and -not [string]::IsNullOrWhiteSpace([string]$Spec['gateway']['officialOrigin'])) {
+                $cors = [string]$Spec['gateway']['officialOrigin']
+            } elseif ($gwMode -in @('frontend-http-8080', 'nginx-proxy-existing-http-8080')) {
+                $cors = "http://127.0.0.1:${gwPort}"
+            }
+        }
+    } elseif ([string]::IsNullOrWhiteSpace($cors) -and $dotEnvMap.Contains('CORS_ORIGIN') -and -not [string]::IsNullOrWhiteSpace([string]$dotEnvMap['CORS_ORIGIN'])) {
+        $cors = ([string]$dotEnvMap['CORS_ORIGIN']).Split(',')[0].Trim()
+    }
+
+    return [PSCustomObject]@{
+        ApiUrl     = $apiUrl
+        FrontendUrl = $feUrl
+        CorsOrigin = $cors
+    }
+}
+
 function Assert-StrictSmokeGate {
     param(
         [string]$PhaseTitle = "Post-Deployment",
@@ -972,17 +1037,15 @@ function Assert-StrictSmokeGate {
     $toolchain = Assert-GmsSmokeToolchainReady -SmokeScriptPath $SmokeScript -NodeBinaryPath $(if ($NodeBinary) { $NodeBinary } else { $script:VerifiedNodeBinary })
     $script:VerifiedNodeBinary = $toolchain.NodeBinary
 
-    if ($script:LoadedRuntimeSpec -and $script:LoadedRuntimeSpec.Contains('gateway')) {
-        $gwMode = [string]$script:LoadedRuntimeSpec['gateway']['mode']
-        $gwPort = if ($script:LoadedRuntimeSpec['gateway']['httpPort']) { [int]$script:LoadedRuntimeSpec['gateway']['httpPort'] } else { 8080 }
-        if ($gwMode -in @('frontend-http-8080', 'nginx-proxy-existing-http-8080')) {
-            if (-not $env:PROD_API_URL) { $env:PROD_API_URL = "http://127.0.0.1:${gwPort}" }
-            if (-not $env:PROD_FRONTEND_URL) { $env:PROD_FRONTEND_URL = "http://127.0.0.1:${gwPort}" }
-            if (-not $env:CORS_ORIGIN) { $env:CORS_ORIGIN = "http://127.0.0.1:${gwPort}" }
-        }
-    }
+    $resolvedSmokeUrls = Resolve-GmsSmokeTargetUrls -Spec $script:LoadedRuntimeSpec -EnvPath $EffectiveEnvFilePath
+    [string]$prevApiUrl  = $env:PROD_API_URL
+    [string]$prevFeUrl   = $env:PROD_FRONTEND_URL
+    [string]$prevCors    = $env:CORS_ORIGIN
+    if ($resolvedSmokeUrls.ApiUrl)     { $env:PROD_API_URL = $resolvedSmokeUrls.ApiUrl }
+    if ($resolvedSmokeUrls.FrontendUrl){ $env:PROD_FRONTEND_URL = $resolvedSmokeUrls.FrontendUrl }
+    if ($resolvedSmokeUrls.CorsOrigin) { $env:CORS_ORIGIN = $resolvedSmokeUrls.CorsOrigin }
 
-    Write-Host "[GMS RELEASE GATE] Executing $PhaseTitle non-mutating strict smoke verification (--require-passed)..." -ForegroundColor Cyan
+    Write-Host "[GMS RELEASE GATE] Executing $PhaseTitle non-mutating strict smoke verification (--require-passed, API=$($env:PROD_API_URL), Origin=$($env:CORS_ORIGIN))..." -ForegroundColor Cyan
     if (Test-Path $SmokeEvidenceFile) {
         Remove-Item $SmokeEvidenceFile -Force -ErrorAction SilentlyContinue
     }
@@ -1000,6 +1063,9 @@ function Assert-StrictSmokeGate {
         }
     } finally {
         $env:SMOKE_EVIDENCE_PATH = $prevSmokeOut
+        if ([string]::IsNullOrEmpty($prevApiUrl)) { Remove-Item Env:PROD_API_URL -ErrorAction SilentlyContinue } else { $env:PROD_API_URL = $prevApiUrl }
+        if ([string]::IsNullOrEmpty($prevFeUrl))  { Remove-Item Env:PROD_FRONTEND_URL -ErrorAction SilentlyContinue } else { $env:PROD_FRONTEND_URL = $prevFeUrl }
+        if ([string]::IsNullOrEmpty($prevCors))   { Remove-Item Env:CORS_ORIGIN -ErrorAction SilentlyContinue } else { $env:CORS_ORIGIN = $prevCors }
     }
     if ($smokeExit -ne 0) {
         throw "$PhaseTitle smoke verification FAILED with exit code $smokeExit! Traffic remains frozen in maintenance mode. Detail: $(ConvertTo-GmsRedactedDiagnostic -Text $smokeOutputText)"
@@ -1753,6 +1819,7 @@ function Invoke-GmsPostMigrationVerifyAndFinalize {
             if (-not $DeploySmokePassed) {
                 throw "CRITICAL RELEASE GATE BLOCKED: Strict smoke test did not produce a verified PASSED verdict."
             }
+            $smokeUrlsPreBind = Resolve-GmsSmokeTargetUrls -Spec $script:LoadedRuntimeSpec -EnvPath $EffectiveEnvFilePath
             $smokeBindObj = [ordered]@{
                 operationId        = $OperationId
                 targetReleaseTag   = $TargetReleaseTag
@@ -1762,7 +1829,7 @@ function Invoke-GmsPostMigrationVerifyAndFinalize {
                 backendDigest      = [string]$TargetDigests['backend']
                 frontendDigest     = [string]$TargetDigests['frontend']
                 migratorDigest     = [string]$TargetDigests['migrator']
-                apiUrl             = [string]$env:PROD_API_URL
+                apiUrl             = [string]$smokeUrlsPreBind.ApiUrl
             }
             [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $Operation -Phase 'HEALTH_VERIFIED' -OperationId $OperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $PreviousDigests -TargetDigests $TargetDigests -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $DbInstallUuid -Checkpoints @{ smokeVerified = $true } -DeploymentCheckpoints @{ SMOKE_VERIFIED = $true } -SmokeVerificationBinding $smokeBindObj -TimingsMs $TimingsMs)
         } finally {
@@ -2401,7 +2468,7 @@ if ($ResumeDeployment) {
             $resMigVerMode = 'LegacySchemaVerificationAfterMonitorTimeout'
         }
         [bool]$resReqRoleGrants = (Test-GmsHasDbRoleGrantVars -Context $resCtx)
-        [void](Assert-GmsMigrationCompletionGate -Context $resCtx -ExpectedMigrationChecksums $expMigCheck -MigratorExitCode $resMigExitCode -MigratorOomKilled $resMigOom -AllowMissingExitCodeForLegacySchemaOnly:$allowMissingExitCode -RunMigratorInvariantScripts:($RuntimeMode -eq 'DockerCli' -and -not $SkipIsolatedRehearsal) -VerifyCoreTablesAndConstraints -RequireDatabaseRoleGrants:$resReqRoleGrants)
+        [void](Assert-GmsMigrationCompletionGate -Context $resCtx -ExpectedMigrationChecksums $expMigCheck -MigratorExitCode $resMigExitCode -MigratorOomKilled $resMigOom -AllowMissingExitCodeForLegacySchemaOnly:$allowMissingExitCode -RunMigratorInvariantScripts:(($null -ne $resCtx['Spec']) -and -not $SkipIsolatedRehearsal) -VerifyCoreTablesAndConstraints -RequireDatabaseRoleGrants:$resReqRoleGrants)
         [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation 'Resume' -Phase 'MIGRATION_VERIFIED' -OperationId $opToResume -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMapR -TargetDigests $tgtDigsMapR -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $capManPath -SnapshotPath $capSnapPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $ledUuid -MigrationVerificationMode $resMigVerMode -DeploymentCheckpoints @{ MIGRATION_COMPLETED = $true; MIGRATION_VERIFIED = $true })
         if ($FaultInjectionPhase -eq 'AFTER_MIGRATION_VERIFIED' -or $FaultInjectionPhase -eq 'AFTER_MIGRATION' -or $env:GMS_FAULT_INJECTION_PHASE -in @('AFTER_MIGRATION', 'AFTER_MIGRATION_VERIFIED')) {
             throw "INJECTED_FAULT_AFTER_MIGRATION_VERIFIED: Simulated interruption after verified migration completion."
@@ -2420,6 +2487,13 @@ if ($ResumeDeployment) {
                 if (-not $expBeId -or $expBeId -ne $actBeId -or -not $expFeId -or $expFeId -ne $actFeId) {
                     $skipContainers = $false
                 }
+                if ($skipContainers -and $RuntimeMode -eq 'Compose') {
+                    $beCompProj = (Invoke-GmsNativeProcess -FilePath $dkBinRes -ArgumentList @('inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', [string]$resCtx['Spec']['services']['backend']['containerName']) -TimeoutMs 10000).Stdout.Trim()
+                    $feCompProj = (Invoke-GmsNativeProcess -FilePath $dkBinRes -ArgumentList @('inspect', '--format', '{{index .Config.Labels "com.docker.compose.project"}}', [string]$resCtx['Spec']['services']['frontend']['containerName']) -TimeoutMs 10000).Stdout.Trim()
+                    if ($beCompProj -ne $ProjectName -or $feCompProj -ne $ProjectName) {
+                        $skipContainers = $false
+                    }
+                }
             } catch {
                 $skipContainers = $false
             }
@@ -2427,11 +2501,7 @@ if ($ResumeDeployment) {
         $skipSmoke = $false
         if ($null -ne $dcpNow -and $dcpNow.PSObject.Properties['SMOKE_VERIFIED'] -and [bool]$dcpNow.SMOKE_VERIFIED -and $skipContainers) {
             $sb = if ($existingLedger.PSObject.Properties['smokeVerificationBinding']) { $existingLedger.smokeVerificationBinding } else { $null }
-            $effApiNow = [string]$env:PROD_API_URL
-            if (-not $effApiNow -and $resCtx['Spec'].Contains('gateway')) {
-                $gwPortRes = if ($resCtx['Spec']['gateway']['httpPort']) { [int]$resCtx['Spec']['gateway']['httpPort'] } else { 8080 }
-                $effApiNow = "http://127.0.0.1:${gwPortRes}"
-            }
+            $effApiNow = (Resolve-GmsSmokeTargetUrls -Spec $resCtx['Spec'] -EnvPath $EffectiveEnvFilePath).ApiUrl
             if ($null -ne $sb -and
                 [string]$sb.operationId -eq $opToResume -and
                 [string]$sb.targetReleaseTag -eq $TargetReleaseTag -and
@@ -2492,7 +2562,7 @@ if ($PreflightOnly -or $PlanOnly) {
                 -RequireImageLabels:$false)
         }
     }
-    [void](Invoke-GmsRuntimePreflight -Context $pfCtx)
+    [void](Invoke-GmsRuntimePreflight -Context $pfCtx -SkipCredentialCheck:$allowUnresolved)
     if ($script:LoadedRuntimeSpec) {
         $planObj = Build-GmsDeploymentPlan -Spec $script:LoadedRuntimeSpec -RuntimeMode $RuntimeMode -TargetReleaseTag $TargetReleaseTag -BackendImage $env:BACKEND_IMAGE -FrontendImage $env:FRONTEND_IMAGE -MigratorImage $env:MIGRATOR_IMAGE -Operation $(if ($RollbackOnly) { 'Rollback' } else { 'Deploy' })
         Write-Host "[GMS PLAN / PREFLIGHT REPORT]" -ForegroundColor Cyan
@@ -2961,14 +3031,14 @@ try {
     $MigrationStarted = $true
     [void](Write-GmsRuntimeLedger -WorkspaceRoot $EffectiveStateRoot -Operation $OperationLabel -Phase 'MIGRATION_STARTED' -OperationId $script:CurrentOperationId -PreviousReleaseSha $PreviousReleaseTag -TargetReleaseTag $TargetReleaseTag -RuntimeMode $RuntimeMode -PreviousDigests $prevDigsMap -TargetDigests $tgtDigsMap -RuntimeSpecPath $EffectiveRuntimeSpecPath -RollbackManifestPath $CapturedManifestPath -SnapshotPath $CapturedSnapshotPath -MutationStarted $true -MigrationStarted $true -DbInstallationUuid $script:CapturedDbInstallUuid -DeploymentCheckpoints @{ MIGRATION_STARTED = $true } -TimingsMs $timings)
 
-    if ($RuntimeMode -eq 'DockerCli') {
+    if ($RuntimeMode -eq 'DockerCli' -or $null -ne $deployCtx['Spec']) {
         $migCmd = if ($FaultInjectionPhase -eq 'MIGRATION_MONITOR_TIMEOUT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'MIGRATION_MONITOR_TIMEOUT') {
             @('sh', '-c', 'sleep 22 && npx prisma migrate deploy')
         } else {
             @('npx', 'prisma', 'migrate', 'deploy')
         }
         $effMonTimeout = if ($FaultInjectionPhase -eq 'MIGRATION_MONITOR_TIMEOUT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'MIGRATION_MONITOR_TIMEOUT') { 2 } else { $MigrationTimeoutSeconds }
-        $migRes = Invoke-GmsDockerCliResilientMigrator -Context $deployCtx -CommandArgs $migCmd -OperationId $script:CurrentOperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $effMonTimeout
+        $migRes = Invoke-GmsRuntimeResilientMigrator -Context $deployCtx -CommandArgs $migCmd -OperationId $script:CurrentOperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $effMonTimeout
         if ($migRes.Status -eq 'RUNNING_TIMEOUT') {
             $MigrationMonitorTimedOut = $true
             $swMig.Stop()
@@ -2998,10 +3068,10 @@ try {
     # Step 1.9: MANDATORY Migration Completion Gate BEFORE starting any target backend writer
     $swMigVer = [System.Diagnostics.Stopwatch]::StartNew()
     Write-Host "[GMS Migration Gate] Verifying inventory, checksums, schema objects, invariants, and FK integrity..." -ForegroundColor Cyan
-    [int]$actualMigGateExit = if ($RuntimeMode -eq 'DockerCli') { [int]$migRes.ExitCode } else { 0 }
-    [bool]$actualMigGateOom = if ($RuntimeMode -eq 'DockerCli') { [bool]$migRes.OOMKilled } else { $false }
+    [int]$actualMigGateExit = if ($RuntimeMode -eq 'DockerCli' -or $null -ne $deployCtx['Spec']) { [int]$migRes.ExitCode } else { 0 }
+    [bool]$actualMigGateOom = if ($RuntimeMode -eq 'DockerCli' -or $null -ne $deployCtx['Spec']) { [bool]$migRes.OOMKilled } else { $false }
     [bool]$reqRoleGrants = (Test-GmsHasDbRoleGrantVars -Context $deployCtx)
-    [void](Assert-GmsMigrationCompletionGate -Context $deployCtx -ExpectedMigrationChecksums $expectedMigChecksumMap -MigratorExitCode $actualMigGateExit -MigratorOomKilled $actualMigGateOom -RunMigratorInvariantScripts:($RuntimeMode -eq 'DockerCli' -and -not $SkipIsolatedRehearsal) -VerifyCoreTablesAndConstraints -RequireDatabaseRoleGrants:$reqRoleGrants)
+    [void](Assert-GmsMigrationCompletionGate -Context $deployCtx -ExpectedMigrationChecksums $expectedMigChecksumMap -MigratorExitCode $actualMigGateExit -MigratorOomKilled $actualMigGateOom -RunMigratorInvariantScripts:(($null -ne $deployCtx['Spec']) -and -not $SkipIsolatedRehearsal) -VerifyCoreTablesAndConstraints -RequireDatabaseRoleGrants:$reqRoleGrants)
     $swMigVer.Stop()
     $timings['migrationVerification'] = [int]$swMigVer.ElapsedMilliseconds
     $MigrationVerified = $true

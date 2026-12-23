@@ -172,6 +172,7 @@ $mandatoryRuntimeFiles = @(
     'scripts/gms-production-restore.ps1',
     'scripts/gms-health-monitor.ps1',
     'scripts/register-gms-autostart-task.ps1',
+    'scripts/backup-gms-local-copy.ps1',
     'scripts/register-gms-health-monitor.ps1',
     'scripts/verify-release-integrity.ps1',
     'scripts/runtime/Gms.Runtime.Common.psm1',

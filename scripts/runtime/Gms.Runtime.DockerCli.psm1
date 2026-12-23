@@ -1204,11 +1204,20 @@ SELECT
     }
 
     if ($RunMigratorInvariantScripts) {
-        $invOut = Invoke-GmsDockerCliMigrator -Context $Context -CommandArgs @('node', 'scripts/verify-migration-invariants.js')
+        $useComposeMig = ($Context.ContainsKey('RuntimeMode') -and $Context['RuntimeMode'] -eq 'Compose' -and (Get-Command Invoke-GmsComposeMigrator -ErrorAction SilentlyContinue))
+        $invOut = if ($useComposeMig) {
+            Invoke-GmsComposeMigrator -Context $Context -CommandArgs @('node', 'scripts/verify-migration-invariants.js')
+        } else {
+            Invoke-GmsDockerCliMigrator -Context $Context -CommandArgs @('node', 'scripts/verify-migration-invariants.js')
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "CRITICAL MIGRATION GATE FAILURE: verify-migration-invariants.js failed (Exit=$LASTEXITCODE): $($invOut | Out-String)"
         }
-        $audOut = Invoke-GmsDockerCliMigrator -Context $Context -CommandArgs @('node', 'scripts/enforce-audit-immutability.js')
+        $audOut = if ($useComposeMig) {
+            Invoke-GmsComposeMigrator -Context $Context -CommandArgs @('node', 'scripts/enforce-audit-immutability.js')
+        } else {
+            Invoke-GmsDockerCliMigrator -Context $Context -CommandArgs @('node', 'scripts/enforce-audit-immutability.js')
+        }
         if ($LASTEXITCODE -ne 0) {
             throw "CRITICAL MIGRATION GATE FAILURE: enforce-audit-immutability.js failed (Exit=$LASTEXITCODE): $($audOut | Out-String)"
         }
@@ -1689,6 +1698,7 @@ Export-ModuleMember -Function @(
     'Invoke-GmsDockerCliResilientMigrator',
     'Get-GmsDatabaseMigrationState',
     'Assert-GmsMigrationCompletionGate',
+    'Wait-GmsDockerCliContainerHealthy',
     'Recreate-GmsDockerCliServiceContainer',
     'Deploy-GmsDockerCliServices',
     'Test-GmsDockerCliHealth',
