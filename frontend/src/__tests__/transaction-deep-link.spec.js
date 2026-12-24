@@ -8,7 +8,7 @@ import { useUnsavedWarning } from '../composables/useUnsavedWarning'
 const warning = vi.hoisted(() => vi.fn())
 vi.mock('../composables/useToast', () => ({ useToast: () => ({ warning }) }))
 const wrappers = []
-afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.restoreAllMocks(); warning.mockClear() })
+afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.restoreAllMocks(); vi.unstubAllGlobals(); warning.mockClear() })
 
 async function setup({ id = 'tx-1', fetchTrucks = vi.fn().mockResolvedValue(), rows = [{ id: 'tx-1' }, { id: 'tx-10' }] } = {}) {
   const selectedTruck = ref(null)
@@ -45,7 +45,8 @@ describe('transaction deep links with real query navigation', () => {
   it('retains selection and query when dirty switch is canceled, then switches on confirmation', async () => {
     const args = await setup()
     args.dirty.value = true
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirm = vi.fn().mockReturnValue(false)
+    vi.stubGlobal('confirm', confirm)
     await args.router.push('/process?transactionId=tx-10')
     expect(args.router.currentRoute.value.query.transactionId).toBe('tx-1')
     expect(args.selectedTruck.value.id).toBe('tx-1')
@@ -59,7 +60,8 @@ describe('transaction deep links with real query navigation', () => {
   it('does not prompt for unrelated queries or selecting the same ID', async () => {
     const args = await setup()
     args.dirty.value = true
-    const confirm = vi.spyOn(window, 'confirm')
+    const confirm = vi.fn()
+    vi.stubGlobal('confirm', confirm)
     await args.router.push('/process?transactionId=tx-1&tab=all')
     expect(confirm).not.toHaveBeenCalled()
   })

@@ -10,7 +10,7 @@ import api from '../services/api'
 
 vi.mock('../services/api', () => ({ default: { get: vi.fn(), post: vi.fn(), patch: vi.fn() } }))
 const wrappers = []
-afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.restoreAllMocks(); vi.clearAllMocks() })
+afterEach(() => { wrappers.splice(0).forEach(w => w.unmount()); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks() })
 
 async function setup(name, processType, status, id = 'tx-1') {
   const pinia = createPinia()
@@ -81,7 +81,7 @@ describe('real operational pages consume reminder deep links', () => {
     const { wrapper, router, View } = await setup('gbj', 'GBJ', 'WAREHOUSE_IN_PROGRESS')
     const view = wrapper.findComponent(View)
     view.vm.sjInput = 'UNSAVED SJ'
-    vi.spyOn(window, 'confirm').mockReturnValue(false)
+    vi.stubGlobal('confirm', vi.fn().mockReturnValue(false))
     await router.push({ name: 'gbj', query: { transactionId: 'tx-2' } })
     await flushPromises()
     expect(view.vm.selectedTruck.id).toBe('tx-1')
