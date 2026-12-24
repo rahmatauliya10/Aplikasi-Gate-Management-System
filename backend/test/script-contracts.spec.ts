@@ -25,10 +25,18 @@ describe('Production Deployment & Script Contracts Gate (P0-04)', () => {
   it('should verify deploy-with-rollback.ps1 invokes hardened local Node/Prisma CLI without npm/npx inside migrator', () => {
     if (fs.existsSync(deployScriptPath)) {
       const deployScriptContent = fs.readFileSync(deployScriptPath, 'utf8');
-      expect(deployScriptContent).not.toMatch(/Invoke-GmsRuntimeMigrator[^\r\n]*(npx|npm)/i);
-      expect(deployScriptContent).toContain('node /app/node_modules/prisma/build/index.js migrate deploy');
-      expect(deployScriptContent).toContain('node scripts/check-migration-drift.js');
-      expect(deployScriptContent).toContain('node /app/node_modules/ts-node/dist/bin.js prisma/production-migration-preflight.ts');
+      expect(deployScriptContent).not.toMatch(
+        /Invoke-GmsRuntimeMigrator[^\r\n]*(npx|npm)/i,
+      );
+      expect(deployScriptContent).toContain(
+        'node /app/node_modules/prisma/build/index.js migrate deploy',
+      );
+      expect(deployScriptContent).toContain(
+        'node scripts/check-migration-drift.js',
+      );
+      expect(deployScriptContent).toContain(
+        'node /app/node_modules/ts-node/dist/bin.js prisma/production-migration-preflight.ts',
+      );
     }
   });
 
@@ -38,7 +46,9 @@ describe('Production Deployment & Script Contracts Gate (P0-04)', () => {
 
     if (fs.existsSync(rebuildBatPath)) {
       const rebuildContent = fs.readFileSync(rebuildBatPath, 'utf8');
-      expect(rebuildContent).not.toMatch(/run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i);
+      expect(rebuildContent).not.toMatch(
+        /run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i,
+      );
       expect(rebuildContent).toMatch(
         /run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/prisma\/build\/index\.js\s+migrate/i,
       );
@@ -46,8 +56,12 @@ describe('Production Deployment & Script Contracts Gate (P0-04)', () => {
 
     if (fs.existsSync(provisionBatPath)) {
       const provisionContent = fs.readFileSync(provisionBatPath, 'utf8');
-      expect(provisionContent).not.toMatch(/run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i);
-      expect(provisionContent).toMatch(/run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/ts-node\/dist\/bin\.js/i);
+      expect(provisionContent).not.toMatch(
+        /run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i,
+      );
+      expect(provisionContent).toMatch(
+        /run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/ts-node\/dist\/bin\.js/i,
+      );
     }
   });
 });
