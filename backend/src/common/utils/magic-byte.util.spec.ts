@@ -65,4 +65,24 @@ describe('MagicByteUtil', () => {
     expect(validateMagicBytes(fakeJpgPath, 'image/png')).toBe(false);
     expect(validateMagicBytes(fakeJpgPath, 'application/pdf')).toBe(false);
   });
+
+  it('should reject empty path, null byte, directory target, and unsupported MIME type', () => {
+    expect(validateMagicBytes('', 'image/jpeg')).toBe(false);
+    expect(validateMagicBytes('bad\0path.jpg', 'image/jpeg')).toBe(false);
+    expect(validateMagicBytes(tempDir, 'image/jpeg')).toBe(false);
+
+    const pngPath = path.join(tempDir, 'unsupported.bin');
+    fs.writeFileSync(
+      pngPath,
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    );
+    expect(validateMagicBytes(pngPath, 'application/octet-stream')).toBe(false);
+    expect(validateMagicBytes(pngPath, 'image/png', tempDir)).toBe(true);
+    const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'magic-other-'));
+    try {
+      expect(validateMagicBytes(pngPath, 'image/png', otherDir)).toBe(false);
+    } finally {
+      fs.rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
 });
