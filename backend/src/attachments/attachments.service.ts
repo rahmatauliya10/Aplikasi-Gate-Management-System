@@ -15,6 +15,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import { validateMagicBytes } from '../common/utils/magic-byte.util';
+import {
+  PathSecurityError,
+  readContainedFileBuffer,
+  resolveContainedPath,
+  safeUnlinkContainedFile,
+} from '../common/utils/secure-path.util';
 import type { Response } from 'express';
 import { UploadAttachmentDto } from './dto/upload-attachment.dto';
 
@@ -119,7 +125,21 @@ export class AttachmentsService {
       throw new BadRequestException('Berkas lampiran wajib diunggah.');
     }
 
-    const tempPath = file.path;
+    let safeTempPath: string;
+    try {
+      safeTempPath = resolveContainedPath(this.quarantineDir, file.path, {
+        allowAbsoluteCandidate: true,
+      });
+    } catch (pathErr: any) {
+      if (pathErr instanceof PathSecurityError) {
+        throw new BadRequestException(
+          'Jalur berkas sementara unggahan tidak valid atau berada di luar karantina.',
+        );
+      }
+      throw pathErr;
+    }
+
+    let safeDestPath: string | null = null;
 
     try {
       if (!transactionId) {
@@ -175,16 +195,24 @@ export class AttachmentsService {
         );
       }
 
-      // 1. Magic byte validation
-      const isValidMagic = validateMagicBytes(tempPath, file.mimetype);
+      // 1. Magic byte validation (confined strictly to trusted quarantine directory)
+      const isValidMagic = validateMagicBytes(
+        safeTempPath,
+        file.mimetype,
+        this.quarantineDir,
+      );
       if (!isValidMagic) {
         throw new BadRequestException(
           'Tipe berkas tidak valid atau isi berkas tidak cocok dengan ekstensi/MIME type yang diklaim.',
         );
       }
 
-      // 2. Compute SHA-256 checksum & read file buffer
-      const fileBuffer = fs.readFileSync(tempPath);
+      // 2. Compute SHA-256 checksum & read file buffer via O_NOFOLLOW contained descriptor
+      const fileBuffer = readContainedFileBuffer(
+        this.quarantineDir,
+        safeTempPath,
+        { allowAbsoluteCandidate: true },
+      );
       const sha256 = crypto
         .createHash('sha256')
         .update(fileBuffer)
@@ -195,7 +223,12 @@ export class AttachmentsService {
       const uuidFilename = `${crypto.randomUUID()}${ext}`;
       if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
 
-      const destPath = path.join(destDir, uuidFilename);
+      const destPath = resolveContainedPath(
+        this.baseUploadDir,
+        path.join(rawModule, uuidFilename),
+        { allowAbsoluteCandidate: false },
+      );
+      safeDestPath = destPath;
       const relativeFilePath = path
         .relative(this.baseUploadDir, destPath)
         .replace(/\\/g, '/');
@@ -205,7 +238,7 @@ export class AttachmentsService {
 
       // 4. Move physical file from quarantine to permanent storage FIRST
       try {
-        fs.renameSync(tempPath, destPath);
+        fs.renameSync(safeTempPath, destPath);
       } catch (moveErr: any) {
         this.logger.error(
           `Failed to move physical file: ${moveErr.message}`,
@@ -258,10 +291,12 @@ export class AttachmentsService {
           return created;
         });
       } catch (dbErr: any) {
-        // Compensating action: Delete moved physical file if DB transaction fails
-        if (fs.existsSync(destPath)) {
+        // Compensating action: Safely delete moved physical file inside baseUploadDir if DB transaction fails
+        if (safeDestPath) {
           try {
-            fs.unlinkSync(destPath);
+            safeUnlinkContainedFile(this.baseUploadDir, safeDestPath, {
+              allowAbsoluteCandidate: true,
+            });
           } catch (unlinkErr: any) {
             this.logger.error(
               `Compensating physical file cleanup failed: ${unlinkErr.message}`,
@@ -277,13 +312,13 @@ export class AttachmentsService {
         data: attachment,
       };
     } catch (err: any) {
-      // Cleanup temporary quarantine file on ALL error paths
-      if (fs.existsSync(tempPath)) {
-        try {
-          fs.unlinkSync(tempPath);
-        } catch (cleanupErr: any) {
-          this.logger.warn(`Quarantine cleanup warning: ${cleanupErr.message}`);
-        }
+      // Safely cleanup temporary quarantine file inside quarantineDir on ALL error paths
+      try {
+        safeUnlinkContainedFile(this.quarantineDir, safeTempPath, {
+          allowAbsoluteCandidate: true,
+        });
+      } catch (cleanupErr: any) {
+        this.logger.warn(`Quarantine cleanup warning: ${cleanupErr.message}`);
       }
       if (
         err instanceof BadRequestException ||

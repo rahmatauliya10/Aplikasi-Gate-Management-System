@@ -1,16 +1,50 @@
 import * as fs from 'fs';
+import {
+  openContainedFileReadOnly,
+  resolveContainedPath,
+} from './secure-path.util';
+
+const O_NOFOLLOW_FLAG =
+  typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
 
 /**
  * Validates file magic bytes against allowed content types.
+ * When allowedBaseDir is provided (server configuration only, never user input),
+ * strict containment and symlink checks are enforced before opening the file descriptor.
  */
 export function validateMagicBytes(
   filePath: string,
   expectedMimeType: string,
+  allowedBaseDir?: string,
 ): boolean {
-  if (!fs.existsSync(filePath)) return false;
+  if (typeof filePath !== 'string' || filePath.length === 0) return false;
+  if (filePath.includes('\0')) return false;
 
   const buffer = Buffer.alloc(8);
-  const fd = fs.openSync(filePath, 'r');
+  let fd: number;
+  try {
+    if (allowedBaseDir) {
+      const opened = openContainedFileReadOnly(allowedBaseDir, filePath, {
+        allowAbsoluteCandidate: true,
+      });
+      fd = opened.fd;
+    } else {
+      const resolved = resolveContainedPath(
+        require('path').dirname(require('path').resolve(filePath)),
+        require('path').basename(filePath),
+        { allowAbsoluteCandidate: false },
+      );
+      fd = fs.openSync(resolved, fs.constants.O_RDONLY | O_NOFOLLOW_FLAG);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) {
+        fs.closeSync(fd);
+        return false;
+      }
+    }
+  } catch {
+    return false;
+  }
+
   try {
     fs.readSync(fd, buffer, 0, 8, 0);
   } finally {
