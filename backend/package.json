@@ -95,6 +95,9 @@
     "handlebars": "^4.7.10",
     "cross-spawn": "^7.1.2",
     "effect": "3.22.5",
+    "@nestjs/cli": {
+      "glob": "^14.0.6"
+    },
     "@prisma/config": {
       "effect": "3.22.5"
     },
