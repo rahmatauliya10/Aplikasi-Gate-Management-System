@@ -22,45 +22,32 @@ describe('Production Deployment & Script Contracts Gate (P0-04)', () => {
     expect(pkg.scripts['prisma:preflight']).toBeDefined();
   });
 
-  it('should verify all npm run commands in deploy-with-rollback.ps1 exist in package.json', () => {
+  it('should verify deploy-with-rollback.ps1 invokes hardened local Node/Prisma CLI without npm/npx inside migrator', () => {
     if (fs.existsSync(deployScriptPath)) {
       const deployScriptContent = fs.readFileSync(deployScriptPath, 'utf8');
-      const pkg = JSON.parse(fs.readFileSync(backendPackageJsonPath, 'utf8'));
-      const declaredScripts = Object.keys(pkg.scripts || {});
-
-      // Extract all `npm run <script-name>` from deploy script
-      const npmRunRegex = /npm\s+run\s+([a-zA-Z0-9_:-]+)/g;
-      let match;
-      const referencedScripts: string[] = [];
-
-      while ((match = npmRunRegex.exec(deployScriptContent)) !== null) {
-        referencedScripts.push(match[1]);
-      }
-
-      expect(referencedScripts.length).toBeGreaterThan(0);
-
-      for (const scriptName of referencedScripts) {
-        expect(declaredScripts).toContain(scriptName);
-      }
+      expect(deployScriptContent).not.toMatch(/Invoke-GmsRuntimeMigrator[^\r\n]*(npx|npm)/i);
+      expect(deployScriptContent).toContain('node /app/node_modules/prisma/build/index.js migrate deploy');
+      expect(deployScriptContent).toContain('node scripts/check-migration-drift.js');
+      expect(deployScriptContent).toContain('node /app/node_modules/ts-node/dist/bin.js prisma/production-migration-preflight.ts');
     }
   });
 
-  it('should ensure bat scripts invoke migrator service instead of backend container for npx/npm commands', () => {
+  it('should ensure bat scripts invoke hardened migrator local CLI without npm/npx', () => {
     const rebuildBatPath = path.resolve(__dirname, '../../rebuild-run-gms.bat');
     const provisionBatPath = path.resolve(__dirname, '../../provision-gms.bat');
 
     if (fs.existsSync(rebuildBatPath)) {
       const rebuildContent = fs.readFileSync(rebuildBatPath, 'utf8');
-      expect(rebuildContent).not.toMatch(/run\s+--rm\s+backend\s+(npx|npm)/i);
+      expect(rebuildContent).not.toMatch(/run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i);
       expect(rebuildContent).toMatch(
-        /run\s+--rm\s+migrator\s+npx\s+prisma\s+migrate/i,
+        /run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/prisma\/build\/index\.js\s+migrate/i,
       );
     }
 
     if (fs.existsSync(provisionBatPath)) {
       const provisionContent = fs.readFileSync(provisionBatPath, 'utf8');
-      expect(provisionContent).not.toMatch(/run\s+--rm\s+backend\s+(npx|npm)/i);
-      expect(provisionContent).toMatch(/run\s+--rm\s+migrator\s+npx/i);
+      expect(provisionContent).not.toMatch(/run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i);
+      expect(provisionContent).toMatch(/run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/ts-node\/dist\/bin\.js/i);
     }
   });
 });

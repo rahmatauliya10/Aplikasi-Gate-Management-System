@@ -231,10 +231,10 @@ Golden Baseline merupakan referensi versi aplikasi yang telah melewati productio
 | Production Smoke Test | PASSED |
 | Production Acceptance | PASSED |
 | Immutable Release Policy | Enabled |
-| Release Publication | Pending final approval |
-| Physical Recovery Archive | Pending independent acceptance |
+| Release Publication | Published (`v6.0.0`, Immutable Releases aktif) |
+| Physical Recovery Archive | Completed locally; isolated DR & offsite backup pending |
 
-Status tersebut merupakan catatan acceptance pada tanggal yang disebutkan, bukan monitoring production secara real-time.
+Status tersebut merupakan catatan acceptance pada tanggal yang disebutkan, bukan monitoring production secara real-time. Untuk hardening keamanan pasca-`v6.0.0` (kandidat `v6.0.1`), lihat [CHANGELOG.md](CHANGELOG.md) dan [SECURITY.md](SECURITY.md).
 
 ## 11. Version Management
 
@@ -242,8 +242,8 @@ GMS menggunakan pendekatan Semantic Versioning untuk pengelolaan rilis berikutny
 
 | Version | Purpose |
 |---|---|
-| v6.0.0 | Proposed stable production baseline |
-| v6.0.1 | Bug fix dan security patch |
+| v6.0.0 | Current stable production baseline (Immutable Release) |
+| v6.0.1 | Bug fix dan security patch (Wave 1–4 hardening dalam review) |
 | v6.1.0 | Penambahan fitur kompatibel |
 | v6.2.0 | Pengembangan fitur berikutnya |
 | v7.0.0 | Perubahan besar atau breaking changes |

@@ -801,7 +801,7 @@ server {
                         if ($LASTEXITCODE -eq 0) { break }
                         Start-Sleep -Seconds 1
                     }
-                    & docker run --rm --pull=never --restart=no --network $uNet -e "DATABASE_URL=postgresql://postgres:drillpw@${uPg}:5432/gms_uplo_drill?schema=public" $uMigImg sh -c "npx prisma migrate deploy" | Out-Null
+                    & docker run --rm --pull=never --restart=no --network $uNet -e "DATABASE_URL=postgresql://postgres:drillpw@${uPg}:5432/gms_uplo_drill?schema=public" $uMigImg sh -c "node /app/node_modules/prisma/build/index.js migrate deploy" | Out-Null
                     if ($LASTEXITCODE -ne 0) { throw "FIX C drill failed baseline prisma migrate deploy" }
                     "INSERT INTO `"AppSetting`" (id, key, value, `"updatedAt`") VALUES (gen_random_uuid()::text, 'GMS_ENVIRONMENT_ID', 'GMS-STAGING-UPLOADS-DRILL', NOW()), (gen_random_uuid()::text, 'GMS_INSTALLATION_UUID', '$uUuid', NOW()), (gen_random_uuid()::text, 'GMS_RESTORE_ALLOWED', 'TRUE', NOW()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, `"updatedAt`" = NOW();" | & docker exec -i -e PGPASSWORD=drillpw $uPg psql -U postgres -d gms_uplo_drill -v ON_ERROR_STOP=1 | Out-Null
                     if ($LASTEXITCODE -ne 0) { throw "FIX C drill failed AppSetting insert" }

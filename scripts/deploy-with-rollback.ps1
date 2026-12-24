@@ -2132,7 +2132,7 @@ function Invoke-GmsPreparePhase {
             # Run candidate migrator against isolated prep PG
             $prepEnvMap = Build-GmsServiceEnvironmentMap -Context $Context -ServiceName 'migrator'
             $prepEnvFile = Write-GmsTransientEnvFile -WorkspaceRoot $EffectiveStateRoot -EnvMap $prepEnvMap
-            $migPrepArgs = @('run', '--rm', '--pull=never', '--name', $prepMig, '--network', $prepNet, '--env-file', $prepEnvFile, [string]$Context['MigratorImage'], 'npx', 'prisma', 'migrate', 'deploy')
+            $migPrepArgs = @('run', '--rm', '--pull=never', '--name', $prepMig, '--network', $prepNet, '--env-file', $prepEnvFile, [string]$Context['MigratorImage'], 'node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy')
             $migPrepRes = Invoke-GmsNativeProcess -FilePath $dockerExec -ArgumentList $migPrepArgs -TimeoutMs 120000
             if ($migPrepRes.ExitCode -ne 0) {
                 throw "Isolated Prepare migration rehearsal failed (Exit=$($migPrepRes.ExitCode)): $($migPrepRes.Stderr)`n$($migPrepRes.Stdout)"
@@ -2973,7 +2973,7 @@ try {
     $swBackup = [System.Diagnostics.Stopwatch]::StartNew()
     if (-not $CommitPrepared) {
         Write-Host "[GMS Preflight] Validating migration history checksums and detecting schema drift..." -ForegroundColor Cyan
-        $driftOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npm run test:drift' -split ' ')
+        $driftOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('node scripts/check-migration-drift.js' -split ' ')
         if ($LASTEXITCODE -ne 0) { throw "Schema migration checksum verification failed with exit code $LASTEXITCODE. Target migrations have drift! Output: $($driftOut | Out-String)" }
     }
 
@@ -3018,7 +3018,7 @@ try {
 
     # Step 1.7: Database preflight duplicate audit
     Write-Host "[GMS $OperationLabel] Running database preflight duplicate audit..." -ForegroundColor Cyan
-    $preflightMigOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npm run prisma:preflight -- --report-only --fail-on-duplicates' -split ' ')
+    $preflightMigOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('node /app/node_modules/ts-node/dist/bin.js prisma/production-migration-preflight.ts --report-only --fail-on-duplicates' -split ' ')
     if ($LASTEXITCODE -ne 0) { throw "Database preflight duplicate audit failed with exit code ${LASTEXITCODE}: $($preflightMigOut | Out-String)" }
 
     if ($FaultInjectionPhase -eq 'BEFORE_MIGRATION' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'BEFORE_MIGRATION') {
@@ -3033,9 +3033,9 @@ try {
 
     if ($RuntimeMode -eq 'DockerCli' -or $null -ne $deployCtx['Spec']) {
         $migCmd = if ($FaultInjectionPhase -eq 'MIGRATION_MONITOR_TIMEOUT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'MIGRATION_MONITOR_TIMEOUT') {
-            @('sh', '-c', 'sleep 22 && npx prisma migrate deploy')
+            @('sh', '-c', 'sleep 22 && node /app/node_modules/prisma/build/index.js migrate deploy')
         } else {
-            @('npx', 'prisma', 'migrate', 'deploy')
+            @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy')
         }
         $effMonTimeout = if ($FaultInjectionPhase -eq 'MIGRATION_MONITOR_TIMEOUT' -or $env:GMS_FAULT_INJECTION_PHASE -eq 'MIGRATION_MONITOR_TIMEOUT') { 2 } else { $MigrationTimeoutSeconds }
         $migRes = Invoke-GmsRuntimeResilientMigrator -Context $deployCtx -CommandArgs $migCmd -OperationId $script:CurrentOperationId -TargetReleaseTag $TargetReleaseTag -MonitorTimeoutSeconds $effMonTimeout
@@ -3050,7 +3050,7 @@ try {
             throw "Prisma database migration deployment failed with exit code $($migRes.ExitCode) (OOM=$($migRes.OOMKilled)): $($migRes.Logs)"
         }
     } else {
-        $migDeployOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('npx prisma migrate deploy' -split ' ')
+        $migDeployOut = Invoke-GmsRuntimeMigrator -Context $deployCtx -CommandArgs ('node /app/node_modules/prisma/build/index.js migrate deploy' -split ' ')
         if ($LASTEXITCODE -ne 0) {
             throw "Prisma database migration deployment failed with exit code ${LASTEXITCODE}: $($migDeployOut | Out-String)"
         }
