@@ -60,7 +60,10 @@ describe('Production Deployment & Script Contracts Gate (P0-04)', () => {
         /run\s+--rm\s+(backend|migrator)\s+(npx|npm)/i,
       );
       expect(provisionContent).toMatch(
-        /run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/ts-node\/dist\/bin\.js/i,
+        /run\s+--rm\s+migrator\s+node\s+\/app\/node_modules\/ts-node\/dist\/bin\.js\s+prisma\/check-provisioned\.ts/i,
+      );
+      expect(provisionContent).toMatch(
+        /run\s+--rm\s+migrator\s+node\s+dist\/prisma\/seed\.js/i,
       );
     }
   });

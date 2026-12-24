@@ -61,7 +61,7 @@ del temp_check.txt >nul 2>&1
 
 echo.
 echo Melakukan seeding database dengan akun default...
-%COMPOSE_CMD% run --rm migrator node /app/node_modules/ts-node/dist/bin.js prisma/seed.ts
+%COMPOSE_CMD% run --rm migrator node dist/prisma/seed.js
 if %errorlevel% neq 0 (
     echo ERROR: Seeding database gagal!
     pause
