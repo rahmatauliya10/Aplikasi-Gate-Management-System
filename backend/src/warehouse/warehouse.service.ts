@@ -1946,6 +1946,7 @@ export class WarehouseService {
         try {
           safeUnlinkContainedFile(evidenceDirForCleanup, filePath, {
             allowAbsoluteCandidate: true,
+            anchorDir: uploadBaseForCleanup,
           });
         } catch {
           // ignore cleanup errors during rollback
@@ -2235,10 +2236,16 @@ export class WarehouseService {
           )}.${ext}`;
           const fullPath = resolveContainedPath(evidenceDir, fileName, {
             allowAbsoluteCandidate: false,
+            anchorDir: uploadBase,
           });
 
           try {
-            writeContainedFileExclusive(evidenceDir, fileName, buffer);
+            writeContainedFileExclusive(
+              evidenceDir,
+              fileName,
+              buffer,
+              uploadBase,
+            );
             createdFiles.push(fullPath);
           } catch (storageErr: any) {
             throw new InternalServerErrorException({

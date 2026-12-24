@@ -38,13 +38,27 @@ export function assertSafePathSegment(value: string, label: string): string {
 
 /**
  * Checks every existing path component from trustedBaseDir down to targetPath for symlinks/junctions.
+ * If anchorDir is supplied, also verifies every existing component from anchorDir down to trustedBaseDir
+ * (prevents nested trusted directories like uploads/checklist-evidence from traversing a parent symlink).
  */
 export function assertNoSymlinkInRelativeChain(
   trustedBaseDir: string,
   targetPath: string,
+  anchorDir?: string,
 ): void {
   const base = path.resolve(trustedBaseDir);
   const target = path.resolve(targetPath);
+
+  if (anchorDir) {
+    const anchor = path.resolve(anchorDir);
+    const anchorRel = path.relative(anchor, base);
+    if (anchorRel.startsWith('..') || path.isAbsolute(anchorRel)) {
+      throw new PathSecurityError(
+        'Direktori dasar penyimpanan berada di luar anchor terpercaya.',
+      );
+    }
+    assertNoSymlinkInRelativeChain(anchor, base);
+  }
 
   if (fs.existsSync(base)) {
     let baseStat: fs.Stats | null = null;
@@ -91,13 +105,13 @@ export interface ResolveContainedOptions {
   allowAbsoluteCandidate?: boolean;
   /** If true, allows target to equal trustedBaseDir itself. */
   allowBaseDir?: boolean;
-  /** If true, skips lstatSync symlink verification (should remain false in production). */
-  skipSymlinkCheck?: boolean;
+  /** Optional higher-level trusted anchor (e.g. UPLOAD_DIR) to check ancestor symlinks above trustedBaseDir. */
+  anchorDir?: string;
 }
 
 /**
  * Resolves candidatePath strictly inside trustedBaseDir (derived from server config, never user request).
- * Blocks null bytes, traversal (`..`), cross-root escapes, and symlinks/junctions across segments.
+ * Blocks null bytes, traversal (`..`), cross-root escapes, and symlinks/junctions across segments and optional anchor chain.
  */
 export function resolveContainedPath(
   trustedBaseDir: string,
@@ -139,30 +153,29 @@ export function resolveContainedPath(
     );
   }
 
-  if (!options.skipSymlinkCheck) {
-    assertNoSymlinkInRelativeChain(base, resolved);
-    if (fs.existsSync(base) && fs.existsSync(resolved)) {
-      let realBase: string | null = null;
-      let realTarget: string | null = null;
-      try {
-        realBase = fs.realpathSync(base);
-        realTarget = fs.realpathSync(resolved);
-      } catch (err: any) {
-        if (!(err && (err.code === 'ENOENT' || err.code === 'ENOTDIR'))) {
-          throw err;
-        }
+  assertNoSymlinkInRelativeChain(base, resolved, options.anchorDir);
+
+  if (fs.existsSync(base) && fs.existsSync(resolved)) {
+    let realBase: string | null = null;
+    let realTarget: string | null = null;
+    try {
+      realBase = fs.realpathSync(base);
+      realTarget = fs.realpathSync(resolved);
+    } catch (err: any) {
+      if (!(err && (err.code === 'ENOENT' || err.code === 'ENOTDIR'))) {
+        throw err;
       }
-      if (realBase && realTarget) {
-        const realRel = path.relative(realBase, realTarget);
-        if (
-          (!options.allowBaseDir && realRel === '') ||
-          realRel.startsWith('..') ||
-          path.isAbsolute(realRel)
-        ) {
-          throw new PathSecurityError(
-            'Jalur kanonikal berada di luar direktori penyimpanan yang diizinkan.',
-          );
-        }
+    }
+    if (realBase && realTarget) {
+      const realRel = path.relative(realBase, realTarget);
+      if (
+        (!options.allowBaseDir && realRel === '') ||
+        realRel.startsWith('..') ||
+        path.isAbsolute(realRel)
+      ) {
+        throw new PathSecurityError(
+          'Jalur kanonikal berada di luar direktori penyimpanan yang diizinkan.',
+        );
       }
     }
   }
@@ -171,8 +184,41 @@ export function resolveContainedPath(
 }
 
 /**
- * Opens a contained regular file read-only with O_NOFOLLOW (mitigates TOCTOU symlink swaps on POSIX/Linux)
- * and verifies the opened file descriptor is a regular file.
+ * Validates containment and ancestor symlinks BEFORE creating a subdirectory inside trustedBaseDir.
+ */
+export function ensureContainedDirectory(
+  trustedBaseDir: string,
+  relativeSubDir: string,
+): string {
+  const dirPath = resolveContainedPath(trustedBaseDir, relativeSubDir, {
+    allowAbsoluteCandidate: false,
+  });
+  if (!fs.existsSync(dirPath)) {
+    fs.mkdirSync(dirPath, { recursive: true });
+  } else {
+    let stat: fs.Stats | null = null;
+    try {
+      stat = fs.lstatSync(dirPath);
+    } catch (err: any) {
+      if (err && (err.code === 'ENOENT' || err.code === 'ENOTDIR')) {
+        fs.mkdirSync(dirPath, { recursive: true });
+      } else {
+        throw err;
+      }
+    }
+    if (stat && (stat.isSymbolicLink() || !stat.isDirectory())) {
+      throw new PathSecurityError(
+        'Target direktori penyimpanan tidak valid atau berupa symbolic link/junction.',
+      );
+    }
+  }
+  return dirPath;
+}
+
+/**
+ * Opens an existing contained regular file read-only with O_NOFOLLOW
+ * (mitigates TOCTOU symlink swaps on POSIX/Linux) and verifies the opened fd is a regular file.
+ * Fails closed on ENOENT, ENOTDIR, ELOOP, or non-regular files.
  */
 export function openContainedFileReadOnly(
   trustedBaseDir: string,
@@ -198,7 +244,7 @@ export function openContainedFileReadOnly(
 }
 
 /**
- * Reads a contained regular file completely via a single O_NOFOLLOW descriptor.
+ * Reads an existing contained regular file completely via a single O_NOFOLLOW descriptor.
  */
 export function readContainedFileBuffer(
   trustedBaseDir: string,
@@ -218,15 +264,22 @@ export function readContainedFileBuffer(
 }
 
 /**
- * Writes a new regular file strictly inside trustedBaseDir using O_CREAT | O_EXCL | O_NOFOLLOW
- * so symlinks are never followed and existing evidence files cannot be overwritten silently.
+ * Writes a new regular file strictly inside trustedBaseDir (optionally anchored to anchorDir)
+ * after validating parent containment and symlink safety BEFORE mkdirSync.
+ * Uses `flag: 'wx'` (atomic O_WRONLY | O_CREAT | O_EXCL) so symlinks are never followed and
+ * existing evidence files cannot be overwritten silently.
  */
 export function writeContainedFileExclusive(
   trustedBaseDir: string,
   relativeFileName: string,
   data: Buffer,
+  anchorDir?: string,
 ): string {
   const base = path.resolve(trustedBaseDir);
+  if (anchorDir) {
+    assertNoSymlinkInRelativeChain(anchorDir, base);
+  }
+
   if (fs.existsSync(base)) {
     let baseStat: fs.Stats | null = null;
     try {
@@ -238,9 +291,9 @@ export function writeContainedFileExclusive(
         throw err;
       }
     }
-    if (baseStat && baseStat.isSymbolicLink()) {
+    if (baseStat && (baseStat.isSymbolicLink() || !baseStat.isDirectory())) {
       throw new PathSecurityError(
-        'Direktori target penyimpanan tidak boleh berupa symbolic link/junction.',
+        'Direktori target penyimpanan tidak boleh berupa symbolic link/junction atau non-direktori.',
       );
     }
   } else {
@@ -249,6 +302,7 @@ export function writeContainedFileExclusive(
 
   const resolvedPath = resolveContainedPath(base, relativeFileName, {
     allowAbsoluteCandidate: false,
+    anchorDir,
   });
   // `wx` opens atomically with O_WRONLY | O_CREAT | O_EXCL (refuses symlinks and silent overwrites).
   fs.writeFileSync(resolvedPath, data, { flag: 'wx', mode: 0o600 });
@@ -257,7 +311,7 @@ export function writeContainedFileExclusive(
 
 /**
  * Safely deletes a regular file strictly contained inside trustedBaseDir.
- * Never throws when the file is missing; fails safely (returns false) if outside root or symlink.
+ * Fails safely (returns false) if outside root, missing, invalid parent, or symlink.
  */
 export function safeUnlinkContainedFile(
   trustedBaseDir: string,

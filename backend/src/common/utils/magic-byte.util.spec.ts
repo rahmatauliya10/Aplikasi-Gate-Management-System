@@ -16,7 +16,11 @@ describe('MagicByteUtil', () => {
 
   it('should return false if file does not exist', () => {
     expect(
-      validateMagicBytes(path.join(tempDir, 'nonexistent.jpg'), 'image/jpeg'),
+      validateMagicBytes(
+        path.join(tempDir, 'nonexistent.jpg'),
+        'image/jpeg',
+        tempDir,
+      ),
     ).toBe(false);
   });
 
@@ -27,9 +31,9 @@ describe('MagicByteUtil', () => {
     ]);
     fs.writeFileSync(jpegPath, jpegBuffer);
 
-    expect(validateMagicBytes(jpegPath, 'image/jpeg')).toBe(true);
-    expect(validateMagicBytes(jpegPath, 'image/jpg')).toBe(true);
-    expect(validateMagicBytes(jpegPath, 'image/png')).toBe(false);
+    expect(validateMagicBytes(jpegPath, 'image/jpeg', tempDir)).toBe(true);
+    expect(validateMagicBytes(jpegPath, 'image/jpg', tempDir)).toBe(true);
+    expect(validateMagicBytes(jpegPath, 'image/png', tempDir)).toBe(false);
   });
 
   it('should validate valid PNG magic bytes (89 50 4E 47)', () => {
@@ -39,8 +43,8 @@ describe('MagicByteUtil', () => {
     ]);
     fs.writeFileSync(pngPath, pngBuffer);
 
-    expect(validateMagicBytes(pngPath, 'image/png')).toBe(true);
-    expect(validateMagicBytes(pngPath, 'image/jpeg')).toBe(false);
+    expect(validateMagicBytes(pngPath, 'image/png', tempDir)).toBe(true);
+    expect(validateMagicBytes(pngPath, 'image/jpeg', tempDir)).toBe(false);
   });
 
   it('should validate valid PDF magic bytes (%PDF -> 25 50 44 46)', () => {
@@ -50,8 +54,8 @@ describe('MagicByteUtil', () => {
     ]);
     fs.writeFileSync(pdfPath, pdfBuffer);
 
-    expect(validateMagicBytes(pdfPath, 'application/pdf')).toBe(true);
-    expect(validateMagicBytes(pdfPath, 'image/png')).toBe(false);
+    expect(validateMagicBytes(pdfPath, 'application/pdf', tempDir)).toBe(true);
+    expect(validateMagicBytes(pdfPath, 'image/png', tempDir)).toBe(false);
   });
 
   it('should reject disguised executable (.exe) renamed to .jpg', () => {
@@ -61,22 +65,29 @@ describe('MagicByteUtil', () => {
     ]); // MZ header
     fs.writeFileSync(fakeJpgPath, exeBuffer);
 
-    expect(validateMagicBytes(fakeJpgPath, 'image/jpeg')).toBe(false);
-    expect(validateMagicBytes(fakeJpgPath, 'image/png')).toBe(false);
-    expect(validateMagicBytes(fakeJpgPath, 'application/pdf')).toBe(false);
+    expect(validateMagicBytes(fakeJpgPath, 'image/jpeg', tempDir)).toBe(false);
+    expect(validateMagicBytes(fakeJpgPath, 'image/png', tempDir)).toBe(false);
+    expect(validateMagicBytes(fakeJpgPath, 'application/pdf', tempDir)).toBe(
+      false,
+    );
   });
 
-  it('should reject empty path, null byte, directory target, and unsupported MIME type', () => {
-    expect(validateMagicBytes('', 'image/jpeg')).toBe(false);
-    expect(validateMagicBytes('bad\0path.jpg', 'image/jpeg')).toBe(false);
-    expect(validateMagicBytes(tempDir, 'image/jpeg')).toBe(false);
+  it('should reject empty path, null byte, directory target, empty allowedBaseDir, outside root, and unsupported MIME type', () => {
+    expect(validateMagicBytes('', 'image/jpeg', tempDir)).toBe(false);
+    expect(validateMagicBytes('bad\0path.jpg', 'image/jpeg', tempDir)).toBe(
+      false,
+    );
+    expect(validateMagicBytes(tempDir, 'image/jpeg', tempDir)).toBe(false);
 
     const pngPath = path.join(tempDir, 'unsupported.bin');
     fs.writeFileSync(
       pngPath,
       Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     );
-    expect(validateMagicBytes(pngPath, 'application/octet-stream')).toBe(false);
+    expect(validateMagicBytes(pngPath, 'image/png', '')).toBe(false);
+    expect(
+      validateMagicBytes(pngPath, 'application/octet-stream', tempDir),
+    ).toBe(false);
     expect(validateMagicBytes(pngPath, 'image/png', tempDir)).toBe(true);
     const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'magic-other-'));
     try {

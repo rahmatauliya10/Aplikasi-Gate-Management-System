@@ -9,11 +9,14 @@ jest.mock('fs', () => {
     ...actualFs,
     existsSync: jest.fn().mockReturnValue(true),
     statSync: jest.fn().mockReturnValue({ size: 1024 }),
-    lstatSync: jest.fn().mockReturnValue({
-      size: 1024,
-      isSymbolicLink: () => false,
-      isFile: () => true,
-      isDirectory: () => false,
+    lstatSync: jest.fn((p: string) => {
+      const hasFileExt = /\.(png|jpe?g|webp|pdf|gif|txt)$/i.test(String(p));
+      return {
+        size: 1024,
+        isSymbolicLink: () => false,
+        isFile: () => hasFileExt,
+        isDirectory: () => !hasFileExt,
+      };
     }),
     realpathSync: jest.fn((p: string) => require('path').resolve(p)),
     openSync: jest.fn().mockReturnValue(42),

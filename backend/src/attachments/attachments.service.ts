@@ -16,6 +16,7 @@ import * as path from 'path';
 import * as crypto from 'crypto';
 import { validateMagicBytes } from '../common/utils/magic-byte.util';
 import {
+  ensureContainedDirectory,
   PathSecurityError,
   readContainedFileBuffer,
   resolveContainedPath,
@@ -129,6 +130,7 @@ export class AttachmentsService {
     try {
       safeTempPath = resolveContainedPath(this.quarantineDir, file.path, {
         allowAbsoluteCandidate: true,
+        anchorDir: this.baseUploadDir,
       });
     } catch (pathErr: any) {
       if (pathErr instanceof PathSecurityError) {
@@ -187,8 +189,10 @@ export class AttachmentsService {
         );
       }
 
-      const destDir = path.resolve(this.baseUploadDir, rawModule);
-      const relativeDir = path.relative(this.baseUploadDir, destDir);
+      const destDirCheck = resolveContainedPath(this.baseUploadDir, rawModule, {
+        allowAbsoluteCandidate: false,
+      });
+      const relativeDir = path.relative(this.baseUploadDir, destDirCheck);
       if (relativeDir.startsWith('..') || path.isAbsolute(relativeDir)) {
         throw new BadRequestException(
           'Target direktori modul tidak berada dalam root penyimpanan unggahan.',
@@ -221,8 +225,7 @@ export class AttachmentsService {
       // 3. Generate UUID physical filename and unique attachment lineage ID
       const ext = path.extname(file.originalname).toLowerCase();
       const uuidFilename = `${crypto.randomUUID()}${ext}`;
-      if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
-
+      const destDir = ensureContainedDirectory(this.baseUploadDir, rawModule);
       const destPath = resolveContainedPath(
         this.baseUploadDir,
         path.join(rawModule, uuidFilename),
