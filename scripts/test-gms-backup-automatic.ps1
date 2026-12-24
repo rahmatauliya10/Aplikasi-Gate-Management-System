@@ -374,7 +374,7 @@ try {
             }
 
             [void](Deploy-GmsComposeServices -Context $ctx)
-            $migRes = Invoke-GmsComposeMigrator -Context $ctx -CommandArgs @('npx', 'prisma', 'migrate', 'deploy')
+            $migRes = Invoke-GmsComposeMigrator -Context $ctx -CommandArgs @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy')
             if ($LASTEXITCODE -ne 0) { throw "Migrator failed: $($migRes | Out-String)" }
 
             # Seed 1 synthetic Transaction + 1 Attachment + matching physical file inside backend uploads

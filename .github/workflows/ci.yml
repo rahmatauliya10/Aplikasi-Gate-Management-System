@@ -995,10 +995,10 @@ jobs:
           echo "Step 4: Running Production Migrator Checks (Exact Production Rehearsal Sequence)..."
           
           echo "4A: Verifying Pending-Migration-Aware Drift Check..."
-          docker compose -f docker-compose.prod.yml run --rm migrator npm run test:drift
+          docker compose -f docker-compose.prod.yml run --rm migrator node scripts/check-migration-drift.js
 
           echo "4B: Running Production Migration Preflight Audit..."
-          docker compose -f docker-compose.prod.yml run --rm migrator npm run prisma:preflight -- --report-only --fail-on-duplicates
+          docker compose -f docker-compose.prod.yml run --rm migrator node node_modules/ts-node/dist/bin.js prisma/production-migration-preflight.ts --report-only --fail-on-duplicates
 
           echo "4C: Creating Atomic Pre-Deployment Backup via Migrator..."
           docker compose -f docker-compose.prod.yml run --rm migrator node scripts/run-predeploy-backup.js
@@ -1010,8 +1010,8 @@ jobs:
           echo "Host backup persistence and status VERIFIED [PASS]."
 
           echo "4E: Deploying Forward Migrations via Migrator Container..."
-          docker compose -f docker-compose.prod.yml run --rm migrator npx prisma migrate deploy
-          docker compose -f docker-compose.prod.yml run --rm migrator npx prisma migrate status
+          docker compose -f docker-compose.prod.yml run --rm migrator node node_modules/prisma/build/index.js migrate deploy
+          docker compose -f docker-compose.prod.yml run --rm migrator node node_modules/prisma/build/index.js migrate status
           docker compose -f docker-compose.prod.yml run --rm migrator node scripts/verify-migration-invariants.js
           docker compose -f docker-compose.prod.yml run --rm migrator node scripts/enforce-audit-immutability.js
 
@@ -1150,7 +1150,7 @@ jobs:
           } >> .env
           docker compose -f docker-compose.yml up -d postgres
           sleep 5
-          docker compose -f docker-compose.yml run --rm migrator npx prisma migrate deploy
+          docker compose -f docker-compose.yml run --rm migrator node node_modules/prisma/build/index.js migrate deploy
           docker compose -f docker-compose.yml run --rm migrator node scripts/verify-migration-invariants.js
           docker compose -f docker-compose.yml run --rm migrator node scripts/enforce-audit-immutability.js
           docker compose -f docker-compose.yml up -d --build

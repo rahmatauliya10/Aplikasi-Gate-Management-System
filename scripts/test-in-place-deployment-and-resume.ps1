@@ -641,7 +641,7 @@ ON CONFLICT (id) DO NOTHING;
         $uninterruptedWallOut = 0
         $ctx637Mig = @{} + $baseCtx
         $ctx637Mig['MigratorImage'] = $Prod637Mig
-        $migRes30 = Invoke-GmsDockerCliMigrator -Context $ctx637Mig -CommandArgs @('npx', 'prisma', 'migrate', 'deploy')
+        $migRes30 = Invoke-GmsDockerCliMigrator -Context $ctx637Mig -CommandArgs @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy')
         if ($LASTEXITCODE -ne 0) { throw "Quick 30-mig seed failed: $($migRes30 | Out-String)" }
         $lFinal = $null
     }

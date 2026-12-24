@@ -6,6 +6,29 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
+## [v6.0.1] — Unreleased *(Security Hardening Candidate — In Review)*
+
+Patch security hardening pasca-penguncian baseline `v6.0.0` (tanpa perubahan business logic, API contract, Prisma schema, maupun daftar 30 migrasi):
+
+- **Wave 1 — Backend Path Security Hardening (PR #53, merged `ba668c4`):**
+  - Utility terpusat `secure-path.util.ts` (`resolveContainedPath`, `ensureContainedDirectory`, `openContainedFileReadOnly` dengan `O_NOFOLLOW`, `writeContainedFileExclusive` dengan `flag: 'wx'`, `safeUnlinkContainedFile`, dan validasi `anchorDir`).
+  - Menjadikan `allowedBaseDir` wajib pada `validateMagicBytes`.
+  - Seluruh 9 original CodeQL `js/path-injection` alerts tertutup (`fixed`, tanpa dismissal); `0` open CodeQL alerts.
+- **Wave 2 — Backend Dependency Security & Security Policy (PR #54, merged `9f7bb89`):**
+  - Menutup 6/6 backend Dependabot alerts (`semver@7.8.6` runtime, `terser@5.51.4`, `glob@14.0.9`, `minimatch@11.0.22`) tanpa dismissal (`0` open backend alerts).
+  - Temporary scoped override: `"@nestjs/cli": { "glob": "^14.0.6" }` (evaluasi ulang saat upstream merilis versi aman).
+  - Menambahkan `SECURITY.md` (public-safe, GitHub Private Vulnerability Reporting).
+- **Wave 3 — Frontend Dependency Security & Toolchain Consolidation (PR #55, merged `f404244`):**
+  - Mengonsolidasikan 8 Dependabot PRs (`#44, #46–#52`) dan menutup 33/33 frontend Dependabot alerts (`vite@7.3.8`, `vitest@4.1.12`, `happy-dom@21.0.4`, `@vitest/mocker@4.1.12`, `postcss-selector-parser@6.1.6`, `minimatch@11.0.22`, `brace-expansion@5.1.6`, `ws@8.23.4`; menghapus `tinypool`, `vite-node`, nested `vite@5`, nested `esbuild@0.21`, `cross-spawn`, dan `semver`).
+  - Temporary scoped override: `"js-beautify": { "glob": "^14.0.6", "editorconfig": "^4.0.3" }` (efektif mensyaratkan Node.js `>=22` untuk build/test frontend).
+- **Wave 4 — Migrator Container Hardening (Branch `fix/v6.0.1-migrator-security-hardening`, pending merge):**
+  - Menghapus `npm`, `npx`, `corepack`, `yarn`, dan `yarnpkg` dari **filesystem aktif** stage `migrator` di `backend/Dockerfile` melalui Docker layer whiteout (`rm -rf /usr/local/lib/node_modules/{npm,corepack} /usr/local/bin/{npm,npx,corepack,yarn,yarnpkg} /opt/yarn*` serta menghapus `/home/node/.npm`) — *bukan* menghapus layer dasar `node:22-alpine` secara fisik dari image history. Seluruh pemanggilan migrator diganti ke local Node/Prisma CLI (`node /app/node_modules/prisma/build/index.js`, `node scripts/check-migration-drift.js`, `node /app/node_modules/ts-node/dist/bin.js`, dan `node dist/prisma/seed.js` sesuai `package.json#prisma.seed`).
+  - *Perbedaan dengan stage `runtime`:* `runtime` saat ini menghapus `/usr/local/lib/node_modules/npm` dan `/usr/local/bin/{npm,npx,corepack}`, sedangkan `migrator` juga menghapus `/usr/local/lib/node_modules/corepack`, `/usr/local/bin/{yarn,yarnpkg}`, dan `/opt/yarn*`.
+  - Menghilangkan 36/36 `CRITICAL`/`HIGH` CVEs yang sebelumnya berada di global `npm` CLI dari filesystem aktif `gms-backend-migrator` (SBOM components: `1054` → `858`, global npm components: `196` → `0`) dan membersihkan `.trivyignore.yaml` menjadi `vulnerabilities: []`. Blocking CI Trivy gate tetap menggunakan `--ignore-unfixed`; pemindaian suplemental tanpa `--ignore-unfixed` dilakukan terpisah saat review rilis.
+  - **Catatan status:** Belum dirilis sebagai tag/release `v6.0.1`; menunggu final merge, CI `master`, dan seluruh gate recovery wajib pada `AGENTS.md`.
+
+---
+
 ## [v6.0.0] — 2026-12-23 *(Current Production Stable)*
 
 - **Commit:** `fec2b2f298f135b48fbb734148524ffde919a89b` (PR #40)

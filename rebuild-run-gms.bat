@@ -56,8 +56,8 @@ goto WAIT_DATABASE
 
 :RUN_MIGRATION
 echo.
-echo Menjalankan migrasi skema database (npx prisma migrate deploy)...
-%COMPOSE_CMD% run --rm migrator npx prisma migrate deploy
+echo Menjalankan migrasi skema database (prisma migrate deploy via local CLI)...
+%COMPOSE_CMD% run --rm migrator node /app/node_modules/prisma/build/index.js migrate deploy
 if %errorlevel% neq 0 (
     echo.
     echo ERROR: Prisma migration gagal!
@@ -66,8 +66,8 @@ if %errorlevel% neq 0 (
 )
 
 echo.
-echo Memeriksa status migrasi database (npx prisma migrate status)...
-%COMPOSE_CMD% run --rm migrator npx prisma migrate status
+echo Memeriksa status migrasi database (prisma migrate status via local CLI)...
+%COMPOSE_CMD% run --rm migrator node /app/node_modules/prisma/build/index.js migrate status
 if %errorlevel% neq 0 (
     echo.
     echo ERROR: Status Prisma migration tidak valid atau ada migrasi yang tertinggal!

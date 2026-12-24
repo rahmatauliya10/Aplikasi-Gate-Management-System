@@ -661,7 +661,7 @@ try {
     $ngIdBaseline = (& docker inspect --format '{{.Id}}' "${StgPrefix}-nginx" | Out-String).Trim()
 
     # Run initial Prisma migrate & admin seed with gms_owner + reconcile privileges SQL
-    [void](Invoke-GmsDockerCliMigrator -Context $baseCtx -CommandArgs ('npx prisma migrate deploy' -split ' '))
+    [void](Invoke-GmsDockerCliMigrator -Context $baseCtx -CommandArgs ('node /app/node_modules/prisma/build/index.js migrate deploy' -split ' '))
     if ($LASTEXITCODE -ne 0) { throw "Baseline prisma migrate deploy failed ($LASTEXITCODE)" }
 
     $reconcileSql = Get-Content -LiteralPath (Join-Path $RepoRoot "deploy\postgres\reconcile-existing-role-privileges.sql") -Raw

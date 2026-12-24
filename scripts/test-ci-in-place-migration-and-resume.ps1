@@ -175,11 +175,11 @@ try {
 
     # 1. Monitor timeout returns Status=RUNNING_TIMEOUT (exit 125) WITHOUT killing running migrator, blocks 2nd migrator, re-attaches cleanly
     $op1 = "ci-op-$RunId"
-    $mSlow = Invoke-GmsDockerCliResilientMigrator -Context $ctx -CommandArgs @('sh', '-c', 'sleep 8 && npx prisma migrate deploy') -OperationId $op1 -TargetReleaseTag ('a' * 40) -MonitorTimeoutSeconds 2 -PollIntervalSeconds 1
+    $mSlow = Invoke-GmsDockerCliResilientMigrator -Context $ctx -CommandArgs @('sh', '-c', 'sleep 8 && node /app/node_modules/prisma/build/index.js migrate deploy') -OperationId $op1 -TargetReleaseTag ('a' * 40) -MonitorTimeoutSeconds 2 -PollIntervalSeconds 1
     $migState1 = Get-GmsMigratorExecutionState -WorkspaceRoot $WorkRoot
     $dupBlocked = $false
-    try { [void](Invoke-GmsDockerCliResilientMigrator -Context $ctx -CommandArgs @('npx', 'prisma', 'migrate', 'deploy') -OperationId "other-$RunId" -MonitorTimeoutSeconds 5) } catch { $dupBlocked = ($_.Exception.Message -match 'CONCURRENCY') }
-    $reAttach = Invoke-GmsDockerCliResilientMigrator -Context $ctx -CommandArgs @('npx', 'prisma', 'migrate', 'deploy') -OperationId $op1 -TargetReleaseTag ('a' * 40) -MonitorTimeoutSeconds 60 -PollIntervalSeconds 1
+    try { [void](Invoke-GmsDockerCliResilientMigrator -Context $ctx -CommandArgs @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy') -OperationId "other-$RunId" -MonitorTimeoutSeconds 5) } catch { $dupBlocked = ($_.Exception.Message -match 'CONCURRENCY') }
+    $reAttach = Invoke-GmsDockerCliResilientMigrator -Context $ctx -CommandArgs @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy') -OperationId $op1 -TargetReleaseTag ('a' * 40) -MonitorTimeoutSeconds 60 -PollIntervalSeconds 1
     Add-CiCase -Name 'CI-1: Resilient migrator timeout=125 keeps container alive, blocks concurrent 2nd op & re-attaches to exit 0' -Passed ($mSlow.Status -eq 'RUNNING_TIMEOUT' -and $mSlow.ExitCode -eq 125 -and $dupBlocked -and $reAttach.ExitCode -eq 0 -and $reAttach.ContainerRunning -eq $false) -Detail "slowExit=$($mSlow.ExitCode), dupBlocked=$dupBlocked, reAttachExit=$($reAttach.ExitCode)"
 
     # Reconcile table ownership after prisma migrate deploy for gms_app & verify FULL Migration Completion Gate (tables, columns, types, FKs, unique indexes, grants, invariants)

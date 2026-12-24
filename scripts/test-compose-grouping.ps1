@@ -588,7 +588,7 @@ http {
             Assert-Eq -Name '2a. Initial Standalone CLI backend lacks Compose project label' -Condition ([string]::IsNullOrWhiteSpace($beCliProj))
 
             # Apply Prisma migrations cleanly via Compose migrator before switching backend to new release
-            $migOut = Invoke-GmsComposeMigrator -Context $labCtx -CommandArgs @('npx', 'prisma', 'migrate', 'deploy')
+            $migOut = Invoke-GmsComposeMigrator -Context $labCtx -CommandArgs @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy')
             Assert-Eq -Name '2b. Compose migrator executed migrations on internal db-net cleanly' -Condition ($LASTEXITCODE -eq 0) -Detail ($migOut | Out-String)
 
             # First CLI -> Compose transition (637fe02 -> ff6c4782)
@@ -597,7 +597,7 @@ http {
             $labCtx['MigratorImage'] = $migNew
             $labCtx['GitSha'] = 'ff6c4782f31a4ed0b71898a7fc4de9a25a341da1'
 
-            $migRes2 = Invoke-GmsComposeResilientMigrator -Context $labCtx -CommandArgs @('npx', 'prisma', 'migrate', 'deploy') -OperationId "op-grp-$runTag" -TargetReleaseTag 'ff6c4782f31a4ed0b71898a7fc4de9a25a341da1'
+            $migRes2 = Invoke-GmsComposeResilientMigrator -Context $labCtx -CommandArgs @('node', '/app/node_modules/prisma/build/index.js', 'migrate', 'deploy') -OperationId "op-grp-$runTag" -TargetReleaseTag 'ff6c4782f31a4ed0b71898a7fc4de9a25a341da1'
             Assert-Eq -Name '2c. Resilient Compose migrator completed with exit 0 & captured log' -Condition ($migRes2.Status -eq 'COMPLETED' -and $migRes2.ExitCode -eq 0 -and (Test-Path -LiteralPath $migRes2.LogFilePath))
 
             [void](Deploy-GmsComposeServices -Context $labCtx)

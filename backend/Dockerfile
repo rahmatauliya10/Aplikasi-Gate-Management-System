@@ -2,7 +2,7 @@
 # GMS Enterprise Backend Multi-Stage Container Architecture
 # ==============================================================================
 # Stage 1: Builder (Full build toolchain)
-# Stage 2: Migrator (Tooling container with Prisma CLI, npm, npx & Migration Preflights)
+# Stage 2: Migrator (Hardened local Prisma CLI, zero npm/npx/corepack attack surface)
 # Stage 3: Prod-Deps (Pristine production-only dependencies without dev CVE footprint)
 # Stage 4: Runtime (Ultra-minimal Alpine container with zero npm/npx attack surface)
 # ==============================================================================
@@ -30,13 +30,14 @@ RUN npx prisma generate
 RUN npm run build
 
 # ------------------------------------------------------------------------------
-# Stage 2: Migrator (Prisma CLI & Schema Deployment Operator Container)
+# Stage 2: Migrator (Hardened local Prisma CLI & Schema Deployment Operator Container)
 # ------------------------------------------------------------------------------
 FROM node:22-alpine AS migrator
 
 RUN sed -i 's/https/http/g' /etc/apk/repositories \
     && apk upgrade --no-cache \
-    && apk add --no-cache postgresql-client dumb-init
+    && apk add --no-cache postgresql-client dumb-init \
+    && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn*
 
 WORKDIR /app
 
@@ -47,7 +48,7 @@ COPY --chown=node:node --from=builder /app/dist ./dist
 COPY --chown=node:node --from=builder /app/prisma ./prisma
 COPY --chown=node:node --from=builder /app/scripts ./scripts
 
-RUN mkdir -p /app/uploads /app/backups/local /app/backups/nas /app/logs /home/node/.cache /home/node/.npm \
+RUN mkdir -p /app/uploads /app/backups/local /app/backups/nas /app/logs /home/node/.cache \
     && chown -R node:node /home/node /app/uploads /app/backups /app/logs
 
 USER node
@@ -61,7 +62,7 @@ LABEL org.opencontainers.image.revision="${GIT_SHA}" \
       org.opencontainers.image.created="${BUILD_DATE}"
 
 ENTRYPOINT ["dumb-init", "--"]
-CMD ["sh", "-c", "npx prisma migrate deploy && node scripts/verify-migration-invariants.js && node scripts/enforce-audit-immutability.js"]
+CMD ["sh", "-c", "node /app/node_modules/prisma/build/index.js migrate deploy && node scripts/verify-migration-invariants.js && node scripts/enforce-audit-immutability.js"]
 
 # ------------------------------------------------------------------------------
 # Stage 3: Pristine Production Dependencies (Zero devDependencies footprint)
