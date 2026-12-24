@@ -1,4 +1,4 @@
-# Gate Management System (GMS V6)
+﻿# Gate Management System (GMS V6)
 
 ### Enterprise Internal Application — Production Stable
 
@@ -347,6 +347,10 @@ Dokumentasi teknis dan pengembangan tersedia pada folder [docs/](docs/).
 | Backup & Recovery Policy | Prinsip backup dan disaster recovery |
 | Golden Baseline | Referensi production stable |
 | Historical Audit | Riwayat audit dan pengembangan |
+| Version History | [docs/VERSION_HISTORY.md](docs/VERSION_HISTORY.md) — Diagram evolusi GMS V1–V6 |
+| Historical Release Matrix | [docs/HISTORICAL_RELEASE_MATRIX.md](docs/HISTORICAL_RELEASE_MATRIX.md) — Exact commit, migrasi & bukti workflow |
+| Changelog | [CHANGELOG.md](CHANGELOG.md) — Kronologi perubahan per milestone |
+| Semantic Versioning Policy | [docs/SEMANTIC_VERSIONING_POLICY.md](docs/SEMANTIC_VERSIONING_POLICY.md) — Standar penomoran versi & tag historis |
 
 Dokumen khusus operator yang mengandung informasi internal server disimpan secara terpisah dengan akses terbatas.
 
@@ -381,3 +385,4 @@ Credential, token, private keys, file environment production, data transaksi dan
 **Gate Management System (GMS V6)**
 
 Enterprise Internal Application | Controlled Deployment | Secure Release Management | Continuous Improvement
+
