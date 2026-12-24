@@ -9,6 +9,23 @@ jest.mock('fs', () => {
     ...actualFs,
     existsSync: jest.fn().mockReturnValue(true),
     statSync: jest.fn().mockReturnValue({ size: 1024 }),
+    lstatSync: jest.fn((p: string) => {
+      const hasFileExt = /\.(png|jpe?g|webp|pdf|gif|txt)$/i.test(String(p));
+      return {
+        size: 1024,
+        isSymbolicLink: () => false,
+        isFile: () => hasFileExt,
+        isDirectory: () => !hasFileExt,
+      };
+    }),
+    realpathSync: jest.fn((p: string) => require('path').resolve(p)),
+    openSync: jest.fn().mockReturnValue(42),
+    fstatSync: jest.fn().mockReturnValue({
+      size: 1024,
+      isFile: () => true,
+      isSymbolicLink: () => false,
+    }),
+    closeSync: jest.fn(),
     writeFileSync: jest.fn(),
     unlinkSync: jest.fn(),
     mkdirSync: jest.fn(),
@@ -3566,8 +3583,10 @@ describe('GSP 4-Group Workflow Integration Tests (Task 3)', () => {
           revision: 1,
         });
 
-        // Simulate file missing on disk
-        (fs.existsSync as jest.Mock).mockReturnValueOnce(false);
+        // Simulate target file missing on disk (while parent directory exists)
+        (fs.existsSync as jest.Mock).mockImplementation(
+          (p: string) => !String(p).endsWith('missing.png'),
+        );
 
         const res = await warehouseService.submitChecklistDisposition(
           'tx-chk-disposition-1',

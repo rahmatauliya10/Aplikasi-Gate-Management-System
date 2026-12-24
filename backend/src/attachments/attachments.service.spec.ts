@@ -116,7 +116,14 @@ describe('AttachmentsService', () => {
     });
   });
 
+  const origUploadDir = process.env.UPLOAD_DIR;
+
+  beforeEach(() => {
+    process.env.UPLOAD_DIR = '/tmp';
+  });
+
   afterEach(() => {
+    process.env.UPLOAD_DIR = origUploadDir;
     jest.clearAllMocks();
   });
 
@@ -215,13 +222,24 @@ describe('AttachmentsService', () => {
 
   it('should clean up temporary file in quarantine if authorization or terminal check fails', async () => {
     const fs = require('fs');
-    jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    const path = require('path');
+    process.env.UPLOAD_DIR = '/tmp';
+    const expectedTemp = path.resolve('/tmp', 'quarantine', 'temp-12345.jpg');
+    const lstatSpy = jest.spyOn(fs, 'lstatSync').mockReturnValue({
+      isSymbolicLink: () => false,
+      isFile: () => true,
+      isDirectory: () => false,
+    } as any);
+    const existsSpy = jest.spyOn(fs, 'existsSync').mockReturnValue(true);
+    const realpathSpy = jest
+      .spyOn(fs, 'realpathSync')
+      .mockImplementation((p: string) => path.resolve(p));
     const unlinkSpy = jest.spyOn(fs, 'unlinkSync').mockImplementation(() => {});
 
     mockPrismaService.transaction.findFirst.mockResolvedValue(null);
 
     const mockFile = {
-      path: '/tmp/quarantine/temp-12345.jpg',
+      path: expectedTemp,
       originalname: 'temp.jpg',
       mimetype: 'image/jpeg',
       size: 1024,
@@ -236,7 +254,10 @@ describe('AttachmentsService', () => {
       ),
     ).rejects.toThrow(NotFoundException);
 
-    expect(unlinkSpy).toHaveBeenCalledWith('/tmp/quarantine/temp-12345.jpg');
+    expect(unlinkSpy).toHaveBeenCalledWith(expectedTemp);
+    lstatSpy.mockRestore();
+    existsSpy.mockRestore();
+    realpathSpy.mockRestore();
     unlinkSpy.mockRestore();
   });
 

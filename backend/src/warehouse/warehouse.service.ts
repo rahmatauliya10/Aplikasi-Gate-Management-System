@@ -37,6 +37,14 @@ import {
   NON_CONCESSIBLE_CHECKLIST_CODES,
 } from './constants/gsp-preunload-checklist';
 import { isValidGbjProductType } from './constants/gbj-products';
+import {
+  assertSafePathSegment,
+  PathSecurityError,
+  readContainedFileBuffer,
+  resolveContainedPath,
+  safeUnlinkContainedFile,
+  writeContainedFileExclusive,
+} from '../common/utils/secure-path.util';
 
 export function formatGspReceivedQuantity(val: any): string | null {
   if (val === null || val === undefined) return null;
@@ -1925,13 +1933,21 @@ export class WarehouseService {
     options?: { validateOnly?: boolean },
   ): Promise<{ createdFiles: string[]; cleanupFiles: () => void }> {
     const createdFiles: string[] = [];
+    const uploadBaseForCleanup = path.resolve(
+      process.env.UPLOAD_DIR || './uploads',
+    );
+    const evidenceDirForCleanup = path.resolve(
+      uploadBaseForCleanup,
+      'checklist-evidence',
+    );
 
     const cleanupFiles = () => {
       for (const filePath of createdFiles) {
         try {
-          if (fs.existsSync(filePath)) {
-            fs.unlinkSync(filePath);
-          }
+          safeUnlinkContainedFile(evidenceDirForCleanup, filePath, {
+            allowAbsoluteCandidate: true,
+            anchorDir: uploadBaseForCleanup,
+          });
         } catch {
           // ignore cleanup errors during rollback
         }
@@ -2148,19 +2164,35 @@ export class WarehouseService {
             });
 
             if (existingAtt && existingAtt.filePath) {
-              const existingFullPath = path.resolve(
-                uploadBase,
-                existingAtt.filePath,
-              );
-              const fileExistsOnDisk = fs.existsSync(existingFullPath);
+              let existingFullPath: string | null = null;
+              try {
+                existingFullPath = resolveContainedPath(
+                  uploadBase,
+                  existingAtt.filePath,
+                  { allowAbsoluteCandidate: false },
+                );
+              } catch {
+                existingFullPath = null;
+              }
+              const fileExistsOnDisk =
+                !!existingFullPath && fs.existsSync(existingFullPath);
               const isSameItemCode =
                 existingAtt.originalName &&
                 existingAtt.originalName.startsWith(`${item.code}_`);
               const isSameRevision = existingAtt.revision === checklistRevision;
 
-              if (fileExistsOnDisk && isSameItemCode && isSameRevision) {
+              if (
+                existingFullPath &&
+                fileExistsOnDisk &&
+                isSameItemCode &&
+                isSameRevision
+              ) {
                 try {
-                  const existingBuffer = fs.readFileSync(existingFullPath);
+                  const existingBuffer = readContainedFileBuffer(
+                    uploadBase,
+                    existingAtt.filePath,
+                    { allowAbsoluteCandidate: false },
+                  );
                   const existingSha = crypto
                     .createHash('sha256')
                     .update(existingBuffer)
@@ -2181,18 +2213,39 @@ export class WarehouseService {
             continue;
           }
 
-          // Persist to filesystem with fail-closed guarantee
+          // Persist to filesystem with fail-closed containment, anti-symlink & exclusive-create guarantee
+          let safeTxId: string;
+          let safeItemCode: string;
+          try {
+            safeTxId = assertSafePathSegment(transactionId, 'transactionId');
+            safeItemCode = assertSafePathSegment(item.code, 'item.code');
+          } catch (segErr: any) {
+            if (segErr instanceof PathSecurityError) {
+              throw new BadRequestException({
+                success: false,
+                message: segErr.message,
+                errors: ['INVALID_EVIDENCE_PATH_SEGMENT'],
+              });
+            }
+            throw segErr;
+          }
+
           const evidenceDir = path.resolve(uploadBase, 'checklist-evidence');
-          const fileName = `${transactionId}_${item.code}_${Date.now()}_${Math.floor(
+          const fileName = `${safeTxId}_${safeItemCode}_${Date.now()}_${Math.floor(
             Math.random() * 1000,
           )}.${ext}`;
-          const fullPath = path.join(evidenceDir, fileName);
+          const fullPath = resolveContainedPath(evidenceDir, fileName, {
+            allowAbsoluteCandidate: false,
+            anchorDir: uploadBase,
+          });
 
           try {
-            if (!fs.existsSync(evidenceDir)) {
-              fs.mkdirSync(evidenceDir, { recursive: true });
-            }
-            fs.writeFileSync(fullPath, buffer);
+            writeContainedFileExclusive(
+              evidenceDir,
+              fileName,
+              buffer,
+              uploadBase,
+            );
             createdFiles.push(fullPath);
           } catch (storageErr: any) {
             throw new InternalServerErrorException({

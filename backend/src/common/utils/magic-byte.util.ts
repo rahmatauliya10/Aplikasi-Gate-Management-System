@@ -1,16 +1,37 @@
 import * as fs from 'fs';
+import { openContainedFileReadOnly } from './secure-path.util';
 
 /**
  * Validates file magic bytes against allowed content types.
+ * allowedBaseDir MUST come from trusted server configuration (never user input).
+ * Enforces containment, symlink rejection, and single O_NOFOLLOW descriptor read.
  */
 export function validateMagicBytes(
   filePath: string,
   expectedMimeType: string,
+  allowedBaseDir: string,
 ): boolean {
-  if (!fs.existsSync(filePath)) return false;
+  if (
+    typeof filePath !== 'string' ||
+    filePath.length === 0 ||
+    filePath.includes('\0') ||
+    typeof allowedBaseDir !== 'string' ||
+    allowedBaseDir.length === 0
+  ) {
+    return false;
+  }
 
   const buffer = Buffer.alloc(8);
-  const fd = fs.openSync(filePath, 'r');
+  let fd: number;
+  try {
+    const opened = openContainedFileReadOnly(allowedBaseDir, filePath, {
+      allowAbsoluteCandidate: true,
+    });
+    fd = opened.fd;
+  } catch {
+    return false;
+  }
+
   try {
     fs.readSync(fd, buffer, 0, 8, 0);
   } finally {
