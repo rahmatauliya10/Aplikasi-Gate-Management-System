@@ -67,3 +67,20 @@ Setiap pelaksanaan drill wajib mendokumentasikan dan mengarsipkan berkas bukti a
 - **IT Infrastructure On-Call:** `it-ops@plant.company.local` / Hotline Ekstensi 1101
 - **Database Administrator:** `dba-team@plant.company.local` / Hotline Ekstensi 1102
 - **Lead Application Security:** `appsec@plant.company.local` / Hotline Ekstensi 1103
+
+---
+
+## 6. Bare-Metal Empty PostgreSQL Recovery & Client/Server Compatibility (`v6.0.2`)
+
+1. **Role Initialization (`globals.sql` Least-Privilege Design):**
+   - Automated `AUTOMATIC_6HR` backups run as least-privilege role `gms_backup` (no `SUPERUSER`, no `pg_dumpall --globals-only`). Therefore `gms_*_globals.sql` contains an informational header only — **do not expand `gms_backup` privileges**.
+   - When recovering to a **blank PostgreSQL 15 instance**, initialize the four required roles (`gms_owner`, `gms_app`, `gms_backup`, `restore_operator`) using `deploy/postgres/01-init-least-privilege-roles.sh` (credentials supplied solely via runtime secret injection, never committed to Git), restore the dump, reconcile table/sequence/view/enum ownership to `gms_owner`, and run the `migrator` invariant & audit-immutability step.
+2. **PostgreSQL Major Version Alignment:**
+   - Starting in `v6.0.2`, `backend` and `migrator` pin `postgresql15-client` on `node:22-alpine3.22` to match the PostgreSQL 15 production server (`PG_CUSTOM` format `<= 1.15`, no PG17+ `SET transaction_timeout` statements).
+   - `DatabaseBackupService` records `pgClientVersion`, `pgClientMajor`, `pgServerVersion`, `pgServerMajor`, and `pgCompatibilityStatus` in each backup manifest and fails closed on major version mismatch.
+3. **Historical Cross-Version Archives (PG19 / Format `1.16`):**
+   - Keep historical Golden Baseline archives unmodified. **All future DR drills MUST operate on a separate working copy of the Golden Baseline archive, never the original read-only archive** (because `scripts/gms-production-restore.ps1` creates `pre_restore_live_db_*.dump` adjacent to `-ManifestPath`).
+   - To restore a legacy PG19 (`1.16`) dump into PostgreSQL 15 via `scripts/gms-production-restore.ps1`, supply **both** an explicit pinned immutable `@sha256:...` helper image digest (`-PgCompatHelperImageDigest` / `GMS_PG_COMPAT_HELPER_IMAGE`) **and** the trusted `release_manifest.json` (`-PgCompatHelperManifestPath` / `GMS_PG_COMPAT_HELPER_MANIFEST`) sourced from an officially verified **production release proof** package. The helper must already exist offline and runs with `--pull=never --network none --cap-drop ALL --security-opt no-new-privileges:true`, Base64/file-based `filter.awk` (preserving `COPY` rows), verified owner-only temp directory ACLs, and automatic cleanup.
+   - **Boundary of Automated Offline Validation vs. Mandatory Operator Cryptographic Verification:**
+     - **Automated by `scripts/gms-production-restore.ps1` (`Resolve-GmsTrustedPgCompatHelperImages`):** fails closed before any database mutation on missing/invalid JSON manifests, policy mismatch (`manifestType != "PRODUCTION_RELEASE"` or `deploymentReferencePolicy != "IMMUTABLE_DIGEST_ONLY"`), mutable tags (`:latest`, `postgres:18-alpine`, etc.), digests not listed under `migrator.repoDigest` / `backend.repoDigest`, or digests missing from the local offline Docker store.
+     - **Mandatory Out-of-Band Operator Verification (NOT performed automatically offline):** Because offline restore does not invoke online signature/attestation verification, the script cannot cryptographically distinguish a forged or self-authored manifest that mimics those JSON policy fields. Before staging `release_manifest.json` for offline restore, operators **MUST** verify the official **production release proof** archive's SHA-256 checksum, internal `RELEASE_CHECKSUMS.sha256`, and Sigstore build provenance attestations (`gh attestation verify` or equivalent sanctioned verifier) against the immutable release commit/digests, and protect the staged manifest against unauthorized modification.

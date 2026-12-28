@@ -10,7 +10,7 @@
 # ------------------------------------------------------------------------------
 # Stage 1: Builder
 # ------------------------------------------------------------------------------
-FROM node:22-alpine AS builder
+FROM node:22-alpine3.22 AS builder
 
 # Resilient Alpine repository configuration avoiding TLS handshake drops on restricted networks
 # Install native compilation toolchain for argon2 / bcrypt
@@ -32,11 +32,14 @@ RUN npm run build
 # ------------------------------------------------------------------------------
 # Stage 2: Migrator (Hardened local Prisma CLI & Schema Deployment Operator Container)
 # ------------------------------------------------------------------------------
-FROM node:22-alpine AS migrator
+FROM node:22-alpine3.22 AS migrator
 
 RUN sed -i 's/https/http/g' /etc/apk/repositories \
     && apk upgrade --no-cache \
-    && apk add --no-cache postgresql-client dumb-init \
+    && apk add --no-cache postgresql15-client dumb-init \
+    && pg_dump --version | grep -q ' 15\.' \
+    && pg_restore --version | grep -q ' 15\.' \
+    && psql --version | grep -q ' 15\.' \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn*
 
 WORKDIR /app
@@ -67,7 +70,7 @@ CMD ["sh", "-c", "node /app/node_modules/prisma/build/index.js migrate deploy &&
 # ------------------------------------------------------------------------------
 # Stage 3: Pristine Production Dependencies (Zero devDependencies footprint)
 # ------------------------------------------------------------------------------
-FROM node:22-alpine AS prod_deps
+FROM node:22-alpine3.22 AS prod_deps
 
 RUN sed -i 's/https/http/g' /etc/apk/repositories \
     && apk add --no-cache python3 make g++
@@ -86,13 +89,16 @@ COPY --from=builder /app/node_modules/@prisma/client ./node_modules/@prisma/clie
 # ------------------------------------------------------------------------------
 # Stage 4: Production Runtime (Zero npm/npx Hardened Node 22 Alpine Container)
 # ------------------------------------------------------------------------------
-FROM node:22-alpine AS runtime
+FROM node:22-alpine3.22 AS runtime
 
 RUN sed -i 's/https/http/g' /etc/apk/repositories \
     && apk upgrade --no-cache \
     && apk add --no-cache \
-    postgresql-client \
+    postgresql15-client \
     dumb-init \
+    && pg_dump --version | grep -q ' 15\.' \
+    && pg_restore --version | grep -q ' 15\.' \
+    && psql --version | grep -q ' 15\.' \
     && rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 WORKDIR /app

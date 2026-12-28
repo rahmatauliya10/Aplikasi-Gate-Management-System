@@ -355,8 +355,17 @@ INSERT INTO "Transaction" ("id", "code", "notes") VALUES ('tx-stale', 'OLD/STALE
     [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('rm', '-f', $srcContainer) -TimeoutMs 15000)
 
     # Execute actual gms-production-restore.ps1 inside TargetPsExe (Windows PowerShell 5.1 on Windows!)
+    # Provide an explicit offline fixture release manifest matching IMMUTABLE_DIGEST_ONLY policy (v6.0.2 PG compat guard).
+    $fixtureReleaseManifestPath = Join-Path $tempRoot "fixture_release_manifest.json"
+    $fixtureReleaseManifest = [ordered]@{
+        manifestType              = "PRODUCTION_RELEASE"
+        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
+        migrator                  = @{ repoDigest = $pgNewImg }
+    }
+    Set-Content -LiteralPath $fixtureReleaseManifestPath -Value ($fixtureReleaseManifest | ConvertTo-Json -Depth 4) -Encoding utf8
+
     $recOpId = "op-p0-reg-$runTag"
-    $childEnv = @{ MIGRATOR_IMAGE = $pgNewImg }
+    $childEnv = @{}
     if ($IsWin -and $PSVersionTable.PSVersion.Major -ge 6) {
         $childEnv['PSModulePath'] = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\Modules"
     }
@@ -375,6 +384,8 @@ INSERT INTO "Transaction" ("id", "code", "notes") VALUES ('tx-stale', 'OLD/STALE
         '-MaintenanceDir', $maintDir,
         '-UploadsDirectory', $uploadsDir,
         '-LogDirectory', $logsDir,
+        '-PgCompatHelperImageDigest', $pgNewImg,
+        '-PgCompatHelperManifestPath', $fixtureReleaseManifestPath,
         '-RecoveryOperationId', $recOpId,
         '-Force'
     )

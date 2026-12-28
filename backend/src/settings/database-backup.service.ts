@@ -51,6 +51,45 @@ export function parsePostgresConnectionUrl(dbUrl: string): {
   };
 }
 
+export function parsePgMajorVersion(raw: string): number | null {
+  if (!raw) return null;
+  const match = raw.trim().match(/(?:PostgreSQL\)\s*|^)(\d+)(?:\.\d+)?/i);
+  if (!match) return null;
+  const major = parseInt(match[1], 10);
+  return Number.isInteger(major) && major > 0 ? major : null;
+}
+
+export type PgCompatibilityStatus =
+  'MATCHED' | 'CLIENT_OLDER' | 'CLIENT_NEWER' | 'UNKNOWN';
+
+export function evaluatePgBackupCompatibility(
+  clientMajor: number | null,
+  serverMajor: number | null,
+): { compatible: boolean; status: PgCompatibilityStatus; reason?: string } {
+  if (clientMajor === null || serverMajor === null) {
+    return {
+      compatible: false,
+      status: 'UNKNOWN',
+      reason: `Unable to determine PostgreSQL client (${clientMajor ?? 'unknown'}) or server (${serverMajor ?? 'unknown'}) major version.`,
+    };
+  }
+  if (clientMajor === serverMajor) {
+    return { compatible: true, status: 'MATCHED' };
+  }
+  if (clientMajor > serverMajor) {
+    return {
+      compatible: false,
+      status: 'CLIENT_NEWER',
+      reason: `PostgreSQL client major version (${clientMajor}) is newer than server major version (${serverMajor}). Refusing backup to prevent incompatible dump archive format (e.g. 1.16 / SET transaction_timeout).`,
+    };
+  }
+  return {
+    compatible: false,
+    status: 'CLIENT_OLDER',
+    reason: `PostgreSQL client major version (${clientMajor}) is older than server major version (${serverMajor}). Refusing backup to prevent pg_dump version mismatch.`,
+  };
+}
+
 export interface BackupManifest {
   backupId: string;
   database: string;
@@ -61,6 +100,11 @@ export interface BackupManifest {
     | 'AUTO_PRE_RESTORE';
   applicationVersion: string;
   postgresVersion: string;
+  pgClientVersion?: string;
+  pgClientMajor?: number;
+  pgServerVersion?: string;
+  pgServerMajor?: number;
+  pgCompatibilityStatus?: PgCompatibilityStatus;
   schemaMigrationVersion: string;
   dumpFormat: 'PG_CUSTOM' | 'JSON_SNAPSHOT';
   createdAt: string;
@@ -1024,10 +1068,60 @@ export class DatabaseBackupService
     }
 
     // Attempt Native pg_dump using child_process execFile (shell: false)
+    // Includes fail-closed PostgreSQL client/server major version compatibility preflight
     let pgDumpSuccess = false;
+    let pgClientVersion: string | undefined;
+    let pgClientMajor: number | null = null;
+    let pgServerVersion: string | undefined;
+    let pgServerMajor: number | null = null;
+    let pgCompatibilityStatus: PgCompatibilityStatus = 'UNKNOWN';
     try {
       const { host, port, dbName, username, password } =
         parsePostgresConnectionUrl(dbUrl);
+
+      const { stdout: clientVerOut } = await execFileAsync(
+        'pg_dump',
+        ['--version'],
+        { shell: false, timeout: 15 * 1000 },
+      );
+      pgClientVersion = clientVerOut.trim();
+      pgClientMajor = parsePgMajorVersion(pgClientVersion);
+
+      const { stdout: serverVerOut } = await execFileAsync(
+        'psql',
+        [
+          '-h',
+          host,
+          '-p',
+          port,
+          '-U',
+          username,
+          '-d',
+          dbName,
+          '-t',
+          '-A',
+          '-v',
+          'ON_ERROR_STOP=1',
+          '-c',
+          'SHOW server_version;',
+        ],
+        {
+          shell: false,
+          env: { ...process.env, PGPASSWORD: password },
+          timeout: 15 * 1000,
+        },
+      );
+      pgServerVersion = serverVerOut.trim();
+      pgServerMajor = parsePgMajorVersion(pgServerVersion);
+
+      const compat = evaluatePgBackupCompatibility(
+        pgClientMajor,
+        pgServerMajor,
+      );
+      pgCompatibilityStatus = compat.status;
+      if (!compat.compatible) {
+        throw new Error(`PG_VERSION_MISMATCH: ${compat.reason}`);
+      }
 
       await execFileAsync(
         'pg_dump',
@@ -1067,11 +1161,18 @@ export class DatabaseBackupService
       }
     }
 
-    // Write dummy globals SQL for completeness
+    // Write informational globals SQL header (gms_backup is least-privilege without SUPERUSER/pg_dumpall)
     try {
       fs.writeFileSync(
         localGlobalsPath,
-        `-- GMS Globals Dump ${timestamp}\n-- Roles and tablespaces\n`,
+        [
+          `-- GMS Globals Dump ${timestamp}`,
+          `-- Least-privilege backup role (gms_backup) does not hold SUPERUSER for pg_dumpall --globals-only.`,
+          `-- For bare-metal recovery from an empty PostgreSQL instance, initialize roles via:`,
+          `--   deploy/postgres/01-init-least-privilege-roles.sh`,
+          `-- Required roles: gms_owner, gms_app, gms_backup, restore_operator.`,
+          '',
+        ].join('\n'),
       );
     } catch (e: any) {
       this.logger.warn(`Could not write globals sql file: ${e.message}`);
@@ -1188,7 +1289,12 @@ export class DatabaseBackupService
       database: 'gms',
       backupType: type,
       applicationVersion: '1.0.0',
-      postgresVersion: '15-alpine',
+      postgresVersion: pgServerVersion || '15-alpine',
+      pgClientVersion,
+      pgClientMajor: pgClientMajor ?? undefined,
+      pgServerVersion,
+      pgServerMajor: pgServerMajor ?? undefined,
+      pgCompatibilityStatus,
       schemaMigrationVersion: '2026072701',
       dumpFormat: pgDumpSuccess ? 'PG_CUSTOM' : 'JSON_SNAPSHOT',
       createdAt: createdAtIso,

@@ -67,4 +67,38 @@ describe('Production Deployment & Script Contracts Gate (P0-04)', () => {
       );
     }
   });
+
+  it('should pin postgresql15-client with build-time version checks on node:22-alpine3.22', () => {
+    const dockerfilePath = path.resolve(__dirname, '../Dockerfile');
+    const content = fs.readFileSync(dockerfilePath, 'utf8');
+    expect(content).toContain('FROM node:22-alpine3.22 AS migrator');
+    expect(content).toContain('FROM node:22-alpine3.22 AS runtime');
+    expect(content).not.toMatch(/apk add[^\r\n\\]*\bpostgresql-client\b/);
+    expect(content).toMatch(/postgresql15-client/);
+    expect(content).toContain("pg_dump --version | grep -q ' 15\\.'");
+    expect(content).toContain("pg_restore --version | grep -q ' 15\\.'");
+    expect(content).toContain("psql --version | grep -q ' 15\\.'");
+  });
+
+  it('should harden cross-version restore helper in gms-production-restore.ps1 to trusted manifest offline digests', () => {
+    const restoreScriptPath = path.resolve(
+      __dirname,
+      '../../scripts/gms-production-restore.ps1',
+    );
+    const content = fs.readFileSync(restoreScriptPath, 'utf8');
+    expect(content).toContain('$PgCompatHelperImageDigest');
+    expect(content).toContain('$PgCompatHelperManifestPath');
+    expect(content).toContain('Resolve-GmsTrustedPgCompatHelperImages');
+    expect(content).not.toContain("'postgres:18-alpine'");
+    expect(content).not.toContain("'postgres:17-alpine'");
+    expect(content).not.toContain(
+      "'aplikasigatemanagementsystem-migrator:latest'",
+    );
+    expect(content).toMatch(
+      /'--pull=never',\s*'--network',\s*'none',\s*'--cap-drop',\s*'ALL',\s*'--security-opt',\s*'no-new-privileges:true'/,
+    );
+    expect(content).toContain('awk -f /tmp/gms_filter.awk');
+    expect(content).not.toMatch(/awk\s+'\$awkScript'/);
+    expect(content).toContain('AreAccessRulesProtected');
+  });
 });

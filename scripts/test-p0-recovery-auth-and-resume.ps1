@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # GMS P0 Production Recovery Regression Suite:
 # Authenticated Smoke Bootstrap & Exactly-Once Recovery Resume
 # ==============================================================================
@@ -1071,6 +1071,18 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
 
     $updateScript = Join-Path $ProjectRoot "scripts\Update-GMS.ps1"
     $restoreScript = Join-Path $ProjectRoot "scripts\gms-production-restore.ps1"
+    # Provide explicit offline fixture release manifest matching IMMUTABLE_DIGEST_ONLY policy (v6.0.2 PG compat guard).
+    $fixtureReleaseManifestPath = Join-Path $tempRoot "fixture_release_manifest.json"
+    $fixtureReleaseManifest = [ordered]@{
+        manifestType              = "PRODUCTION_RELEASE"
+        deploymentReferencePolicy = "IMMUTABLE_DIGEST_ONLY"
+        migrator                  = @{ repoDigest = $pgNewImg }
+    }
+    [System.IO.File]::WriteAllText($fixtureReleaseManifestPath, ($fixtureReleaseManifest | ConvertTo-Json -Depth 4), [System.Text.UTF8Encoding]::new($false))
+    $pgCompatEnv = @{
+        GMS_PG_COMPAT_HELPER_IMAGE    = $pgNewImg
+        GMS_PG_COMPAT_HELPER_MANIFEST = $fixtureReleaseManifestPath
+    }
     $baseUpdateArgs = @(
         '-Action', 'Recover',
         '-RuntimeMode', 'DockerCli',
@@ -1155,7 +1167,7 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
 
     $expFuture = [DateTimeOffset]::UtcNow.AddMinutes(20).ToUnixTimeSeconds()
     $badSigValidShapeJwt = New-FakeJwt -ExpEpoch $expFuture -Role 'SECURITY' -Sig 'forged_sig_should_401'
-    $resFailSmoke = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-SmokeAccessToken', $badSigValidShapeJwt))
+    $resFailSmoke = Invoke-RecoveryChildPs -ScriptPath $updateScript -Arguments ($baseUpdateArgs + @('-SmokeAccessToken', $badSigValidShapeJwt)) -EnvironmentOverrides $pgCompatEnv
     $failSmokeOut = $resFailSmoke.Stdout + "`n" + $resFailSmoke.Stderr
 
     $recAfterFail = Get-Content (Join-Path $maintDir "recovery-state.json") -Raw | ConvertFrom-Json
@@ -1309,7 +1321,7 @@ CORS_ORIGIN=http://127.0.0.1:$nginxPort
     [System.IO.File]::WriteAllText((Join-Path $maintDirCase8 "active"), "MAINTENANCE_ACTIVE_ATT_FAIL", [System.Text.UTF8Encoding]::new($false))
     [void](Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-i', '-e', "PGPASSWORD=$pgPass", $pgContainer, 'psql', '-U', $pgUser, '-d', $pgDb, '-v', 'ON_ERROR_STOP=1') -StandardInput "UPDATE `"AppSetting`" SET value = 'TRUE' WHERE key = 'GMS_RESTORE_ALLOWED';" -TimeoutMs 10000 -RequireCompleteStandardInput)
 
-    $resAttFail = Invoke-RecoveryChildPs -ScriptPath $restoreScript -Arguments @('-ManifestPath', $attManifestPath, '-LiveContainer', $pgContainer, '-LiveDbName', $pgDb, '-PgUser', $pgUser, '-PgPass', $pgPass, '-ExpectedEnvironmentId', "GMS-P0-TEST-$runTag", '-RecoveryOperationId', "attfailop$runTag", '-Force', '-PreserveMaintenanceFlag', '-ManagedByOrchestrator', '-MaintenanceDir', $maintDirCase8, '-UploadsDirectory', $uploadsDir, '-LogDirectory', $logsDir, '-ExpectedInstallationUuid', $installUuid) -EnvironmentOverrides @{ BACKUP_SIGNATURE_SECRET = $bkpSigSecret; GMS_ISOLATED_DRILL_ENVIRONMENT = '' }
+    $resAttFail = Invoke-RecoveryChildPs -ScriptPath $restoreScript -Arguments @('-ManifestPath', $attManifestPath, '-LiveContainer', $pgContainer, '-LiveDbName', $pgDb, '-PgUser', $pgUser, '-PgPass', $pgPass, '-ExpectedEnvironmentId', "GMS-P0-TEST-$runTag", '-RecoveryOperationId', "attfailop$runTag", '-Force', '-PreserveMaintenanceFlag', '-ManagedByOrchestrator', '-MaintenanceDir', $maintDirCase8, '-UploadsDirectory', $uploadsDir, '-LogDirectory', $logsDir, '-ExpectedInstallationUuid', $installUuid) -EnvironmentOverrides @{ BACKUP_SIGNATURE_SECRET = $bkpSigSecret; GMS_ISOLATED_DRILL_ENVIRONMENT = ''; GMS_PG_COMPAT_HELPER_IMAGE = $pgNewImg; GMS_PG_COMPAT_HELPER_MANIFEST = $fixtureReleaseManifestPath }
     $attOut = $resAttFail.Stdout + "`n" + $resAttFail.Stderr
     $rstAfterAttFail = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('exec', '-e', "PGPASSWORD=$pgPass", $pgContainer, 'psql', '-t', '-A', '-U', $pgUser, '-d', $pgDb, '-c', "SELECT value FROM `"AppSetting`" WHERE key='GMS_RESTORE_ALLOWED';") -TimeoutMs 10000).Stdout.Trim()
     $okAttFail = ($resAttFail.ExitCode -ne 0 -and $attOut -match 'Restored staging database contains \d+ Attachment records, but physical attachment archive is missing|Attachment record\(s\), but physical attachment archive is missing' -and (Test-Path (Join-Path $maintDirCase8 "active")) -and $rstAfterAttFail -eq 'FALSE')

@@ -24,6 +24,11 @@ const mockExecFile = jest.fn(
   (cmd: string, args: string[], opts: any, callback: any) => {
     const cb = typeof opts === 'function' ? opts : callback;
     if (cmd === 'pg_dump' && Array.isArray(args)) {
+      if (args.includes('--version')) {
+        if (cb)
+          cb(null, { stdout: 'pg_dump (PostgreSQL) 15.20\n', stderr: '' }, '');
+        return;
+      }
       const fileArg = args.find((a) => a.startsWith('--file='));
       if (fileArg) {
         const filePath = fileArg.replace('--file=', '');
@@ -33,6 +38,14 @@ const mockExecFile = jest.fn(
           // ignore
         }
       }
+    }
+    if (
+      cmd === 'psql' &&
+      Array.isArray(args) &&
+      args.includes('SHOW server_version;')
+    ) {
+      if (cb) cb(null, { stdout: '15.18\n', stderr: '' }, '');
+      return;
     }
     if (cb) cb(null, { stdout: '', stderr: '' }, '');
   },
@@ -81,6 +94,15 @@ describe('DatabaseBackupService', () => {
       (cmd: string, args: string[], opts: any, callback: any) => {
         const cb = typeof opts === 'function' ? opts : callback;
         if (cmd === 'pg_dump' && Array.isArray(args)) {
+          if (args.includes('--version')) {
+            if (cb)
+              cb(
+                null,
+                { stdout: 'pg_dump (PostgreSQL) 15.20\n', stderr: '' },
+                '',
+              );
+            return;
+          }
           const fileArg = args.find((a) => a.startsWith('--file='));
           if (fileArg) {
             const filePath = fileArg.replace('--file=', '');
@@ -90,6 +112,14 @@ describe('DatabaseBackupService', () => {
               // ignore
             }
           }
+        }
+        if (
+          cmd === 'psql' &&
+          Array.isArray(args) &&
+          args.includes('SHOW server_version;')
+        ) {
+          if (cb) cb(null, { stdout: '15.18\n', stderr: '' }, '');
+          return;
         }
         if (cb) cb(null, { stdout: '', stderr: '' }, '');
       },
@@ -659,7 +689,10 @@ describe('DatabaseBackupService', () => {
           mockAdminUser,
         );
         const pgDumpCall = mockExecFile.mock.calls.find(
-          (call) => call[0] === 'pg_dump',
+          (call) =>
+            call[0] === 'pg_dump' &&
+            Array.isArray(call[1]) &&
+            call[1].includes('--format=custom'),
         );
         expect(pgDumpCall).toBeDefined();
         expect(pgDumpCall![1]).toContain(`--username=${rawUser}`);
