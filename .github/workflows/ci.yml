@@ -1106,7 +1106,20 @@ jobs:
           echo "Repaired migrator completed successfully with exit code 0 [PASS]."
 
           echo "Step 5: Booting Full Application Stack (--no-build)..."
-          docker compose -f docker-compose.prod.yml up -d --no-build
+          CI_HTTPS_PORT=443
+          if ss -tlnH 'sport = :443' 2>/dev/null | grep -q .; then
+            echo "Host port 443 is already bound on runner; using CI override port 8443 for nginx-proxy HTTPS probe."
+            ss -tlnp 'sport = :443' 2>/dev/null || true
+            CI_HTTPS_PORT=8443
+          fi
+          cat > /tmp/ci-nginx-override.yml <<EOF
+          services:
+            nginx-proxy:
+              ports: !override
+                - "8080:80"
+                - "${CI_HTTPS_PORT}:443"
+          EOF
+          docker compose -f docker-compose.prod.yml -f /tmp/ci-nginx-override.yml up -d --no-build
 
           echo "Waiting for backend to become healthy..."
           # shellcheck disable=SC2016
@@ -1124,8 +1137,8 @@ jobs:
           curl --fail --silent --show-error http://localhost:8080/health
           echo ""
 
-          echo "Step 6B: Testing HTTPS/TLS health endpoint..."
-          curl --fail --silent --show-error --insecure https://localhost/health
+          echo "Step 6B: Testing HTTPS/TLS health endpoint (port ${CI_HTTPS_PORT})..."
+          curl --fail --silent --show-error --insecure "https://localhost:${CI_HTTPS_PORT}/health"
           echo ""
 
           echo "HTTP + HTTPS production gateway probes PASSED [100% OK]."
