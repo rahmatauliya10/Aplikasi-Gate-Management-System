@@ -6,7 +6,27 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
-## [v6.0.1] — Unreleased *(Security Hardening Candidate — In Review)*
+## [v6.0.2] — Unreleased *(Backup & Disaster Recovery Hardening Candidate — In Review)*
+
+Remediating Phase 5B Actual Golden Baseline Recovery Drill findings (`pg_dump 19.0` vs PostgreSQL `15.18` server mismatch & historical recovery helper hardening) without changing database schema, migrations (`30/30`), or business workflows:
+
+- **PostgreSQL 15 Client Alignment (`backend/Dockerfile`):**
+  - Menyelaraskan seluruh stage (`builder`, `migrator`, `prod_deps`, `runtime`) ke `node:22-alpine3.22` (repository resmi Alpine 3.22) dengan paket **`postgresql15-client`** (`15.20-r0`), menggantikan `postgresql-client` unpinned (`19.0` pada Alpine 3.25).
+  - Menambahkan build-time assertion (`pg_dump`, `pg_restore`, `psql` major version `15.`) secara fail-closed.
+- **Fail-Closed Compatibility Preflight & Manifest Metadata (`backend/src/settings/database-backup.service.ts`):**
+  - Menambahkan `parsePgMajorVersion` dan `evaluatePgBackupCompatibility` untuk memeriksa kesesuaian major version `pg_dump` vs `SHOW server_version;` sebelum backup `PG_CUSTOM` (menolak `CLIENT_NEWER`, `CLIENT_OLDER`, dan `UNKNOWN` secara fail-closed).
+  - Memperluas `BackupManifest` secara backward-compatible dengan `pgClientVersion`, `pgClientMajor`, `pgServerVersion`, `pgServerMajor`, dan `pgCompatibilityStatus`, serta mengisi `postgresVersion` dari server aktual.
+  - Memperjelas header informasional `globals.sql` (tanpa menaikkan privilege `gms_backup`) untuk mengarahkan inisialisasi role bare-metal ke `deploy/postgres/01-init-least-privilege-roles.sh`.
+- **Historical Backup Cross-Version Helper Hardening (`scripts/gms-production-restore.ps1`):**
+  - Menghapus enumerasi dinamis `docker images` dan fallback tag mutable (`postgres:18-alpine`, `postgres:17-alpine`, `aplikasigatemanagementsystem-migrator:latest`).
+  - Memvalidasi helper image terhadap trusted release proof (`-PgCompatHelperManifestPath` / `GMS_PG_COMPAT_HELPER_MANIFEST`, `PRODUCTION_RELEASE` / `IMMUTABLE_DIGEST_ONLY`) dan ketersediaan offline lokal via `Resolve-GmsTrustedPgCompatHelperImages`.
+  - Menggunakan file filter `filter.awk` (Base64 / file copy, tanpa inline `awk '...'` yang rentan quoting Windows PowerShell 5.1) sambil mempertahankan isi blok `COPY`.
+  - Mengisolasi container konversi dengan `--pull=never --network none --cap-drop ALL --security-opt no-new-privileges:true`, `umask 077`, verifikasi ACL direktori temp (`AreAccessRulesProtected` / `chmod 700`, fail-closed), serta cleanup pada `finally`.
+- **Catatan status:** Belum dirilis sebagai tag/release `v6.0.2`; menunggu independent review dan CI/DR acceptance.
+
+---
+
+## [v6.0.1] — 2026-12-24 *(Published Immutable Software Release — Production Deployment Pending)*
 
 Patch security hardening pasca-penguncian baseline `v6.0.0` (tanpa perubahan business logic, API contract, Prisma schema, maupun daftar 30 migrasi):
 

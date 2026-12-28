@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # GMS Production DR Control Plane & Staged Compensating Restore Operator Tool (P0-06)
 # ==============================================================================
 # Purpose: Executes production database & attachment restores via an ISOLATED STAGING
@@ -59,6 +59,12 @@ param(
     [string]$LogDirectory = "",
 
     [Parameter(Mandatory = $false)]
+    [string]$PgCompatHelperImageDigest = "",
+
+    [Parameter(Mandatory = $false)]
+    [string]$PgCompatHelperManifestPath = "",
+
+    [Parameter(Mandatory = $false)]
     [string]$RecoveryOperationId = "",
 
     [Parameter(Mandatory = $false)]
@@ -102,6 +108,83 @@ if (-not (Test-Path -Path $LogDir -PathType Container)) {
             New-Item -Path $LogDir -ItemType Directory -Force -ErrorAction SilentlyContinue | Out-Null
         }
     }
+}
+
+function Resolve-GmsTrustedPgCompatHelperImages {
+    param(
+        [Parameter(Mandatory = $false)][string[]]$CandidateReferences = @(),
+        [Parameter(Mandatory = $false)][string]$ReleaseManifestPath = "",
+        [Parameter(Mandatory = $false)][scriptblock]$ImageInspector = $null
+    )
+    $digestPattern = '^[^\s]+@sha256:[0-9a-fA-F]{64}$'
+    $trustedDigests = New-Object System.Collections.Generic.HashSet[string]([System.StringComparer]::OrdinalIgnoreCase)
+    $reasons = New-Object System.Collections.Generic.List[string]
+    $accepted = New-Object System.Collections.Generic.List[string]
+
+    if ([string]::IsNullOrWhiteSpace($ReleaseManifestPath)) {
+        $reasons.Add("Missing trusted release manifest path (-PgCompatHelperManifestPath or GMS_PG_COMPAT_HELPER_MANIFEST).")
+        return [pscustomobject]@{ Accepted = @(); Reasons = $reasons.ToArray() }
+    }
+    if (-not (Test-Path -LiteralPath $ReleaseManifestPath -PathType Leaf)) {
+        $reasons.Add("Trusted release manifest file not found: $ReleaseManifestPath")
+        return [pscustomobject]@{ Accepted = @(); Reasons = $reasons.ToArray() }
+    }
+    try {
+        $manifestObj = Get-Content -LiteralPath $ReleaseManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json -ErrorAction Stop
+    }
+    catch {
+        $reasons.Add("Trusted release manifest JSON is invalid: $($_.Exception.Message)")
+        return [pscustomobject]@{ Accepted = @(); Reasons = $reasons.ToArray() }
+    }
+    if ($manifestObj.manifestType -ne 'PRODUCTION_RELEASE' -or $manifestObj.deploymentReferencePolicy -ne 'IMMUTABLE_DIGEST_ONLY') {
+        $reasons.Add("Release manifest failed policy check (expected PRODUCTION_RELEASE / IMMUTABLE_DIGEST_ONLY).")
+        return [pscustomobject]@{ Accepted = @(); Reasons = $reasons.ToArray() }
+    }
+    foreach ($svcProp in @('migrator', 'backend')) {
+        $svcObj = $manifestObj.PSObject.Properties[$svcProp]
+        if ($svcObj -and $svcObj.Value -and $svcObj.Value.repoDigest) {
+            [string]$rd = ([string]$svcObj.Value.repoDigest).Trim()
+            if ($rd -match $digestPattern) {
+                [void]$trustedDigests.Add($rd)
+            }
+        }
+    }
+    if ($trustedDigests.Count -eq 0) {
+        $reasons.Add("Trusted release manifest contains no valid immutable migrator/backend repoDigest entries.")
+        return [pscustomobject]@{ Accepted = @(); Reasons = $reasons.ToArray() }
+    }
+
+    foreach ($rawRef in $CandidateReferences) {
+        if ([string]::IsNullOrWhiteSpace($rawRef)) { continue }
+        [string]$trimmed = $rawRef.Trim()
+        if ($trimmed -notmatch $digestPattern) {
+            $reasons.Add("Rejected non-immutable helper image reference (must be pinned @sha256 digest): $trimmed")
+            continue
+        }
+        if (-not $trustedDigests.Contains($trimmed)) {
+            $reasons.Add("Rejected helper image digest not authorized by trusted release manifest: $trimmed")
+            continue
+        }
+        [bool]$availableOffline = $false
+        if ($ImageInspector) {
+            $availableOffline = [bool](& $ImageInspector $trimmed)
+        }
+        else {
+            $inspRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('image', 'inspect', '--format', '{{.Id}}', $trimmed) -TimeoutMs 15000
+            $availableOffline = ($inspRes.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($inspRes.Stdout.Trim()))
+        }
+        if (-not $availableOffline) {
+            $reasons.Add("Helper image digest is not available offline in local Docker store (network pull forbidden): $trimmed")
+            continue
+        }
+        if (-not $accepted.Contains($trimmed)) {
+            $accepted.Add($trimmed)
+        }
+    }
+    if ($accepted.Count -eq 0 -and $reasons.Count -eq 0) {
+        $reasons.Add("No helper image digest provided.")
+    }
+    return [pscustomobject]@{ Accepted = $accepted.ToArray(); Reasons = $reasons.ToArray() }
 }
 
 function Write-Log {
@@ -1031,8 +1114,16 @@ try {
                 } | ConvertTo-Json -Compress
                 $encodedMeta = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($metaData))
 
-                $awkScript = 'BEGIN { in_copy = 0 } /^COPY / { in_copy = 1; print; next } $0 == "\\." { in_copy = 0; print; next } !in_copy && (/^SET[ \t]+transaction_timeout/ || /^\\(un)?restrict([ \t]|$)/) { next } { print }'
-                $genScript = "set -e -o pipefail; umask 077; mkdir -m 700 -p `"$tempStageDir`"; echo '$encodedMeta' | base64 -d > `"$tempMetaFile`"; trap 'rm -rf `"$tempStageDir`"' INT TERM; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`" | awk '$awkScript' > `"$tempSqlFile`""
+                $awkScript = (@(
+                    'BEGIN { in_copy = 0 }'
+                    '/^COPY / { in_copy = 1; print; next }'
+                    '$0 == "\\." { in_copy = 0; print; next }'
+                    '!in_copy && (/^SET[ \t]+transaction_timeout/ || /^\\(un)?restrict([ \t]|$)/) { next }'
+                    '{ print }'
+                ) -join "`n") + "`n"
+                $awkScriptB64 = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($awkScript))
+                $tempFilterFile = "$tempStageDir/filter.awk"
+                $genScript = "set -e -o pipefail; umask 077; mkdir -m 700 -p `"$tempStageDir`"; echo '$encodedMeta' | base64 -d > `"$tempMetaFile`"; echo '$awkScriptB64' | base64 -d > `"$tempFilterFile`"; trap 'rm -rf `"$tempStageDir`"' INT TERM; pg_restore -f - --clean --if-exists --no-owner --no-privileges `"$DumpPathInContainer`" | awk -f `"$tempFilterFile`" > `"$tempSqlFile`""
             
                 $execGenArgs = @("exec")
                 if ($Pass) { $execGenArgs += @("-e", "PGPASSWORD=$Pass") }
@@ -1042,47 +1133,69 @@ try {
                 $genOutput = ($genRes.Stdout + $(if ($genRes.Stderr) { "`n" + $genRes.Stderr } else { "" })).Trim()
                 $genExitCode = [int]$genRes.ExitCode
 
-                # Cross-version compatibility: newer gms-backend-migrator pg_dump produces archive header 1.16,
-                # while PG15 pg_restore only reads <= 1.15. Convert .dump -> sanitized plain SQL via newer local pg_restore image!
+                # Cross-version compatibility (historical PG17+/PG19 1.16 archives on PostgreSQL 15):
+                # Require trusted release manifest verification + immutable @sha256 digest + offline availability!
                 if ($genExitCode -ne 0 -and ($genOutput -match 'unsupported version.*in file header')) {
-                    Write-Log "  Detected newer pg_dump custom format (e.g. 1.16) on PostgreSQL $serverVersionNum; converting via newer pg_restore image..." -Level "WARN"
-                    $candidateImgs = New-Object System.Collections.Generic.List[string]
-                    foreach ($envImg in @($env:MIGRATOR_IMAGE, $env:BACKEND_IMAGE)) {
-                        if (-not [string]::IsNullOrWhiteSpace($envImg)) { $candidateImgs.Add($envImg) }
+                    Write-Log "  Detected newer pg_dump custom format (e.g. 1.16) on PostgreSQL $serverVersionNum; validating offline immutable helper digest against trusted release manifest..." -Level "WARN"
+                    $resolvedManifestPath = if (-not [string]::IsNullOrWhiteSpace($PgCompatHelperManifestPath)) { $PgCompatHelperManifestPath } else { [string]$env:GMS_PG_COMPAT_HELPER_MANIFEST }
+                    $helperCheck = Resolve-GmsTrustedPgCompatHelperImages `
+                        -CandidateReferences @($PgCompatHelperImageDigest, $env:GMS_PG_COMPAT_HELPER_IMAGE, $env:MIGRATOR_IMAGE, $env:BACKEND_IMAGE) `
+                        -ReleaseManifestPath $resolvedManifestPath
+                    foreach ($reason in $helperCheck.Reasons) {
+                        Write-Log "  [PG_COMPAT_GUARD] $reason" -Level "WARN"
                     }
-                    foreach ($imgRow in @(((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '--format', '{{.ID}}|{{.Repository}}|{{.Tag}}') -TimeoutMs 15000).Stdout -split "`r?`n") | Where-Object { $_ -and ($_ -match 'gms-backend-migrator|gms-backend') })) {
-                        $imgIdCol = ($imgRow -split '\|')[0].Trim()
-                        if ($imgIdCol) { $candidateImgs.Add($imgIdCol) }
-                    }
-                    foreach ($tagImg in @('postgres:18-alpine', 'postgres:17-alpine', 'aplikasigatemanagementsystem-migrator:latest')) {
-                        $q = (Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('images', '-q', $tagImg) -TimeoutMs 15000).Stdout.Trim()
-                        if ($q) { $candidateImgs.Add($tagImg) }
-                    }
+                    $candidateImgs = @($helperCheck.Accepted)
 
                     [string]$tmpCompatDir = Join-Path ([System.IO.Path]::GetTempPath()) ("gms_pgcompat_" + [System.Guid]::NewGuid().ToString('N').Substring(0, 8))
-                    New-Item -Path $tmpCompatDir -ItemType Directory -Force | Out-Null
                     [string]$hostDump = Join-Path $tmpCompatDir "input.dump"
                     [string]$hostSql = Join-Path $tmpCompatDir "sanitized.sql"
+                    [string]$hostAwk = Join-Path $tmpCompatDir "filter.awk"
                     [bool]$converted = $false
+                    [bool]$aclVerified = $false
+                    if ($candidateImgs.Count -gt 0) {
+                        New-Item -Path $tmpCompatDir -ItemType Directory -Force | Out-Null
+                        if ($IsWinPlatform) {
+                            $currentUserId = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+                            $icaclsRes = Invoke-GmsNativeProcess -FilePath 'icacls.exe' -ArgumentList @($tmpCompatDir, '/inheritance:r', '/grant:r', "${currentUserId}:(OI)(CI)F") -TimeoutMs 10000
+                            if ($icaclsRes.ExitCode -eq 0) {
+                                $acl = Get-Acl -LiteralPath $tmpCompatDir
+                                $broadAccess = @($acl.Access | Where-Object { $_.IdentityReference.Value -match '^(Everyone|BUILTIN\\Users|NT AUTHORITY\\Authenticated Users)$' })
+                                $aclVerified = ($acl.AreAccessRulesProtected -and $broadAccess.Count -eq 0)
+                            }
+                        }
+                        else {
+                            $chmodRes = Invoke-GmsNativeProcess -FilePath 'chmod' -ArgumentList @('700', $tmpCompatDir) -TimeoutMs 10000
+                            if ($chmodRes.ExitCode -eq 0) {
+                                $statRes = Invoke-GmsNativeProcess -FilePath 'stat' -ArgumentList @('-c', '%a', $tmpCompatDir) -TimeoutMs 10000
+                                $aclVerified = ($statRes.ExitCode -eq 0 -and $statRes.Stdout.Trim() -eq '700')
+                            }
+                        }
+                        if (-not $aclVerified) {
+                            Remove-Item -LiteralPath $tmpCompatDir -Recurse -Force -ErrorAction SilentlyContinue
+                            throw "CRITICAL RESTORE SECURITY FAILURE: Failed verifying restricted ACL (0700 / owner-only) on temporary compatibility directory [$tmpCompatDir]. Aborted before database mutation."
+                        }
+                    }
                     try {
-                        $cpDumpRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${Container}:${DumpPathInContainer}", $hostDump)
-                        if ($cpDumpRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
-                            foreach ($helperImg in ($candidateImgs | Select-Object -Unique)) {
+                        $cpDumpRes = if ($candidateImgs.Count -gt 0 -and $aclVerified) { Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${Container}:${DumpPathInContainer}", $hostDump) } else { $null }
+                        if ($cpDumpRes -and $cpDumpRes.ExitCode -eq 0 -and (Test-Path -LiteralPath $hostDump -PathType Leaf)) {
+                            [System.IO.File]::WriteAllText($hostAwk, $awkScript, [System.Text.UTF8Encoding]::new($false))
+                            foreach ($helperImg in $candidateImgs) {
                                 $helperCid = $null
                                 try {
-                                    $convCmd = "set -e -o pipefail; pg_restore -f - --clean --if-exists --no-owner --no-privileges /tmp/gms_in.dump | awk '$awkScript' > /tmp/gms_out.sql"
-                                    $hcRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('create', '--entrypoint', 'sh', $helperImg, '-c', $convCmd) -TimeoutMs 15000
+                                    $convCmd = 'set -e -o pipefail; umask 077; pg_restore -f - --clean --if-exists --no-owner --no-privileges /tmp/gms_in.dump | awk -f /tmp/gms_filter.awk > /tmp/gms_out.sql'
+                                    $hcRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('create', '--pull=never', '--network', 'none', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--entrypoint', 'sh', $helperImg, '-c', $convCmd) -TimeoutMs 15000
                                     $helperCid = $hcRes.Stdout.Trim()
                                     if ($hcRes.ExitCode -ne 0 -or [string]::IsNullOrWhiteSpace($helperCid)) { continue }
                                     if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostDump, "${helperCid}:/tmp/gms_in.dump")).ExitCode -ne 0) { continue }
+                                    if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostAwk, "${helperCid}:/tmp/gms_filter.awk")).ExitCode -ne 0) { continue }
                                     $convRunRes = Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('start', '-a', $helperCid)
                                     $convRunOut = ($convRunRes.Stdout + $(if ($convRunRes.Stderr) { "`n" + $convRunRes.Stderr } else { "" })).Trim()
                                     if ($convRunRes.ExitCode -eq 0) {
-                                        if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${helperCid}:/tmp/gms_out.sql", $hostSql)).ExitCode -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf)) {
+                                        if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', "${helperCid}:/tmp/gms_out.sql", $hostSql)).ExitCode -eq 0 -and (Test-Path -LiteralPath $hostSql -PathType Leaf) -and (Get-Item -LiteralPath $hostSql).Length -gt 0) {
                                             if ((Invoke-GmsNativeProcess -FilePath 'docker' -ArgumentList @('cp', $hostSql, "${Container}:${tempSqlFile}")).ExitCode -eq 0) {
                                                 $converted = $true
                                                 $genExitCode = 0
-                                                Write-Log "  Converted newer pg_dump format cleanly via helper image [$helperImg]." -Level "SUCCESS"
+                                                Write-Log "  Converted historical pg_dump format cleanly via offline trusted helper digest [$helperImg]." -Level "SUCCESS"
                                                 break
                                             }
                                         }
@@ -1098,10 +1211,12 @@ try {
                         }
                     }
                     finally {
-                        Remove-Item -LiteralPath $tmpCompatDir -Recurse -Force -ErrorAction SilentlyContinue
+                        if (Test-Path -LiteralPath $tmpCompatDir) {
+                            Remove-Item -LiteralPath $tmpCompatDir -Recurse -Force -ErrorAction SilentlyContinue
+                        }
                     }
                     if (-not $converted) {
-                        Write-Log "  Unable to locate newer pg_restore helper image to convert 1.16 dump on PostgreSQL $serverVersionNum." -Level "ERROR"
+                        Write-Log "  Unable to convert historical 1.16 dump on PostgreSQL $serverVersionNum with trusted offline immutable helper image." -Level "ERROR"
                     }
                 }
             
