@@ -109,9 +109,44 @@ jobs:
 
       - name: Ensure PostgreSQL Client Tools Available for Backup/Restore E2E
         run: |
+          set -Eeuo pipefail
           if ! command -v psql &> /dev/null || ! command -v pg_dump &> /dev/null || ! command -v pg_restore &> /dev/null; then
             sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout="10" -y
             sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+          CLIENT_VER="$(pg_dump --version 2>/dev/null || true)"
+          CLIENT_MAJOR="$(echo "$CLIENT_VER" | grep -oE '[0-9]+' | head -n1 || true)"
+          SERVER_VER="$(PGPASSWORD=testpassword psql -h localhost -p 5432 -U postgres -d gms_test_db -t -A -v ON_ERROR_STOP=1 -c 'SHOW server_version;')"
+          SERVER_MAJOR="$(echo "$SERVER_VER" | grep -oE '^[0-9]+' || true)"
+          echo "Detected pg_dump: ${CLIENT_VER:-missing} (major=${CLIENT_MAJOR:-none})"
+          echo "Detected PostgreSQL server: ${SERVER_VER} (major=${SERVER_MAJOR:-none})"
+          if ! [[ "$SERVER_MAJOR" =~ ^[0-9]+$ ]]; then
+            echo "::error::Unable to parse PostgreSQL server major version from: $SERVER_VER"
+            exit 1
+          fi
+          if [ "$CLIENT_MAJOR" != "$SERVER_MAJOR" ]; then
+            echo "Aligning PostgreSQL client to major version ${SERVER_MAJOR} via official PGDG repository..."
+            sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout="10" -y
+            sudo apt-get install -y --no-install-recommends curl ca-certificates gnupg
+            sudo install -d /usr/share/postgresql-common/pgdg
+            sudo curl --proto '=https' --tlsv1.2 -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+            # shellcheck disable=SC1091
+            . /etc/os-release
+            echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt ${VERSION_CODENAME}-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+            sudo apt-get update -o Acquire::Retries=2 -o Acquire::http::Timeout="10" -y
+            sudo apt-get install -y --no-install-recommends "postgresql-client-${SERVER_MAJOR}"
+            PG_BIN="/usr/lib/postgresql/${SERVER_MAJOR}/bin"
+            echo "$PG_BIN" >> "$GITHUB_PATH"
+            export PATH="${PG_BIN}:$PATH"
+          fi
+          VERIFIED_CLIENT="$(pg_dump --version)"
+          VERIFIED_MAJOR="$(echo "$VERIFIED_CLIENT" | grep -oE '[0-9]+' | head -n1 || true)"
+          echo "Verified pg_dump: $VERIFIED_CLIENT"
+          echo "Verified pg_restore: $(pg_restore --version)"
+          echo "Verified psql: $(psql --version)"
+          if [ "$VERIFIED_MAJOR" != "$SERVER_MAJOR" ]; then
+            echo "::error::PostgreSQL client major (${VERIFIED_MAJOR}) still does not match server major (${SERVER_MAJOR})"
+            exit 1
           fi
 
       - name: Execute Real Backend E2E Test Suite in CI (P1-10)
