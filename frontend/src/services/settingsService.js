@@ -1,5 +1,7 @@
 import api from './api'
 
+const BUNDLE_BACKUP_ID_RE = /^BKP-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d+Z$/
+
 const settingsService = {
   async getBackupStatus() {
     const response = await api.get('/settings/database/status')
@@ -26,6 +28,20 @@ const settingsService = {
       responseType: 'blob',
       timeout: 60000,
     })
+    return response
+  },
+
+  async downloadBackupBundle(backupId) {
+    if (typeof backupId !== 'string' || !BUNDLE_BACKUP_ID_RE.test(backupId.trim())) {
+      throw new Error('Format backupId tidak valid untuk unduh bundle riwayat.')
+    }
+    const response = await api.get(
+      `/settings/database/download-bundle/${encodeURIComponent(backupId.trim())}`,
+      {
+        responseType: 'blob',
+        timeout: 60000,
+      },
+    )
     return response
   },
 

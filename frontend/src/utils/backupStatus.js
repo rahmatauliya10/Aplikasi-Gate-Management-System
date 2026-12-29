@@ -2,6 +2,13 @@ import { formatPlantDateTime } from './displayTime'
 
 export const OFFICIAL_RPO_HOURS = 6
 export const OFFICIAL_RPO_MS = OFFICIAL_RPO_HOURS * 60 * 60 * 1000
+// Aligned with backend Express JSON parser limit (app.config.ts: limit '10mb').
+export const MAX_RESTORE_JSON_FILE_BYTES = 10 * 1024 * 1024
+// Aligned with backend exportPortableBackupBundle(backupId) contract.
+export const BUNDLE_BACKUP_ID_RE = /^BKP-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d+Z$/
+
+const ALLOWED_DATA_QUALITY = new Set(['HEALTHY', 'PARTIAL', 'STALE', 'UNKNOWN'])
+const MANUAL_BACKUP_TYPES = new Set(['MANUAL_EXPLICIT', 'MANUAL_PRE_UPDATE'])
 
 const STATUS_META_MAP = {
   VERIFIED: {
@@ -84,6 +91,17 @@ const STATUS_META_MAP = {
   DEGRADED: {
     code: 'DEGRADED',
     label: 'Perlu perhatian',
+    icon: 'warning',
+    tone: 'amber',
+    badgeClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+    solidBadgeClass: 'bg-amber-600 text-white',
+    textClass: 'text-amber-700 dark:text-amber-400',
+    bannerClass: 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-100',
+    dotClass: 'bg-amber-500',
+  },
+  PARTIAL: {
+    code: 'PARTIAL',
+    label: 'Parsial',
     icon: 'warning',
     tone: 'amber',
     badgeClass: 'bg-amber-100 text-amber-800 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
@@ -178,6 +196,39 @@ const BACKUP_TYPE_LABELS = {
   AUTO_PRE_RESTORE: 'Otomatis Pra-Restore',
 }
 
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseTimestampMs(value) {
+  if (value === null || value === undefined || value === '') return null
+  const ms = new Date(value).getTime()
+  return Number.isFinite(ms) ? ms : null
+}
+
+function isFiniteNonNegative(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+}
+
+export function isValidBundleBackupId(backupId) {
+  return typeof backupId === 'string' && BUNDLE_BACKUP_ID_RE.test(backupId.trim())
+}
+
+export function canDownloadHistoryBundle(item) {
+  return Boolean(
+    isPlainObject(item)
+      && isValidBundleBackupId(item.backupId)
+      && sanitizeDisplayStatus(item.localStatus) === 'VERIFIED',
+  )
+}
+
+export function sanitizeDownloadFilename(rawName, fallback) {
+  if (typeof rawName !== 'string') return fallback
+  const base = rawName.split(/[\\/]/).pop() || ''
+  const cleaned = base.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^\.+/, '').slice(0, 120)
+  return cleaned || fallback
+}
+
 export function sanitizeDisplayStatus(raw) {
   if (typeof raw !== 'string') return 'UNKNOWN'
   const normalized = raw.trim().toUpperCase()
@@ -217,7 +268,7 @@ export function formatBackupAgeHours(value) {
   if (value === null || value === undefined) {
     return { text: 'Belum diketahui', valid: false, isZero: false, reason: 'UNKNOWN' }
   }
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+  if (!isFiniteNonNegative(value)) {
     return { text: 'Data tidak valid', valid: false, isZero: false, reason: 'INVALID' }
   }
   if (value === 0) {
@@ -226,28 +277,55 @@ export function formatBackupAgeHours(value) {
   return { text: `${value.toFixed(1)} jam`, valid: true, isZero: false, reason: null }
 }
 
+/**
+ * Formats millisecond duration into readable Indonesian text (e.g. "6 jam 12 menit", "17 menit").
+ * Preserves exact zero as "0.0 jam / Baru saja" when used for backup age.
+ */
+export function formatDurationHuman(durationMs, { zeroLabel = '0 menit' } = {}) {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
+    return 'Data tidak valid'
+  }
+  if (durationMs === 0) return zeroLabel
+  const totalSeconds = Math.floor(durationMs / 1000)
+  if (totalSeconds < 60) return '< 1 menit'
+  const totalMinutes = Math.floor(durationMs / (1000 * 60))
+  const hours = Math.floor(totalMinutes / 60)
+  const minutes = totalMinutes % 60
+  if (hours === 0) return `${minutes} menit`
+  if (minutes === 0) return `${hours} jam`
+  return `${hours} jam ${minutes} menit`
+}
+
 export function formatBackupAgeFromMs(ageMs) {
   if (ageMs === null || ageMs === undefined) {
     return { text: 'Belum diketahui', valid: false, isZero: false, reason: 'UNKNOWN' }
   }
-  if (typeof ageMs !== 'number' || !Number.isFinite(ageMs) || ageMs < 0) {
+  if (!isFiniteNonNegative(ageMs)) {
     return { text: 'Data tidak valid', valid: false, isZero: false, reason: 'INVALID' }
   }
-  return formatBackupAgeHours(ageMs / (1000 * 60 * 60))
+  if (ageMs === 0) {
+    return { text: '0.0 jam / Baru saja', valid: true, isZero: true, reason: null }
+  }
+  return {
+    text: formatDurationHuman(ageMs),
+    valid: true,
+    isZero: false,
+    reason: null,
+  }
 }
 
 export function formatDurationMinutes(durationMs) {
-  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) {
+  if (durationMs === null || durationMs === undefined || !isFiniteNonNegative(durationMs)) {
     return 'Belum diketahui'
   }
-  const minutes = durationMs / (1000 * 60)
-  return minutes < 1 && minutes > 0
-    ? '< 1 menit'
-    : `${Math.round(minutes)} menit`
+  if (durationMs > 0 && durationMs < 60 * 1000) {
+    return '< 1 menit'
+  }
+  return formatDurationHuman(durationMs, { zeroLabel: '0 menit' })
 }
 
 export function formatDurationSeconds(seconds) {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) {
+  if (!isFiniteNonNegative(seconds)) {
     return 'Belum diketahui'
   }
   if (seconds < 60) {
@@ -267,7 +345,7 @@ export function formatBackupTimestampWib(value) {
 }
 
 export function formatBackupBytes(bytes) {
-  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) {
+  if (!isFiniteNonNegative(bytes)) {
     return 'Belum diketahui'
   }
   if (bytes < 1024) return `${bytes} B`
@@ -277,14 +355,14 @@ export function formatBackupBytes(bytes) {
 }
 
 export function formatBackupRecordCount(recordCounts) {
-  if (!recordCounts || typeof recordCounts !== 'object' || Array.isArray(recordCounts)) {
+  if (!isPlainObject(recordCounts)) {
     return 'Belum diketahui'
   }
   const values = Object.values(recordCounts)
   if (values.length === 0) return 'Belum diketahui'
   let total = 0
   for (const val of values) {
-    if (typeof val !== 'number' || !Number.isFinite(val) || val < 0) {
+    if (!isFiniteNonNegative(val)) {
       return 'Belum diketahui'
     }
     total += val
@@ -292,8 +370,107 @@ export function formatBackupRecordCount(recordCounts) {
   return `${total.toLocaleString('id-ID')} entri`
 }
 
+/**
+ * Validates and sanitizes raw backup history payload so corrupt records
+ * never cause rendering errors and rejected/duplicate counts are surfaced honestly.
+ */
+export function sanitizeBackupHistory(rawHistory) {
+  if (rawHistory === null || rawHistory === undefined) {
+    return {
+      items: [],
+      rejectedCount: 0,
+      duplicateCount: 0,
+      isCorruptPayload: rawHistory === null,
+    }
+  }
+  if (!Array.isArray(rawHistory)) {
+    return {
+      items: [],
+      rejectedCount: 1,
+      duplicateCount: 0,
+      isCorruptPayload: true,
+    }
+  }
+
+  const seenIds = new Set()
+  const items = []
+  let rejectedCount = 0
+  let duplicateCount = 0
+
+  for (const rawItem of rawHistory) {
+    if (!isPlainObject(rawItem)) {
+      rejectedCount += 1
+      continue
+    }
+    const rawId = typeof rawItem.backupId === 'string' ? rawItem.backupId.trim() : ''
+    if (!rawId || rawId.length > 128 || /[\0\r\n\t]/.test(rawId)) {
+      rejectedCount += 1
+      continue
+    }
+    if (seenIds.has(rawId)) {
+      rejectedCount += 1
+      duplicateCount += 1
+      continue
+    }
+    const createdMs = parseTimestampMs(rawItem.createdAt)
+    if (createdMs === null) {
+      rejectedCount += 1
+      continue
+    }
+    seenIds.add(rawId)
+
+    const rawType = typeof rawItem.backupType === 'string' ? rawItem.backupType.trim().toUpperCase() : ''
+    const backupType = Object.prototype.hasOwnProperty.call(BACKUP_TYPE_LABELS, rawType)
+      ? rawType
+      : 'UNKNOWN'
+
+    const localStatus = sanitizeDisplayStatus(rawItem.localStatus)
+    const offsiteStatus = sanitizeDisplayStatus(rawItem.offsiteStatus)
+
+    const rawSize = rawItem.fileSizeBytes ?? rawItem.dumpSizeBytes ?? null
+    const fileSizeBytes = isFiniteNonNegative(rawSize) ? rawSize : null
+
+    let recordCounts = null
+    if (isPlainObject(rawItem.recordCounts)) {
+      const vals = Object.values(rawItem.recordCounts)
+      if (vals.length > 0 && vals.every((v) => isFiniteNonNegative(v))) {
+        recordCounts = { ...rawItem.recordCounts }
+      }
+    }
+
+    const dumpChecksum =
+      isPlainObject(rawItem.checksums) && typeof rawItem.checksums.dump === 'string' && rawItem.checksums.dump.trim()
+        ? rawItem.checksums.dump.trim()
+        : null
+    const signature =
+      typeof rawItem.signature === 'string' && rawItem.signature.trim()
+        ? rawItem.signature.trim()
+        : null
+
+    items.push({
+      backupId: rawId,
+      backupType,
+      createdAt: new Date(createdMs).toISOString(),
+      createdAtMs: createdMs,
+      localStatus,
+      offsiteStatus,
+      recordCounts,
+      fileSizeBytes,
+      checksums: dumpChecksum ? { dump: dumpChecksum } : null,
+      signature,
+    })
+  }
+
+  return {
+    items,
+    rejectedCount,
+    duplicateCount,
+    isCorruptPayload: false,
+  }
+}
+
 export function getHistoryIntegrityLabel(item) {
-  if (!item || typeof item !== 'object') {
+  if (!isPlainObject(item)) {
     return { status: 'UNKNOWN', label: 'Belum diketahui' }
   }
   const hasChecksum = Boolean(
@@ -303,7 +480,6 @@ export function getHistoryIntegrityLabel(item) {
     typeof item.signature === 'string' && item.signature.trim().length > 0,
   )
   if (hasChecksum && hasSignature) {
-    // Presence of checksum/HMAC field does not equal backend-verified HMAC proof.
     return { status: 'PENDING', label: 'Checksum & HMAC tercatat (perlu verifikasi)' }
   }
   if (hasChecksum) {
@@ -313,7 +489,7 @@ export function getHistoryIntegrityLabel(item) {
 }
 
 export function getHistoryFailureNote(item) {
-  if (!item || typeof item !== 'object') return 'Data tidak valid'
+  if (!isPlainObject(item)) return 'Data tidak valid'
   const local = sanitizeDisplayStatus(item.localStatus)
   const offsite = sanitizeDisplayStatus(item.offsiteStatus)
   if (local === 'FAILED') return 'Pembuatan backup lokal gagal.'
@@ -324,7 +500,7 @@ export function getHistoryFailureNote(item) {
 }
 
 export function buildManualBackupFeedback(manifest) {
-  const idLabel = manifest && typeof manifest.backupId === 'string' && manifest.backupId.trim()
+  const idLabel = isPlainObject(manifest) && typeof manifest.backupId === 'string' && manifest.backupId.trim()
     ? ` ${manifest.backupId.trim()}`
     : ''
   const local = sanitizeDisplayStatus(manifest?.localStatus)
@@ -378,35 +554,220 @@ export function mapApiError(error, context = 'backup') {
     return {
       code: context === 'monitoring' ? 'DISABLED' : 'NOT_FOUND',
       message: context === 'monitoring'
-        ? 'Monitoring kesehatan sistem (PR-2) sedang nonaktif.'
+        ? 'Layanan pemantauan kesehatan sistem sedang nonaktif.'
         : 'Layanan data backup tidak ditemukan.',
     }
   }
   return {
     code: 'UNAVAILABLE',
     message: context === 'monitoring'
-      ? 'Layanan monitoring sedang tidak dapat dijangkau. Menampilkan data backup yang tersedia.'
+      ? 'Layanan pemantauan sedang tidak dapat dijangkau. Menampilkan data backup yang tersedia.'
       : 'Gagal mengambil data status backup. Periksa koneksi jaringan lalu coba lagi.',
+  }
+}
+
+export function normalizeMonitoringDataQuality(rawDataQuality) {
+  if (!isPlainObject(rawDataQuality)) {
+    return {
+      provided: false,
+      overall: 'UNKNOWN',
+      corruptRecordCount: 0,
+      rejectedBackupRecordCount: 0,
+      missingCriticalSourceIds: [],
+      warningText: 'Informasi kualitas data monitoring belum tersedia.',
+    }
+  }
+  const rawOverall = typeof rawDataQuality.overall === 'string'
+    ? rawDataQuality.overall.trim().toUpperCase()
+    : 'UNKNOWN'
+  const overall = ALLOWED_DATA_QUALITY.has(rawOverall) ? rawOverall : 'UNKNOWN'
+  const corruptRecordCount =
+    Number.isInteger(rawDataQuality.corruptRecordCount) && rawDataQuality.corruptRecordCount >= 0
+      ? rawDataQuality.corruptRecordCount
+      : 0
+  const rejectedBackupRecordCount =
+    Number.isInteger(rawDataQuality.rejectedBackupRecordCount) && rawDataQuality.rejectedBackupRecordCount >= 0
+      ? rawDataQuality.rejectedBackupRecordCount
+      : 0
+  const missingCriticalSourceIds = Array.isArray(rawDataQuality.missingCriticalSourceIds)
+    ? rawDataQuality.missingCriticalSourceIds.filter((s) => typeof s === 'string' && s.trim().length > 0)
+    : []
+
+  let warningText = ''
+  if (overall === 'STALE') {
+    warningText = 'Sebagian sumber data monitoring sudah kedaluwarsa. Verifikasi kembali kesegaran bukti sebelum mengambil keputusan.'
+  } else if (overall === 'PARTIAL') {
+    const details = []
+    if (corruptRecordCount > 0) details.push(`${corruptRecordCount} entri riwayat korup`)
+    if (rejectedBackupRecordCount > 0) details.push(`${rejectedBackupRecordCount} metadata backup ditolak`)
+    if (missingCriticalSourceIds.length > 0) details.push('sumber kritis belum lengkap')
+    warningText = details.length > 0
+      ? `Kualitas data monitoring bersifat parsial (${details.join(', ')}).`
+      : 'Kualitas data monitoring bersifat parsial. Beberapa bukti sumber belum lengkap.'
+  } else if (overall === 'UNKNOWN') {
+    warningText = 'Kualitas data monitoring belum diketahui atau sumber bukti tidak tersedia.'
+  }
+
+  return {
+    provided: true,
+    overall,
+    corruptRecordCount,
+    rejectedBackupRecordCount,
+    missingCriticalSourceIds,
+    warningText,
+  }
+}
+
+/**
+ * Validates that a monitoring HEALTHY claim is backed by complete, consistent
+ * supporting evidence matching the monitoring API contract (never blindly trusted).
+ */
+export function hasSufficientHealthyProof(dp, dataQuality = null) {
+  if (!isPlainObject(dp)) return false
+  if (sanitizeDisplayStatus(dp.status) !== 'HEALTHY') return false
+
+  const auto = dp.automaticSchedule
+  const local = dp.latestValidLocalPoint
+  const integrity = dp.integrity
+  const copy = dp.independentCopy
+  const checks = copy?.matchedChecks
+
+  const autoValid = Boolean(
+    isPlainObject(auto)
+      && sanitizeDisplayStatus(auto.status) === 'HEALTHY'
+      && auto.isOverdue === false
+      && auto.latestAttemptFailed === false
+      && isFiniteNonNegative(auto.ageMs)
+      && auto.ageMs <= OFFICIAL_RPO_MS
+      && parseTimestampMs(auto.latestValidAtUtc) !== null,
+  )
+  const localValid = Boolean(
+    isPlainObject(local)
+      && local.withinRpoWindow === true
+      && isFiniteNonNegative(local.ageMs)
+      && local.ageMs <= OFFICIAL_RPO_MS
+      && parseTimestampMs(local.sourceCreatedAtUtc) !== null,
+  )
+  const integrityValid = Boolean(
+    isPlainObject(integrity)
+      && sanitizeDisplayStatus(integrity.status) === 'VERIFIED',
+  )
+  const copyValid = Boolean(
+    isPlainObject(copy)
+      && sanitizeDisplayStatus(copy.status) === 'PROVEN'
+      && isPlainObject(checks)
+      && checks.itLocationSeparate === true
+      && checks.backupIdMatch === true
+      && checks.sourceTimestampMatch === true
+      && checks.destinationIntegrityVerified === true
+      && checks.verificationTimeValid === true,
+  )
+  const noActiveFailure = dp.backupFailure?.failureVisible !== true
+  const drillNotFailed = sanitizeDisplayStatus(dp.rtoGovernance?.actualRestoreDuration?.status) !== 'FAILED'
+  const qualityClean =
+    !dataQuality
+    || (dataQuality.overall === 'HEALTHY'
+      && dataQuality.corruptRecordCount === 0
+      && dataQuality.rejectedBackupRecordCount === 0)
+
+  return autoValid && localValid && integrityValid && copyValid && noActiveFailure && drillNotFailed && qualityClean
+}
+
+function resolveRestoreDrillView(monitoringDp, legacyStatus) {
+  const monDrill = isPlainObject(monitoringDp?.rtoGovernance?.actualRestoreDuration)
+    ? monitoringDp.rtoGovernance.actualRestoreDuration
+    : null
+  const monStatus = monDrill ? sanitizeDisplayStatus(monDrill.status) : 'UNKNOWN'
+  const monMs = monDrill ? parseTimestampMs(monDrill.testedAtUtc) : null
+  const monDurationSec = monDrill && isFiniteNonNegative(monDrill.value) ? monDrill.value : null
+
+  const legStatus = isPlainObject(legacyStatus)
+    ? sanitizeDisplayStatus(legacyStatus.lastRestoreTestStatus)
+    : 'UNKNOWN'
+  const legMs = isPlainObject(legacyStatus) ? parseTimestampMs(legacyStatus.lastRestoreTestDate) : null
+
+  const hasMonKnown = monStatus !== 'UNKNOWN' && monStatus !== 'NONE'
+  const hasLegKnown = legStatus !== 'UNKNOWN' && legStatus !== 'NONE'
+
+  let status = 'UNKNOWN'
+  let testedAtRaw = null
+  let source = 'Belum tersedia'
+  let durationSec = monDurationSec
+  let conflictNote = ''
+
+  if (hasMonKnown && hasLegKnown && monStatus !== legStatus) {
+    // Conflict between sources: compare valid timestamps; if ambiguous/equal, keep FAILED visible.
+    if (monMs !== null && legMs !== null && monMs > legMs) {
+      status = monStatus
+      testedAtRaw = monDrill.testedAtUtc
+      source = 'Monitoring'
+      conflictNote = `Sumber legacy sebelumnya mencatat ${getStatusMeta(legStatus).label} pada ${formatBackupTimestampWib(legacyStatus.lastRestoreTestDate)}.`
+    } else if (monMs !== null && legMs !== null && legMs > monMs) {
+      status = legStatus
+      testedAtRaw = legacyStatus.lastRestoreTestDate
+      source = 'API Backup Legacy'
+      durationSec = null
+      conflictNote = `Sumber monitoring sebelumnya mencatat ${getStatusMeta(monStatus).label} pada ${formatBackupTimestampWib(monDrill.testedAtUtc)}.`
+    } else if (monStatus === 'FAILED' || legStatus === 'FAILED') {
+      status = 'FAILED'
+      testedAtRaw = monStatus === 'FAILED' ? monDrill?.testedAtUtc : legacyStatus?.lastRestoreTestDate
+      source = monStatus === 'FAILED' ? 'Monitoring' : 'API Backup Legacy'
+      conflictNote = 'Bukti pengujian pemulihan bertentangan dengan waktu tidak lengkap; kegagalan tetap ditampilkan.'
+    } else {
+      status = monStatus
+      testedAtRaw = monDrill?.testedAtUtc
+      source = 'Monitoring'
+      conflictNote = 'Bukti pengujian pemulihan berbeda antar sumber.'
+    }
+  } else if (hasMonKnown) {
+    status = monStatus
+    testedAtRaw = monDrill?.testedAtUtc ?? null
+    source = 'Monitoring'
+  } else if (hasLegKnown) {
+    // Never let monitoring UNKNOWN hide a previously proven legacy FAILED result.
+    status = legStatus
+    testedAtRaw = legacyStatus.lastRestoreTestDate ?? null
+    source = 'API Backup Legacy'
+    durationSec = null
+    if (monitoringDp && monStatus === 'UNKNOWN' && legStatus === 'FAILED') {
+      conflictNote = 'Status monitoring belum diketahui; kegagalan uji pemulihan dari API legacy tetap ditampilkan.'
+    }
+  }
+
+  return {
+    meta: getStatusMeta(status),
+    status,
+    dateText: formatBackupTimestampWib(testedAtRaw),
+    durationText: formatDurationSeconds(durationSec),
+    source,
+    conflictNote,
   }
 }
 
 /**
  * Builds the honest dashboard view-model strictly from backend responses.
- * Consumes PR-2 `dataProtection` directly when available without duplicating RPO/policy logic.
+ * Separates data protection status from monitoring data quality, validates HEALTHY
+ * evidence, preserves confirmed CRITICAL states, and keeps cross-source groups atomic.
  */
 export function resolveBackupDashboardView({
   legacyStatus = null,
   monitoringDataProtection = null,
+  monitoringDataQuality = null,
   monitoringState = 'IDLE',
   monitoringOverallStatus = null,
   history = [],
   loadError = null,
 }) {
-  const hasMonitoring = Boolean(
-    monitoringDataProtection && typeof monitoringDataProtection === 'object',
-  )
-  const hasLegacy = Boolean(legacyStatus && typeof legacyStatus === 'object')
-  const hasHistory = Array.isArray(history) && history.length > 0
+  const hasMonitoring = isPlainObject(monitoringDataProtection)
+  const hasLegacy = isPlainObject(legacyStatus)
+  const validHistory = Array.isArray(history) ? history.filter((h) => isPlainObject(h) && parseTimestampMs(h.createdAt) !== null) : []
+  const hasHistory = validHistory.length > 0
+  const dataQuality = normalizeMonitoringDataQuality(monitoringDataQuality)
+
+  const rawLegacyStatus = hasLegacy && typeof legacyStatus.status === 'string'
+    ? legacyStatus.status.trim().toUpperCase()
+    : ''
+  const rawMonStatus = hasMonitoring ? sanitizeDisplayStatus(monitoringDataProtection.status) : 'UNKNOWN'
 
   let overallCode = 'UNKNOWN'
   let overallReason = 'Bukti status perlindungan data belum tersedia.'
@@ -417,72 +778,233 @@ export function resolveBackupDashboardView({
     overallReason = loadError.message
     sourceLabel = 'Gagal memuat'
   } else if (hasMonitoring) {
-    overallCode = sanitizeDisplayStatus(monitoringDataProtection.status)
-    sourceLabel = 'Monitoring PR-2'
-    if (overallCode === 'HEALTHY') {
-      overallReason = 'Backup otomatis dalam target 6 jam, integritas terverifikasi, dan salinan independen terbukti.'
-    } else if (overallCode === 'CRITICAL') {
+    sourceLabel = 'Sistem Monitoring'
+    if (rawMonStatus === 'CRITICAL') {
+      // Preserve proven CRITICAL/P1 regardless of monitoring data quality degradation.
+      overallCode = 'CRITICAL'
       overallReason = 'Ditemukan masalah kritis pada backup atau integritas data. Periksa bukti terbaru tanpa auto-restore.'
-    } else if (overallCode === 'WARNING' || overallCode === 'ACTION_REQUIRED') {
+    } else if (rawMonStatus === 'HEALTHY') {
+      if (hasSufficientHealthyProof(monitoringDataProtection, dataQuality)) {
+        overallCode = 'HEALTHY'
+        overallReason = 'Backup otomatis dalam target 6 jam, integritas terverifikasi, salinan independen terbukti, dan kualitas data monitoring sehat.'
+      } else if (dataQuality.provided && dataQuality.overall === 'STALE') {
+        overallCode = 'STALE'
+        overallReason = 'Status backup dilaporkan sehat, tetapi kualitas data monitoring sudah kedaluwarsa. Verifikasi kembali bukti terbaru.'
+      } else if (dataQuality.provided && dataQuality.overall === 'PARTIAL') {
+        overallCode = 'WARNING'
+        overallReason = 'Status backup dilaporkan sehat, namun sebagian sumber data monitoring bersifat parsial.'
+      } else {
+        overallCode = 'UNKNOWN'
+        overallReason = 'Respons monitoring melaporkan sehat, tetapi bukti pendukung belum lengkap atau tidak konsisten.'
+      }
+    } else if (rawMonStatus === 'WARNING' || rawMonStatus === 'ACTION_REQUIRED') {
+      overallCode = rawMonStatus
       if (monitoringDataProtection.automaticSchedule?.isOverdue) {
         overallReason = 'Jadwal backup otomatis melewati target 6 jam; backup manual tidak menutupi keterlambatan otomatis.'
       } else if (monitoringDataProtection.independentCopy?.status !== 'PROVEN') {
         overallReason = 'Salinan fisik independen belum terbukti atau perlu verifikasi lanjutan.'
-      } else if (monitoringDataProtection.rtoGovernance?.actualRestoreDuration?.status === 'FAILED') {
-        overallReason = 'Uji restore terakhir gagal dan memerlukan peninjauan IT.'
+      } else if (sanitizeDisplayStatus(monitoringDataProtection.rtoGovernance?.actualRestoreDuration?.status) === 'FAILED') {
+        overallReason = 'Pengujian pemulihan terakhir gagal dan memerlukan peninjauan IT.'
       } else {
         overallReason = 'Status perlindungan data memerlukan perhatian.'
       }
-    } else if (overallCode === 'STALE') {
+    } else if (rawMonStatus === 'STALE') {
+      overallCode = 'STALE'
       overallReason = 'Data indikator monitoring telah melewati masa berlaku.'
+    } else if (hasLegacy && rawLegacyStatus === 'CRITICAL') {
+      // Do not downgrade confirmed legacy CRITICAL when monitoring reports UNKNOWN.
+      overallCode = 'CRITICAL'
+      sourceLabel = 'API Backup Legacy'
+      overallReason = 'Backend melaporkan kondisi backup kritis atau belum tersedia backup lokal valid dalam batas 6 jam.'
     } else {
+      overallCode = 'UNKNOWN'
       overallReason = 'Bukti monitoring backup belum lengkap atau belum dapat diverifikasi.'
     }
   } else if (hasLegacy) {
-    sourceLabel = 'API backup legacy'
-    const rawLegacy = typeof legacyStatus.status === 'string'
-      ? legacyStatus.status.trim().toUpperCase()
-      : ''
-    if (!hasHistory && !legacyStatus.lastBackupTimestamp) {
+    sourceLabel = 'API Backup Legacy'
+    if (rawLegacyStatus === 'CRITICAL') {
+      // Preserve explicit backend CRITICAL even when history is empty and timestamp is null.
+      overallCode = 'CRITICAL'
+      overallReason = 'Backend melaporkan kondisi backup kritis atau belum tersedia backup lokal valid dalam batas 6 jam.'
+    } else if (!hasHistory && parseTimestampMs(legacyStatus.lastBackupTimestamp) === null) {
       overallCode = 'UNKNOWN'
       overallReason = 'Belum ada riwayat backup yang tercatat. Status perlindungan belum dapat dinyatakan sehat.'
-    } else if (rawLegacy === 'CRITICAL') {
-      overallCode = 'CRITICAL'
-      overallReason = 'Status backup legacy melaporkan kondisi kritis atau melewati batas 6 jam.'
-    } else if (rawLegacy === 'DEGRADED') {
+    } else if (rawLegacyStatus === 'DEGRADED') {
       overallCode = 'WARNING'
       overallReason = 'Salinan NAS belum terverifikasi atau terjadi penurunan status perlindungan.'
-    } else if (rawLegacy === 'PROTECTED') {
-      // Never claim HEALTHY solely from legacy API without independent copy & integrity proof.
+    } else if (rawLegacyStatus === 'PROTECTED') {
       overallCode = 'WARNING'
-      overallReason = 'Backup lokal & NAS tercatat oleh API legacy, namun verifikasi integritas & salinan independen belum tersedia dari monitoring.'
+      overallReason = 'Backup lokal dan NAS tercatat oleh API legacy, namun bukti integritas dan salinan independen belum tersedia dari monitoring.'
     } else {
       overallCode = 'UNKNOWN'
       overallReason = 'Status backup dari API legacy belum diketahui.'
     }
   }
 
-  const autoSchedule = hasMonitoring ? monitoringDataProtection.automaticSchedule : null
-  const localPoint = hasMonitoring ? monitoringDataProtection.latestValidLocalPoint : null
-  const integrity = hasMonitoring ? monitoringDataProtection.integrity : null
-  const independentCopy = hasMonitoring ? monitoringDataProtection.independentCopy : null
-  const rtoGovernance = hasMonitoring ? monitoringDataProtection.rtoGovernance : null
-  const backupFailure = hasMonitoring ? monitoringDataProtection.backupFailure : null
+  const autoSchedule = hasMonitoring && isPlainObject(monitoringDataProtection.automaticSchedule)
+    ? monitoringDataProtection.automaticSchedule
+    : null
+  const monLocalPoint = hasMonitoring && isPlainObject(monitoringDataProtection.latestValidLocalPoint)
+    ? monitoringDataProtection.latestValidLocalPoint
+    : null
+  const integrity = hasMonitoring && isPlainObject(monitoringDataProtection.integrity)
+    ? monitoringDataProtection.integrity
+    : null
+  const independentCopy = hasMonitoring && isPlainObject(monitoringDataProtection.independentCopy)
+    ? monitoringDataProtection.independentCopy
+    : null
+  const backupFailure = hasMonitoring && isPlainObject(monitoringDataProtection.backupFailure)
+    ? monitoringDataProtection.backupFailure
+    : null
+
+  // Koreksi 09: Keep local recovery point group atomic (no cross-source field mixing).
+  const monLocalHasData = Boolean(
+    monLocalPoint
+      && (parseTimestampMs(monLocalPoint.sourceCreatedAtUtc) !== null
+        || isFiniteNonNegative(monLocalPoint.ageMs)),
+  )
+  const legacyLocalHasCompletePair = Boolean(
+    hasLegacy
+      && parseTimestampMs(legacyStatus.lastBackupTimestamp) !== null
+      && isFiniteNonNegative(legacyStatus.lastBackupAgeHours),
+  )
+
+  let localRecoveryPoint
+  if (monLocalHasData) {
+    localRecoveryPoint = {
+      age: formatBackupAgeFromMs(monLocalPoint.ageMs ?? null),
+      timestamp: formatBackupTimestampWib(monLocalPoint.sourceCreatedAtUtc ?? null),
+      backupTypeLabel: monLocalPoint.backupType
+        ? getBackupTypeLabel(monLocalPoint.backupType)
+        : 'Belum diketahui',
+      withinRpoWindow: typeof monLocalPoint.withinRpoWindow === 'boolean'
+        ? monLocalPoint.withinRpoWindow
+        : null,
+      sourceNote: 'Sumber: Sistem Monitoring',
+    }
+  } else if (legacyLocalHasCompletePair) {
+    localRecoveryPoint = {
+      age: formatBackupAgeHours(legacyStatus.lastBackupAgeHours),
+      timestamp: formatBackupTimestampWib(legacyStatus.lastBackupTimestamp),
+      backupTypeLabel: 'Belum diketahui',
+      withinRpoWindow: null,
+      sourceNote: 'Fallback API Backup Legacy (bukan khusus otomatis)',
+    }
+  } else {
+    localRecoveryPoint = {
+      age: formatBackupAgeHours(null),
+      timestamp: 'Belum diketahui',
+      backupTypeLabel: 'Belum diketahui',
+      withinRpoWindow: null,
+      sourceNote: 'Data titik pemulihan lokal belum tersedia',
+    }
+  }
+
+  // Koreksi 08: Separate auto attempt, manual attempt, all-types latest attempt, and active auto failure.
+  const sortedHistory = [...validHistory].sort(
+    (a, b) => (parseTimestampMs(b.createdAt) ?? 0) - (parseTimestampMs(a.createdAt) ?? 0),
+  )
+  const latestManualFromHistory = sortedHistory.find((h) => MANUAL_BACKUP_TYPES.has(h.backupType)) ?? null
+  const latestAutoFromHistory = sortedHistory.find((h) => h.backupType === 'AUTOMATIC_6HR') ?? null
+
+  const autoAttemptCandidates = []
+  if (autoSchedule && parseTimestampMs(autoSchedule.latestAttemptAtUtc) !== null) {
+    autoAttemptCandidates.push({
+      ms: parseTimestampMs(autoSchedule.latestAttemptAtUtc),
+      raw: autoSchedule.latestAttemptAtUtc,
+      status: sanitizeDisplayStatus(autoSchedule.latestAttemptResult),
+      source: 'Sistem Monitoring',
+    })
+  }
+  if (latestAutoFromHistory) {
+    autoAttemptCandidates.push({
+      ms: parseTimestampMs(latestAutoFromHistory.createdAt),
+      raw: latestAutoFromHistory.createdAt,
+      status: sanitizeDisplayStatus(latestAutoFromHistory.localStatus),
+      source: 'Riwayat Backup',
+    })
+  }
+  autoAttemptCandidates.sort((a, b) => b.ms - a.ms)
+  const bestAutoAttempt = autoAttemptCandidates[0] ?? null
+
+  const manualAttemptCandidates = []
+  if (latestManualFromHistory) {
+    manualAttemptCandidates.push({
+      ms: parseTimestampMs(latestManualFromHistory.createdAt),
+      raw: latestManualFromHistory.createdAt,
+      status: sanitizeDisplayStatus(latestManualFromHistory.localStatus),
+      backupTypeLabel: getBackupTypeLabel(latestManualFromHistory.backupType),
+      source: 'Riwayat Backup',
+    })
+  }
+  if (monLocalHasData && MANUAL_BACKUP_TYPES.has(monLocalPoint.backupType) && parseTimestampMs(monLocalPoint.sourceCreatedAtUtc) !== null) {
+    manualAttemptCandidates.push({
+      ms: parseTimestampMs(monLocalPoint.sourceCreatedAtUtc),
+      raw: monLocalPoint.sourceCreatedAtUtc,
+      status: 'VERIFIED',
+      backupTypeLabel: getBackupTypeLabel(monLocalPoint.backupType),
+      source: 'Sistem Monitoring',
+    })
+  }
+  manualAttemptCandidates.sort((a, b) => b.ms - a.ms)
+  const bestManualAttempt = manualAttemptCandidates[0] ?? null
+
+  const allAttemptCandidates = []
+  if (sortedHistory[0]) {
+    allAttemptCandidates.push({
+      ms: parseTimestampMs(sortedHistory[0].createdAt),
+      raw: sortedHistory[0].createdAt,
+      status: sanitizeDisplayStatus(sortedHistory[0].localStatus),
+      backupTypeLabel: getBackupTypeLabel(sortedHistory[0].backupType),
+      source: 'Riwayat Backup',
+    })
+  }
+  if (bestAutoAttempt) {
+    allAttemptCandidates.push({
+      ...bestAutoAttempt,
+      backupTypeLabel: getBackupTypeLabel('AUTOMATIC_6HR'),
+    })
+  }
+  if (backupFailure?.failureVisible && parseTimestampMs(backupFailure.failedAtUtc) !== null) {
+    allAttemptCandidates.push({
+      ms: parseTimestampMs(backupFailure.failedAtUtc),
+      raw: backupFailure.failedAtUtc,
+      status: 'FAILED',
+      backupTypeLabel: getBackupTypeLabel(backupFailure.backupType),
+      source: 'Sistem Monitoring',
+    })
+  }
+  if (monLocalHasData && parseTimestampMs(monLocalPoint.sourceCreatedAtUtc) !== null) {
+    allAttemptCandidates.push({
+      ms: parseTimestampMs(monLocalPoint.sourceCreatedAtUtc),
+      raw: monLocalPoint.sourceCreatedAtUtc,
+      status: 'VERIFIED',
+      backupTypeLabel: getBackupTypeLabel(monLocalPoint.backupType),
+      source: 'Sistem Monitoring',
+    })
+  }
+  allAttemptCandidates.sort((a, b) => b.ms - a.ms)
+  const bestAllAttempt = allAttemptCandidates[0] ?? null
+
+  const activeAutoFailure = Boolean(
+    backupFailure?.failureVisible === true && backupFailure?.latestAutoAttemptFailed === true,
+  )
+    ? {
+        visible: true,
+        timestamp: formatBackupTimestampWib(backupFailure.failedAtUtc ?? null),
+        reason: 'Percobaan backup otomatis terbaru gagal.',
+      }
+    : {
+        visible: false,
+        timestamp: null,
+        reason: null,
+      }
 
   const storageKnown = hasLegacy && legacyStatus.storageStatus === 'KNOWN'
-  const restoreDrillStatus = hasMonitoring
-    ? sanitizeDisplayStatus(rtoGovernance?.actualRestoreDuration?.status)
-    : hasLegacy
-      ? sanitizeDisplayStatus(legacyStatus.lastRestoreTestStatus)
-      : 'UNKNOWN'
-  const restoreDrillDate = hasMonitoring
-    ? rtoGovernance?.actualRestoreDuration?.testedAtUtc ?? null
-    : hasLegacy
-      ? legacyStatus.lastRestoreTestDate ?? null
-      : null
-  const restoreDrillDurationSec = hasMonitoring
-    ? rtoGovernance?.actualRestoreDuration?.value ?? null
-    : null
+  const restoreDrill = resolveRestoreDrillView(monitoringDataProtection, legacyStatus)
+
+  const integrityStatus = sanitizeDisplayStatus(integrity?.status ?? 'UNKNOWN')
+  const independentStatus = sanitizeDisplayStatus(independentCopy?.status ?? 'UNKNOWN')
 
   return {
     overallMeta: getStatusMeta(overallCode),
@@ -493,74 +1015,61 @@ export function resolveBackupDashboardView({
     monitoringOverallCode: monitoringOverallStatus
       ? sanitizeDisplayStatus(monitoringOverallStatus)
       : null,
+    dataQuality: {
+      ...dataQuality,
+      meta: getStatusMeta(dataQuality.overall),
+    },
     targetRpoHours: OFFICIAL_RPO_HOURS,
     // Strictly NEVER derive automatic backup age from legacy lastBackupAgeHours.
     automaticBackup: {
       available: Boolean(autoSchedule),
-      age: autoSchedule ? formatBackupAgeFromMs(autoSchedule.ageMs) : formatBackupAgeHours(null),
+      age: autoSchedule ? formatBackupAgeFromMs(autoSchedule.ageMs ?? null) : formatBackupAgeHours(null),
       timestamp: formatBackupTimestampWib(autoSchedule?.latestValidAtUtc ?? null),
       isOverdue: autoSchedule?.isOverdue === true,
-      overdueText: autoSchedule?.isOverdue
+      overdueText: autoSchedule?.isOverdue === true
         ? formatDurationMinutes(autoSchedule.overdueMs)
         : null,
       status: autoSchedule ? sanitizeDisplayStatus(autoSchedule.status) : 'UNKNOWN',
-      latestAttemptAt: formatBackupTimestampWib(autoSchedule?.latestAttemptAtUtc ?? null),
-      latestAttemptStatus: autoSchedule?.latestAttemptResult
-        ? sanitizeDisplayStatus(autoSchedule.latestAttemptResult)
-        : 'UNKNOWN',
-      latestAttemptFailed: autoSchedule?.latestAttemptFailed === true,
+      latestAttemptAt: formatBackupTimestampWib(bestAutoAttempt?.raw ?? null),
+      latestAttemptStatus: bestAutoAttempt?.status ?? 'UNKNOWN',
     },
-    localRecoveryPoint: {
-      age: localPoint
-        ? formatBackupAgeFromMs(localPoint.ageMs)
-        : hasLegacy
-          ? formatBackupAgeHours(legacyStatus.lastBackupAgeHours)
-          : formatBackupAgeHours(null),
-      timestamp: formatBackupTimestampWib(
-        localPoint?.sourceCreatedAtUtc ?? (hasLegacy ? legacyStatus.lastBackupTimestamp : null),
-      ),
-      backupTypeLabel: localPoint?.backupType
-        ? getBackupTypeLabel(localPoint.backupType)
-        : 'Belum diketahui',
-      withinRpoWindow: localPoint ? localPoint.withinRpoWindow : null,
-      sourceNote: localPoint
-        ? 'Dari monitoring PR-2'
-        : hasLegacy
-          ? 'Dari field legacy (dapat berasal dari backup manual)'
-          : 'Sumber belum tersedia',
+    latestManualAttempt: {
+      timestamp: formatBackupTimestampWib(bestManualAttempt?.raw ?? null),
+      backupTypeLabel: bestManualAttempt?.backupTypeLabel ?? 'Belum diketahui',
+      status: bestManualAttempt?.status ?? 'UNKNOWN',
     },
-    latestAttempt: {
-      timestamp: formatBackupTimestampWib(
-        backupFailure?.failureVisible
-          ? backupFailure.failedAtUtc
-          : autoSchedule?.latestAttemptAtUtc ?? null,
-      ),
-      status: backupFailure?.failureVisible
-        ? 'FAILED'
-        : autoSchedule?.latestAttemptResult
-          ? sanitizeDisplayStatus(autoSchedule.latestAttemptResult)
-          : 'UNKNOWN',
+    latestAttemptAny: {
+      timestamp: formatBackupTimestampWib(bestAllAttempt?.raw ?? null),
+      backupTypeLabel: bestAllAttempt?.backupTypeLabel ?? 'Belum diketahui',
+      status: bestAllAttempt?.status ?? 'UNKNOWN',
+      source: bestAllAttempt?.source ?? 'Belum tersedia',
     },
+    activeAutoFailure,
+    localRecoveryPoint,
     localStatusMeta: getStatusMeta(hasLegacy ? legacyStatus.localBackupStatus : 'UNKNOWN'),
     nasStatusMeta: getStatusMeta(hasLegacy ? legacyStatus.offsiteBackupStatus : 'UNKNOWN'),
-    integrityMeta: getStatusMeta(integrity?.status ?? 'UNKNOWN'),
-    integrityNote: integrity?.status === 'VERIFIED'
-      ? 'Checksum & HMAC terverifikasi oleh monitoring.'
-      : integrity?.status === 'FAILED'
-        ? (integrity.latestFailureReason || 'Verifikasi integritas gagal.')
+    integrityMeta: getStatusMeta(integrityStatus),
+    integrityNote: integrityStatus === 'VERIFIED'
+      ? 'Checksum & HMAC terverifikasi oleh sistem monitoring.'
+      : integrityStatus === 'FAILED'
+        ? 'Verifikasi integritas checksum atau HMAC gagal.'
         : 'Bukti verifikasi checksum/HMAC belum tersedia.',
     hmacScopeNote: integrity?.hmacScopeNote ?? null,
-    independentCopyMeta: getStatusMeta(independentCopy?.status ?? 'UNKNOWN'),
-    independentCopyNote: independentCopy?.reason
-      || 'Salinan NAS tidak otomatis dianggap salinan fisik independen.',
-    independentCopyChecks: independentCopy?.matchedChecks || null,
-    restoreDrillMeta: getStatusMeta(restoreDrillStatus),
-    restoreDrillDate: formatBackupTimestampWib(restoreDrillDate),
-    restoreDrillDurationText: formatDurationSeconds(restoreDrillDurationSec),
-    rtoProposedNote: 'Usulan RTO 30 menit belum disetujui sebagai kebijakan resmi (menunggu IT).',
+    independentCopyMeta: getStatusMeta(independentStatus),
+    independentCopyNote: independentStatus === 'PROVEN'
+      ? 'Lokasi fisik terpisah, ID backup, waktu sumber, dan integritas tujuan cocok.'
+      : independentStatus === 'FAILED'
+        ? 'Pemeriksaan integritas salinan di tujuan gagal.'
+        : 'Salinan NAS tidak otomatis dianggap salinan fisik independen.',
+    restoreDrillMeta: restoreDrill.meta,
+    restoreDrillDate: restoreDrill.dateText,
+    restoreDrillDurationText: restoreDrill.durationText,
+    restoreDrillSource: restoreDrill.source,
+    restoreDrillConflictNote: restoreDrill.conflictNote,
+    rtoProposedNote: 'Usulan RTO 30 menit belum disetujui sebagai kebijakan resmi (menunggu persetujuan IT).',
     storage: {
       known: storageKnown,
-      percent: storageKnown && typeof legacyStatus.storagePercent === 'number' && Number.isFinite(legacyStatus.storagePercent)
+      percent: storageKnown && isFiniteNonNegative(legacyStatus.storagePercent)
         ? legacyStatus.storagePercent
         : null,
       freeText: storageKnown ? formatBackupBytes(legacyStatus.storageFreeBytes) : 'Belum diketahui',

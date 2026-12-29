@@ -33,3 +33,12 @@ Status `FAILED`, `PENDING`, `NONE`, `UNKNOWN`, dan `STALE` tidak pernah ditampil
 4. **Salinan NAS:** Salinan ke NAS tidak otomatis dianggap sebagai salinan fisik independen; status `PROVEN` hanya muncul bila seluruh bukti lokasi fisik terpisah, ID backup, waktu sumber, dan integritas tujuan cocok.
 5. **Integritas HMAC:** Keberadaan field `signature` pada manifest legacy belum dianggap bukti verifikasi HMAC sampai diverifikasi oleh monitoring/backend.
 6. **Format Waktu & Umur:** Seluruh timestamp ditampilkan dalam WIB (`Asia/Jakarta`, format 24 jam). Nilai umur `0` adalah nilai sah (`0.0 jam / Baru saja`), sedangkan `null`/`undefined` adalah `Belum diketahui`, dan `NaN`/`Infinity`/negatif adalah `Data tidak valid`.
+
+## 4. Kontrak Kualitas Data, Riwayat, dan Restore UI
+
+- **Kualitas Data Monitoring (`meta.dataQuality`):** Ditampilkan terpisah dari status perlindungan backup. Kualitas `STALE`, `PARTIAL`, atau `UNKNOWN` mencegah klaim `HEALTHY` hijau tanpa keterangan, sementara status `CRITICAL`/`P1` yang sudah terbukti tetap dipertahankan.
+- **Validasi Bukti `HEALTHY`:** Frontend tidak menerima `{ status: 'HEALTHY' }` secara buta; bukti pendukung wajib lengkap (`automaticSchedule`, `latestValidLocalPoint`, `integrity`, `independentCopy.matchedChecks`, tidak ada kegagalan aktif, dan kualitas data bersih).
+- **Kritis Legacy:** Respons valid API backup legacy dengan `status: 'CRITICAL'` tetap ditampilkan `CRITICAL` meski riwayat kosong dan timestamp `null`. Kegagalan koneksi atau payload tidak valid ditampilkan `UNKNOWN`.
+- **Unduh Snapshot vs Bundle Riwayat:** `Export JSON (Terkini)` mengunduh snapshot saat ini (`POST /settings/database/backup`), sedangkan `Unduh Bundle Riwayat` menggunakan `GET /settings/database/download-bundle/:backupId` hanya untuk baris `VERIFIED` dengan format ID valid `BKP-YYYY-MM-DDTHH-mm-ss-...Z`.
+- **Batas Restore JSON:** Formulir restore di UI hanya menerima file resmi GMS berformat `.json` maksimal **10 MB** (selaras batas parser backend). File binary `.dump` dan restore production ditangani operator berwenang melalui prosedur resmi.
+- **Sanitasi Riwayat:** Item riwayat yang korup, tanpa `backupId`, bertimestamp tidak valid, atau duplikat ditolak sebelum dirender dan jumlahnya dilaporkan sebagai peringatan data parsial.

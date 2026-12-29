@@ -8,7 +8,7 @@
         role="dialog"
         aria-modal="true"
         aria-labelledby="backup-modal-title"
-        class="w-full max-w-5xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]"
+        class="w-full max-w-6xl bg-white dark:bg-slate-900 rounded-2xl shadow-2xl border border-slate-200 dark:border-slate-800 overflow-hidden flex flex-col max-h-[92vh]"
       >
         <!-- Modal Header -->
         <div class="px-4 sm:px-6 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-slate-800/40 shrink-0">
@@ -36,12 +36,12 @@
         </div>
 
         <!-- Navigation Tabs -->
-        <div class="flex border-b border-slate-100 dark:border-slate-800 px-4 sm:px-6 pt-3 gap-4 sm:gap-6 bg-slate-50/30 dark:bg-slate-800/10 shrink-0 overflow-x-auto">
+        <div class="flex border-b border-slate-100 dark:border-slate-800 px-3 sm:px-6 pt-3 gap-3 sm:gap-6 bg-slate-50/30 dark:bg-slate-800/10 shrink-0 overflow-x-auto">
           <button
             type="button"
             @click="activeTab = 'dashboard'"
             :class="[
-              'pb-3 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 whitespace-nowrap',
+              'pb-3 text-[11px] sm:text-xs font-bold transition-all border-b-2 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap',
               activeTab === 'dashboard'
                 ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
                 : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -54,7 +54,7 @@
             type="button"
             @click="activeTab = 'restore'"
             :class="[
-              'pb-3 text-xs font-bold transition-all border-b-2 flex items-center gap-1.5 whitespace-nowrap',
+              'pb-3 text-[11px] sm:text-xs font-bold transition-all border-b-2 flex items-center gap-1 sm:gap-1.5 whitespace-nowrap',
               activeTab === 'restore'
                 ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400'
                 : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
@@ -125,7 +125,7 @@
                 </button>
               </div>
 
-              <!-- 1. Overall Data Protection Banner -->
+              <!-- 1. Status Perlindungan Data Banner -->
               <div
                 data-testid="overall-status-banner"
                 :class="[
@@ -146,7 +146,7 @@
                       >
                         {{ view.overallMeta.label }} ({{ view.overallMeta.code }})
                       </span>
-                      <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/70 dark:bg-slate-900/50 border border-current/15">
+                      <span class="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-white/70 dark:bg-slate-900/50 border border-slate-300/40 dark:border-slate-700">
                         Sumber: {{ view.sourceLabel }}
                       </span>
                     </div>
@@ -173,36 +173,67 @@
                   >
                     <span v-if="isActionLoading" class="material-icons text-sm animate-spin">refresh</span>
                     <span v-else class="material-icons text-sm">file_download</span>
-                    Export JSON
+                    Export JSON (Terkini)
                   </button>
                 </div>
               </div>
 
-              <!-- Monitoring Notice (PR-2 feature flag disabled / 401 / 403 / unavailable) -->
+              <!-- Kualitas Data Monitoring (Separate from Backup Protection Status) -->
               <div
-                v-if="monitoringNotice"
-                data-testid="monitoring-notice"
+                v-if="monitoringState === 'OK' || monitoringNotice"
+                data-testid="monitoring-quality-panel"
                 :class="[
-                  'px-3.5 py-2.5 rounded-xl border text-[11px] flex items-start gap-2',
-                  monitoringState === 'UNAUTHORIZED' || monitoringState === 'FORBIDDEN'
-                    ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
-                    : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                  'px-3.5 py-2.5 rounded-xl border text-[11px] flex flex-col sm:flex-row sm:items-center justify-between gap-2',
+                  monitoringState === 'OK' && view.dataQuality.overall === 'HEALTHY'
+                    ? 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                    : monitoringState === 'OK' && view.dataQuality.overall === 'STALE'
+                      ? 'bg-orange-50/80 dark:bg-orange-950/30 border-orange-200 dark:border-orange-800 text-orange-900 dark:text-orange-200'
+                      : monitoringState === 'UNAUTHORIZED' || monitoringState === 'FORBIDDEN' || (monitoringState === 'OK' && view.dataQuality.overall === 'PARTIAL')
+                        ? 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-900 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300'
                 ]"
               >
-                <span class="material-icons text-sm shrink-0 mt-0.5">info</span>
-                <span>{{ monitoringNotice }}</span>
+                <div class="flex items-start gap-2 min-w-0">
+                  <span class="material-icons text-sm shrink-0 mt-0.5">
+                    {{ monitoringState === 'OK' ? view.dataQuality.meta.icon : 'info' }}
+                  </span>
+                  <div class="min-w-0">
+                    <span class="font-bold">Kualitas Data Monitoring:</span>
+                    <span v-if="monitoringNotice" data-testid="monitoring-notice" class="ml-1">{{ monitoringNotice }}</span>
+                    <span v-else-if="view.dataQuality.warningText" class="ml-1">{{ view.dataQuality.warningText }}</span>
+                    <span v-else class="ml-1">Seluruh sumber pemantauan segar dan valid.</span>
+                  </div>
+                </div>
+                <span
+                  v-if="monitoringState === 'OK'"
+                  data-testid="data-quality-badge"
+                  :class="['inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold shrink-0', view.dataQuality.meta.badgeClass]"
+                >
+                  {{ view.dataQuality.meta.label }} ({{ view.dataQuality.overall }})
+                </span>
               </div>
 
-              <!-- 2-4. Key Protection & Timing Cards -->
+              <!-- Active Automatic Backup Failure Alert -->
+              <div
+                v-if="view.activeAutoFailure.visible"
+                data-testid="active-auto-failure-banner"
+                class="px-3.5 py-2.5 rounded-xl border border-rose-200 dark:border-rose-800 bg-rose-50/80 dark:bg-rose-950/30 text-rose-900 dark:text-rose-100 text-xs flex items-start gap-2"
+              >
+                <span class="material-icons text-base text-rose-600 dark:text-rose-400 shrink-0 mt-0.5">cancel</span>
+                <div>
+                  <span class="font-bold">Kegagalan Backup Otomatis Aktif:</span>
+                  {{ view.activeAutoFailure.reason }} ({{ view.activeAutoFailure.timestamp }})
+                </div>
+              </div>
+
+              <!-- Key Protection & Timing Cards -->
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
-                <!-- Target RPO Resmi -->
                 <div class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
                   <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Target RPO Resmi</div>
                   <div class="text-lg font-black text-slate-900 dark:text-white mt-1">{{ view.targetRpoHours }} Jam</div>
                   <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">Target interval 6 jam</div>
                 </div>
 
-                <!-- Backup Otomatis Terakhir -->
                 <div data-testid="card-auto-backup" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
                   <div class="flex items-center justify-between gap-1">
                     <span class="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Backup Otomatis Terakhir</span>
@@ -225,21 +256,22 @@
                   </div>
                 </div>
 
-                <!-- Titik Pemulihan Lokal Terbaru -->
                 <div data-testid="card-local-recovery-point" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
-                  <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Titik Pemulihan Lokal Terbaru</div>
+                  <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Titik Pemulihan Lokal</div>
                   <div class="text-base font-black text-slate-900 dark:text-white mt-1">
                     {{ view.localRecoveryPoint.age.text }}
                   </div>
                   <div class="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {{ view.localRecoveryPoint.timestamp }}
                   </div>
-                  <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                  <div class="text-[10px] text-slate-600 dark:text-slate-300 mt-1 font-medium">
+                    Jenis: {{ view.localRecoveryPoint.backupTypeLabel }}
+                  </div>
+                  <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                     {{ view.localRecoveryPoint.sourceNote }}
                   </div>
                 </div>
 
-                <!-- Kapasitas Penyimpanan -->
                 <div data-testid="card-storage" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/40 border border-slate-200/80 dark:border-slate-800">
                   <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase">Kapasitas Penyimpanan</div>
                   <div class="text-base font-black text-slate-900 dark:text-white mt-1">
@@ -251,10 +283,10 @@
                 </div>
               </div>
 
-              <!-- 5-9. Separated Evidence Matrix (Creation, Copy, Integrity, Independent, Restore Drill) -->
+              <!-- Separated Evidence Matrix -->
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
                 <div data-testid="card-local-status" class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Status Backup Lokal</div>
+                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Backup Lokal</div>
                   <span :class="['mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold', view.localStatusMeta.badgeClass]">
                     <span class="material-icons text-xs">{{ view.localStatusMeta.icon }}</span>
                     {{ view.localStatusMeta.label }}
@@ -263,7 +295,7 @@
                 </div>
 
                 <div data-testid="card-nas-status" class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Status Salinan NAS</div>
+                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Salinan NAS</div>
                   <span :class="['mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold', view.nasStatusMeta.badgeClass]">
                     <span class="material-icons text-xs">{{ view.nasStatusMeta.icon }}</span>
                     {{ view.nasStatusMeta.label }}
@@ -272,7 +304,7 @@
                 </div>
 
                 <div data-testid="card-integrity-status" class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Verifikasi Integritas</div>
+                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Integritas Data</div>
                   <span :class="['mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold', view.integrityMeta.badgeClass]">
                     <span class="material-icons text-xs">{{ view.integrityMeta.icon }}</span>
                     {{ view.integrityMeta.label }}
@@ -290,7 +322,7 @@
                 </div>
 
                 <div data-testid="card-restore-drill" class="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
-                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Uji Restore Terakhir</div>
+                  <div class="text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase">Pengujian Pemulihan</div>
                   <span :class="['mt-1.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold', view.restoreDrillMeta.badgeClass]">
                     <span class="material-icons text-xs">{{ view.restoreDrillMeta.icon }}</span>
                     {{ view.restoreDrillMeta.label }}
@@ -299,24 +331,51 @@
                     {{ view.restoreDrillDate }}
                     <span v-if="view.restoreDrillDurationText !== 'Belum diketahui'"> · {{ view.restoreDrillDurationText }}</span>
                   </div>
+                  <div class="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">Sumber: {{ view.restoreDrillSource }}</div>
+                  <div v-if="view.restoreDrillConflictNote" class="text-[10px] font-semibold text-amber-700 dark:text-amber-400 mt-1">
+                    {{ view.restoreDrillConflictNote }}
+                  </div>
                 </div>
               </div>
 
-              <!-- Secondary Attempt & Governance Strip -->
-              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
-                <div class="flex flex-wrap items-center gap-x-4 gap-y-1">
-                  <span>
-                    Percobaan backup terakhir:
-                    <strong class="text-slate-800 dark:text-slate-200">{{ view.latestAttempt.timestamp }}</strong>
-                  </span>
-                  <span class="inline-flex items-center gap-1">
-                    Status percobaan:
-                    <span :class="['px-1.5 py-0.5 rounded border text-[10px] font-bold', getStatusMeta(view.latestAttempt.status).badgeClass]">
-                      {{ getStatusMeta(view.latestAttempt.status).label }}
-                    </span>
+              <!-- Separated Latest Attempts Strip -->
+              <div data-testid="attempts-strip" class="grid grid-cols-1 md:grid-cols-3 gap-2.5 px-3.5 py-3 rounded-xl bg-slate-50/80 dark:bg-slate-800/30 border border-slate-200/70 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400">
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-bold text-slate-700 dark:text-slate-300">Percobaan Otomatis Terakhir</span>
+                  <span data-testid="attempt-auto-time">{{ view.automaticBackup.latestAttemptAt }}</span>
+                  <span :class="['w-fit inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold mt-0.5', getStatusMeta(view.automaticBackup.latestAttemptStatus).badgeClass]">
+                    {{ getStatusMeta(view.automaticBackup.latestAttemptStatus).label }}
                   </span>
                 </div>
-                <span class="text-[10px] italic">{{ view.rtoProposedNote }}</span>
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-bold text-slate-700 dark:text-slate-300">Percobaan Manual Terakhir</span>
+                  <span data-testid="attempt-manual-time">{{ view.latestManualAttempt.timestamp }}</span>
+                  <span :class="['w-fit inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold mt-0.5', getStatusMeta(view.latestManualAttempt.status).badgeClass]">
+                    {{ getStatusMeta(view.latestManualAttempt.status).label }}
+                  </span>
+                </div>
+                <div class="flex flex-col gap-0.5">
+                  <span class="font-bold text-slate-700 dark:text-slate-300">Percobaan Seluruh Jenis Terakhir</span>
+                  <span data-testid="attempt-any-time">{{ view.latestAttemptAny.timestamp }} ({{ view.latestAttemptAny.backupTypeLabel }})</span>
+                  <span :class="['w-fit inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-bold mt-0.5', getStatusMeta(view.latestAttemptAny.status).badgeClass]">
+                    {{ getStatusMeta(view.latestAttemptAny.status).label }}
+                  </span>
+                </div>
+              </div>
+              <p class="text-[10px] italic text-slate-500 dark:text-slate-400 -mt-3">{{ view.rtoProposedNote }}</p>
+
+              <!-- Corrupt History Partial Warning -->
+              <div
+                v-if="historyLoadError || historyMeta.isCorruptPayload || historyMeta.rejectedCount > 0"
+                data-testid="history-warning-banner"
+                class="px-3.5 py-2.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2"
+              >
+                <span class="material-icons text-base text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">warning</span>
+                <span v-if="historyLoadError">{{ historyLoadError.message }}</span>
+                <span v-else-if="historyMeta.isCorruptPayload">Format data riwayat backup tidak valid atau rusak.</span>
+                <span v-else>
+                  Data riwayat parsial: {{ historyMeta.rejectedCount }} entri rusak atau duplikat ditolak.
+                </span>
               </div>
 
               <!-- Official Backup History Table -->
@@ -337,24 +396,30 @@
                 </div>
 
                 <div class="border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-auto">
-                  <table class="w-full min-w-[760px] text-left border-collapse text-xs">
+                  <table class="w-full min-w-[800px] text-left border-collapse text-[11px]">
                     <thead class="bg-slate-50 dark:bg-slate-800/70 text-slate-600 dark:text-slate-300 font-bold border-b border-slate-200 dark:border-slate-800">
                       <tr>
-                        <th class="py-3 px-3.5">Tanggal &amp; Waktu (WIB)</th>
-                        <th class="py-3 px-3.5">Jenis Backup</th>
-                        <th class="py-3 px-3.5">Jumlah Record</th>
-                        <th class="py-3 px-3.5">Status Lokal</th>
-                        <th class="py-3 px-3.5">Status NAS</th>
-                        <th class="py-3 px-3.5">Integritas</th>
-                        <th class="py-3 px-3.5">Ukuran File</th>
-                        <th class="py-3 px-3.5">Keterangan</th>
-                        <th class="py-3 px-3.5 text-right">Aksi</th>
+                        <th class="py-2.5 px-2.5">Tanggal &amp; Waktu (WIB)</th>
+                        <th class="py-2.5 px-2.5">Jenis Backup</th>
+                        <th class="py-2.5 px-2.5">Jumlah Record</th>
+                        <th class="py-2.5 px-2.5">Status Lokal</th>
+                        <th class="py-2.5 px-2.5">Status NAS</th>
+                        <th class="py-2.5 px-2.5">Integritas Data</th>
+                        <th class="py-2.5 px-2.5">Ukuran File</th>
+                        <th class="py-2.5 px-2.5">Keterangan</th>
+                        <th class="py-2.5 px-2.5 text-right w-32">Aksi</th>
                       </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800 text-slate-700 dark:text-slate-300">
                       <tr v-if="backupHistory.length === 0">
                         <td colspan="9" class="py-6 text-center text-slate-500 dark:text-slate-400">
-                          {{ loadError ? 'Riwayat backup tidak dapat dimuat.' : 'Belum ada riwayat backup yang tercatat.' }}
+                          {{
+                            historyLoadError || loadError
+                              ? 'Riwayat backup gagal dimuat.'
+                              : historyMeta.isCorruptPayload || historyMeta.rejectedCount > 0
+                                ? 'Data riwayat backup tidak valid atau rusak.'
+                                : 'Belum ada riwayat backup yang tercatat.'
+                          }}
                         </td>
                       </tr>
                       <tr
@@ -362,47 +427,52 @@
                         :key="item.backupId"
                         class="hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors"
                       >
-                        <td class="py-3 px-3.5 font-medium whitespace-nowrap">
+                        <td class="py-2.5 px-2.5 font-medium whitespace-nowrap">
                           {{ formatBackupTimestampWib(item.createdAt) }}
                         </td>
-                        <td class="py-3 px-3.5 whitespace-nowrap">
+                        <td class="py-2.5 px-2.5 whitespace-nowrap">
                           <span class="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700">
                             {{ getBackupTypeLabel(item.backupType) }}
                           </span>
                         </td>
-                        <td class="py-3 px-3.5 text-[11px] whitespace-nowrap">
+                        <td class="py-2.5 px-2.5 text-[11px] whitespace-nowrap">
                           {{ formatBackupRecordCount(item.recordCounts) }}
                         </td>
-                        <td class="py-3 px-3.5 whitespace-nowrap">
+                        <td class="py-2.5 px-2.5 whitespace-nowrap">
                           <span :class="['inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold', getStatusMeta(item.localStatus).badgeClass]">
                             <span class="material-icons text-xs">{{ getStatusMeta(item.localStatus).icon }}</span>
                             {{ getStatusMeta(item.localStatus).label }}
                           </span>
                         </td>
-                        <td class="py-3 px-3.5 whitespace-nowrap">
+                        <td class="py-2.5 px-2.5 whitespace-nowrap">
                           <span :class="['inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold', getStatusMeta(item.offsiteStatus).badgeClass]">
                             <span class="material-icons text-xs">{{ getStatusMeta(item.offsiteStatus).icon }}</span>
                             {{ getStatusMeta(item.offsiteStatus).label }}
                           </span>
                         </td>
-                        <td class="py-3 px-3.5 text-[11px]">
+                        <td class="py-2.5 px-2.5 text-[11px]">
                           <span :class="['inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] font-bold', getStatusMeta(getHistoryIntegrityLabel(item).status).badgeClass]">
                             {{ getHistoryIntegrityLabel(item).label }}
                           </span>
                         </td>
-                        <td class="py-3 px-3.5 text-[11px] whitespace-nowrap">
-                          {{ formatBackupBytes(item.fileSizeBytes ?? item.dumpSizeBytes ?? null) }}
+                        <td class="py-2.5 px-2.5 text-[11px] whitespace-nowrap">
+                          {{ formatBackupBytes(item.fileSizeBytes ?? null) }}
                         </td>
-                        <td class="py-3 px-3.5 text-[11px] text-slate-600 dark:text-slate-400">
+                        <td class="py-2.5 px-2.5 text-[11px] text-slate-600 dark:text-slate-400">
                           {{ getHistoryFailureNote(item) }}
                         </td>
-                        <td class="py-3 px-3.5 text-right whitespace-nowrap">
+                        <td class="py-2.5 px-2.5 text-right">
                           <button
                             type="button"
-                            @click="handleDownloadSnapshot"
-                            class="text-emerald-700 dark:text-emerald-400 hover:underline font-semibold text-[11px]"
+                            data-testid="download-history-bundle-btn"
+                            :disabled="isActionLoading || !canDownloadHistoryBundle(item)"
+                            :title="canDownloadHistoryBundle(item)
+                              ? 'Unduh bundle DR historis (.gmsbackup) untuk ID backup ini'
+                              : 'Bundle riwayat tidak tersedia untuk backup gagal atau ID tidak sesuai format'"
+                            @click="handleDownloadHistoryBundle(item)"
+                            class="text-emerald-700 dark:text-emerald-400 hover:underline font-semibold text-[11px] disabled:text-slate-400 disabled:no-underline disabled:cursor-not-allowed"
                           >
-                            Unduh
+                            Unduh Bundle Riwayat
                           </button>
                         </td>
                       </tr>
@@ -413,12 +483,17 @@
             </template>
           </div>
 
-          <!-- TAB 2: SAFE RESTORE WORKFLOW (protected & preserved) -->
+          <!-- TAB 2: SAFE RESTORE WORKFLOW (JSON Snapshot Only) -->
           <div v-else-if="activeTab === 'restore'" class="space-y-5">
             <div class="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs flex items-start gap-3">
               <span class="material-icons text-amber-600 dark:text-amber-400 text-xl shrink-0 mt-0.5">security</span>
-              <div>
-                <strong class="font-bold">PROSEDUR RESTORE AMAN BERLAPIS:</strong> Pemulihan database membuat <em>Auto Pre-Restore Snapshot</em> terlebih dahulu sebelum memperbarui data. Tidak ada auto-restore otomatis.
+              <div class="space-y-1">
+                <div>
+                  <strong class="font-bold">PROSEDUR RESTORE AMAN BERLAPIS:</strong> Pemulihan JSON membuat <em>Auto Pre-Restore Snapshot</em> terlebih dahulu sebelum memperbarui data. Tidak ada auto-restore otomatis.
+                </div>
+                <p class="text-[11px] opacity-90">
+                  Formulir ini hanya mendukung snapshot resmi format <code>.json</code> (maks. 10 MB sesuai batas backend). Untuk pemulihan arsip binary <code>.dump</code> atau environment produksi, hubungi operator berwenang melalui prosedur restore resmi.
+                </p>
               </div>
             </div>
 
@@ -435,18 +510,18 @@
                     ? 'border-emerald-400 bg-slate-50 dark:bg-slate-800/40'
                     : 'border-slate-300 dark:border-slate-700 hover:border-emerald-500 bg-slate-50/50 dark:bg-slate-800/20'
               ]"
-              @click="$refs.fileInput.click()"
+              @click="openFilePicker"
             >
-              <input ref="fileInput" type="file" accept=".json,.dump" class="hidden" @change="handleFileSelect" />
+              <input ref="fileInput" type="file" accept=".json" class="hidden" @change="handleFileSelect" />
 
               <div v-if="!selectedFile" class="space-y-2">
                 <div class="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
                   <span class="material-icons text-2xl">upload_file</span>
                 </div>
                 <div class="text-xs font-bold text-slate-700 dark:text-slate-200">
-                  Seret dan lepaskan file backup `.json` di sini, atau <span class="text-emerald-700 dark:text-emerald-400 underline">pilih file</span>
+                  Seret dan lepaskan file backup <code>.json</code> di sini, atau <span class="text-emerald-700 dark:text-emerald-400 underline">pilih file</span>
                 </div>
-                <p class="text-[10px] text-slate-500 dark:text-slate-400">File Snapshot Backup Resmi GMS (Maks 50MB)</p>
+                <p class="text-[10px] text-slate-500 dark:text-slate-400">Hanya Snapshot Backup Resmi GMS (.json, Maks. 10 MB)</p>
               </div>
 
               <div v-else class="flex items-center justify-between text-left gap-3">
@@ -454,7 +529,10 @@
                   <span class="material-icons text-emerald-600 text-3xl shrink-0">description</span>
                   <div class="min-w-0">
                     <div class="text-xs font-bold text-slate-900 dark:text-white truncate">{{ selectedFile.name }}</div>
-                    <div class="text-[11px] text-slate-500 dark:text-slate-400">{{ formatBackupBytes(selectedFile.size) }}</div>
+                    <div class="text-[11px] text-slate-500 dark:text-slate-400">
+                      {{ formatBackupBytes(selectedFile.size) }}
+                      <span v-if="isReadingFile" class="ml-2 text-amber-700 dark:text-amber-400 font-semibold">Membaca file...</span>
+                    </div>
                   </div>
                 </div>
                 <button type="button" @click.stop="removeSelectedFile" class="text-xs font-semibold text-rose-600 hover:text-rose-800 p-2 shrink-0">
@@ -464,7 +542,7 @@
             </div>
 
             <!-- Step 2: Parsed Metadata Preview -->
-            <div v-if="parsedMetadata" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
+            <div v-if="parsedMetadata && !isReadingFile" class="p-4 rounded-xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700 text-xs space-y-2">
               <div class="font-bold text-slate-900 dark:text-white flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-700 pb-2">
                 <span>Informasi Metadata Backup</span>
                 <span
@@ -481,13 +559,13 @@
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-600 dark:text-slate-300">
                 <div>Dibuat oleh: <span class="font-semibold text-slate-900 dark:text-white">{{ parsedMetadata.createdBy?.name || parsedMetadata.createdBy?.email || 'Belum diketahui' }}</span></div>
                 <div>Waktu (WIB): <span class="font-semibold text-slate-900 dark:text-white">{{ formatBackupTimestampWib(parsedMetadata.createdAt) }}</span></div>
-                <div>Jumlah Record: <span class="font-semibold text-slate-900 dark:text-white">{{ typeof parsedMetadata.totalRecords === 'number' && Number.isFinite(parsedMetadata.totalRecords) ? parsedMetadata.totalRecords + ' entri' : 'Belum diketahui' }}</span></div>
-                <div class="truncate">Checksum: <span class="font-mono text-[10px] text-slate-500">{{ parsedMetadata.checksum ? parsedMetadata.checksum.substring(0, 16) + '...' : 'Belum tersedia' }}</span></div>
+                <div>Jumlah Record: <span class="font-semibold text-slate-900 dark:text-white">{{ typeof parsedMetadata.totalRecords === 'number' && Number.isFinite(parsedMetadata.totalRecords) && parsedMetadata.totalRecords >= 0 ? parsedMetadata.totalRecords + ' entri' : 'Belum diketahui' }}</span></div>
+                <div class="truncate">Checksum: <span class="font-mono text-[10px] text-slate-500">{{ parsedMetadata.checksum ? String(parsedMetadata.checksum).substring(0, 16) + '...' : 'Belum tersedia' }}</span></div>
               </div>
             </div>
 
             <!-- Step 3: Pre-Restore Safety Checklists -->
-            <div v-if="selectedFile && parsedMetadata" class="space-y-3 p-4 rounded-xl bg-slate-50/50 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-700">
+            <div v-if="selectedFile && parsedMetadata && !isReadingFile" class="space-y-3 p-4 rounded-xl bg-slate-50/50 dark:bg-slate-800/30 border border-slate-200 dark:border-slate-700">
               <div class="text-xs font-bold text-slate-900 dark:text-white">Daftar Periksa Keselamatan:</div>
               <div class="space-y-2 text-xs text-slate-700 dark:text-slate-300">
                 <label class="flex items-start gap-2.5 cursor-pointer">
@@ -502,7 +580,7 @@
             </div>
 
             <!-- Step 4: Re-Authentication Password & RESTORE prompt -->
-            <div v-if="checklist1 && checklist2" class="space-y-3 pt-2">
+            <div v-if="checklist1 && checklist2 && !isReadingFile && parsedMetadata" class="space-y-3 pt-2">
               <div class="space-y-1">
                 <label for="backup-restore-password" class="block text-xs font-bold text-slate-700 dark:text-slate-300">
                   Password Admin <span class="text-rose-600">*</span>
@@ -533,8 +611,9 @@
               <div class="pt-2 flex justify-end">
                 <button
                   type="button"
+                  data-testid="run-restore-btn"
                   @click="handleRestoreDatabase"
-                  :disabled="isRestoring || !adminPasswordConfirm || safetyTextConfirm.trim() !== 'RESTORE'"
+                  :disabled="!canSubmitRestore"
                   class="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 active:bg-rose-700 text-white text-xs font-bold transition-all flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <span v-if="isRestoring" class="material-icons text-base animate-spin">refresh</span>
@@ -567,7 +646,9 @@ import { getActivePinia } from 'pinia'
 import settingsService from '../services/settingsService'
 import { useAuthStore } from '../stores/authStore'
 import {
+  MAX_RESTORE_JSON_FILE_BYTES,
   buildManualBackupFeedback,
+  canDownloadHistoryBundle,
   createEmptyBackupStatus,
   formatBackupBytes,
   formatBackupRecordCount,
@@ -578,6 +659,8 @@ import {
   getStatusMeta,
   mapApiError,
   resolveBackupDashboardView,
+  sanitizeBackupHistory,
+  sanitizeDownloadFilename,
 } from '../utils/backupStatus'
 
 const props = defineProps({
@@ -591,12 +674,15 @@ const emit = defineEmits(['close'])
 
 const authStore = getActivePinia() ? useAuthStore() : null
 
+const fileInput = ref(null)
 const activeTab = ref('dashboard')
 const isLoading = ref(false)
 const isActionLoading = ref(false)
 const isRestoring = ref(false)
+const isReadingFile = ref(false)
 const isDragging = ref(false)
 const selectedFile = ref(null)
+const parsedFileRef = ref(null)
 const parsedMetadata = ref(null)
 const parsedFullBackup = ref(null)
 
@@ -607,7 +693,10 @@ const safetyTextConfirm = ref('')
 
 const systemStatus = ref(createEmptyBackupStatus())
 const backupHistory = ref([])
+const historyMeta = ref({ rejectedCount: 0, duplicateCount: 0, isCorruptPayload: false })
+const historyLoadError = ref(null)
 const monitoringDataProtection = ref(null)
+const monitoringDataQuality = ref(null)
 const monitoringOverallStatus = ref(null)
 const monitoringState = ref('IDLE') // IDLE | OK | DISABLED | UNAUTHORIZED | FORBIDDEN | UNAVAILABLE
 const monitoringNotice = ref('')
@@ -619,45 +708,114 @@ const statusMessage = ref({
 })
 
 let activeRequestId = 0
+let sessionGeneration = 0
+let fileReadGeneration = 0
+let activeFileReader = null
+let restoreReloadTimer = null
+
+// Fail-closed: absence of authStore NEVER grants monitoring or destructive action permission.
+const isAuthorizedAdminSession = () => {
+  if (!authStore) return false
+  return Boolean(authStore.isAuthenticated && authStore.isAdmin && authStore.token)
+}
+
+const currentSessionKey = () => {
+  if (!authStore) return ''
+  return `${authStore.user?.id ?? ''}:${authStore.user?.role ?? ''}:${authStore.token ?? ''}`
+}
+
+const isStillCurrentContext = (expectedSessionGen, expectedSessionKey) =>
+  expectedSessionGen === sessionGeneration
+  && props.isOpen
+  && isAuthorizedAdminSession()
+  && currentSessionKey() === expectedSessionKey
+
+const canSubmitRestore = computed(() =>
+  Boolean(
+    !isRestoring.value
+    && !isReadingFile.value
+    && selectedFile.value
+    && parsedFileRef.value === selectedFile.value
+    && parsedMetadata.value
+    && parsedFullBackup.value
+    && checklist1.value
+    && checklist2.value
+    && adminPasswordConfirm.value.trim().length > 0
+    && safetyTextConfirm.value.trim() === 'RESTORE'
+    && isAuthorizedAdminSession(),
+  ),
+)
 
 const view = computed(() =>
   resolveBackupDashboardView({
     legacyStatus: systemStatus.value,
     monitoringDataProtection: monitoringDataProtection.value,
+    monitoringDataQuality: monitoringDataQuality.value,
     monitoringState: monitoringState.value,
     monitoringOverallStatus: monitoringOverallStatus.value,
     history: backupHistory.value,
     loadError: loadError.value,
-  })
+  }),
 )
 
-const closeModal = () => {
-  resetState()
-  emit('close')
+const abortActiveFileReader = () => {
+  fileReadGeneration += 1
+  isReadingFile.value = false
+  if (activeFileReader) {
+    const reader = activeFileReader
+    activeFileReader = null
+    reader.onload = null
+    reader.onerror = null
+    reader.onabort = null
+    try {
+      if (reader.readyState === 1 && typeof reader.abort === 'function') {
+        reader.abort()
+      }
+    } catch {
+      // Ignore browser abort edge errors
+    }
+  }
+}
+
+const clearRestoreReloadTimer = () => {
+  if (restoreReloadTimer !== null) {
+    clearTimeout(restoreReloadTimer)
+    restoreReloadTimer = null
+  }
 }
 
 const clearSensitiveRestoreState = () => {
+  abortActiveFileReader()
   selectedFile.value = null
+  parsedFileRef.value = null
   parsedMetadata.value = null
   parsedFullBackup.value = null
   checklist1.value = false
   checklist2.value = false
   adminPasswordConfirm.value = ''
   safetyTextConfirm.value = ''
+  if (fileInput.value) {
+    fileInput.value.value = ''
+  }
 }
 
 const resetState = () => {
-  // Invalidate any in-flight request so stale responses cannot overwrite cleared state.
+  // Invalidate all in-flight requests, file reads, downloads, and reload timers.
+  sessionGeneration += 1
   activeRequestId += 1
+  clearRestoreReloadTimer()
+  clearSensitiveRestoreState()
   activeTab.value = 'dashboard'
   isLoading.value = false
   isActionLoading.value = false
   isRestoring.value = false
   isDragging.value = false
-  clearSensitiveRestoreState()
   systemStatus.value = createEmptyBackupStatus()
   backupHistory.value = []
+  historyMeta.value = { rejectedCount: 0, duplicateCount: 0, isCorruptPayload: false }
+  historyLoadError.value = null
   monitoringDataProtection.value = null
+  monitoringDataQuality.value = null
   monitoringOverallStatus.value = null
   monitoringState.value = 'IDLE'
   monitoringNotice.value = ''
@@ -665,70 +823,115 @@ const resetState = () => {
   statusMessage.value = { type: '', text: '' }
 }
 
-const canQueryMonitoring = () => {
-  if (!authStore) return true
-  return authStore.isAuthenticated && authStore.isAdmin
+const closeModal = () => {
+  resetState()
+  emit('close')
+}
+
+const openFilePicker = () => {
+  if (fileInput.value) fileInput.value.click()
+}
+
+const triggerBlobDownload = (blobData, filename, mimeType) => {
+  const blob = new Blob([blobData], { type: mimeType })
+  const url = window.URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.setAttribute('download', filename)
+  document.body.appendChild(link)
+  link.click()
+  document.body.removeChild(link)
+  window.URL.revokeObjectURL(url)
+}
+
+const extractDispositionFilename = (headers, fallback) => {
+  const disposition = headers?.['content-disposition']
+  if (typeof disposition === 'string' && disposition.includes('filename=')) {
+    const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(disposition)
+    if (matches != null && matches[1]) {
+      return sanitizeDownloadFilename(matches[1].replace(/['"]/g, ''), fallback)
+    }
+  }
+  return fallback
 }
 
 const loadData = async () => {
   const requestId = ++activeRequestId
+  const reqSessionGen = sessionGeneration
+  const reqSessionKey = currentSessionKey()
+
   isLoading.value = true
   loadError.value = null
+  historyLoadError.value = null
   monitoringNotice.value = ''
-  // Clear prior data so stale values are never presented as fresh.
   systemStatus.value = createEmptyBackupStatus()
   backupHistory.value = []
+  historyMeta.value = { rejectedCount: 0, duplicateCount: 0, isCorruptPayload: false }
   monitoringDataProtection.value = null
+  monitoringDataQuality.value = null
   monitoringOverallStatus.value = null
   monitoringState.value = 'IDLE'
 
-  const statusPromise = settingsService.getBackupStatus()
-  const historyPromise = settingsService.getBackupHistory()
-  const monitoringPromise = canQueryMonitoring()
-    ? settingsService.getSystemHealthSummary()
-    : Promise.resolve({ __skipped: true })
+  if (!isAuthorizedAdminSession()) {
+    monitoringState.value = 'FORBIDDEN'
+    monitoringNotice.value = 'Pemantauan kesehatan sistem memerlukan sesi ADMIN yang aktif.'
+    loadError.value = {
+      code: 'FORBIDDEN',
+      message: 'Sesi ADMIN tidak aktif atau otorisasi tidak tersedia.',
+    }
+    isLoading.value = false
+    return
+  }
 
   const [statusRes, historyRes, monitoringRes] = await Promise.allSettled([
-    statusPromise,
-    historyPromise,
-    monitoringPromise,
+    settingsService.getBackupStatus(),
+    settingsService.getBackupHistory(),
+    settingsService.getSystemHealthSummary(),
   ])
 
-  // Discard stale responses if another request started or modal was closed.
-  if (requestId !== activeRequestId) return
+  // Discard stale responses if superseded, modal closed, or session changed.
+  if (requestId !== activeRequestId || !isStillCurrentContext(reqSessionGen, reqSessionKey)) {
+    return
+  }
 
-  let legacyFailed = null
-
-  if (statusRes.status === 'fulfilled' && statusRes.value?.data) {
+  let statusFailed = null
+  if (statusRes.status === 'fulfilled' && statusRes.value?.data && typeof statusRes.value.data === 'object' && !Array.isArray(statusRes.value.data)) {
     systemStatus.value = statusRes.value.data
   } else if (statusRes.status === 'rejected') {
-    legacyFailed = mapApiError(statusRes.reason, 'backup')
+    statusFailed = mapApiError(statusRes.reason, 'backup')
   } else {
-    legacyFailed = {
+    statusFailed = {
       code: 'UNAVAILABLE',
       message: 'Respons status backup tidak valid atau kosong.',
     }
   }
 
-  if (historyRes.status === 'fulfilled' && Array.isArray(historyRes.value?.data)) {
-    backupHistory.value = historyRes.value.data
-  } else if (historyRes.status === 'rejected') {
-    if (!legacyFailed) {
-      legacyFailed = mapApiError(historyRes.reason, 'backup')
+  if (historyRes.status === 'fulfilled') {
+    const sanitized = sanitizeBackupHistory(historyRes.value?.data)
+    backupHistory.value = sanitized.items
+    historyMeta.value = {
+      rejectedCount: sanitized.rejectedCount,
+      duplicateCount: sanitized.duplicateCount,
+      isCorruptPayload: sanitized.isCorruptPayload,
+    }
+  } else {
+    historyLoadError.value = mapApiError(historyRes.reason, 'backup')
+    if (!statusFailed) {
+      statusFailed = historyLoadError.value
     }
   }
 
   if (monitoringRes.status === 'fulfilled') {
-    if (monitoringRes.value?.__skipped) {
-      monitoringState.value = 'FORBIDDEN'
-      monitoringNotice.value = 'Monitoring PR-2 memerlukan sesi ADMIN yang aktif.'
-    } else if (monitoringRes.value?.data?.dimensions?.dataProtection) {
-      monitoringDataProtection.value = monitoringRes.value.data.dimensions.dataProtection
-      monitoringOverallStatus.value = monitoringRes.value.data.overallStatus ?? null
+    const summaryData = monitoringRes.value?.data
+    const summaryMeta = monitoringRes.value?.meta
+    if (summaryData?.dimensions?.dataProtection) {
+      monitoringDataProtection.value = summaryData.dimensions.dataProtection
+      monitoringDataQuality.value = summaryMeta?.dataQuality ?? null
+      monitoringOverallStatus.value = summaryData.overallStatus ?? null
       monitoringState.value = 'OK'
     } else {
       monitoringState.value = 'UNAVAILABLE'
-      monitoringNotice.value = 'Data dimensi perlindungan data dari monitoring belum tersedia.'
+      monitoringNotice.value = 'Data dimensi perlindungan data dari layanan pemantauan belum tersedia.'
     }
   } else {
     const mapped = mapApiError(monitoringRes.reason, 'monitoring')
@@ -736,65 +939,128 @@ const loadData = async () => {
     monitoringNotice.value = mapped.message
   }
 
-  loadError.value = legacyFailed
+  loadError.value = statusFailed
   isLoading.value = false
 }
 
 const handleTriggerBackup = async () => {
+  if (!isAuthorizedAdminSession()) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Sesi ADMIN tidak aktif. Silakan masuk kembali untuk menjalankan backup.',
+    }
+    return
+  }
+
+  const reqSessionGen = sessionGeneration
+  const reqSessionKey = currentSessionKey()
   isActionLoading.value = true
   statusMessage.value = { type: '', text: '' }
 
   try {
     const res = await settingsService.triggerBackup('MANUAL_EXPLICIT')
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
     statusMessage.value = buildManualBackupFeedback(res?.data)
     await loadData()
   } catch (error) {
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
     statusMessage.value = {
       type: 'error',
-      text: error.gmsMessage || error.response?.data?.message || 'Gagal menjalankan backup database.'
+      text: error?.response?.status === 401 || error?.response?.status === 403
+        ? mapApiError(error, 'backup').message
+        : 'Gagal menjalankan backup database. Periksa log server atau coba lagi.',
     }
   } finally {
-    isActionLoading.value = false
+    if (reqSessionGen === sessionGeneration) {
+      isActionLoading.value = false
+    }
   }
 }
 
 const handleDownloadSnapshot = async () => {
+  if (!isAuthorizedAdminSession()) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Sesi ADMIN tidak aktif. Silakan masuk kembali untuk mengunduh snapshot.',
+    }
+    return
+  }
+
+  const reqSessionGen = sessionGeneration
+  const reqSessionKey = currentSessionKey()
   isActionLoading.value = true
   statusMessage.value = { type: '', text: '' }
 
   try {
     const response = await settingsService.downloadBackup()
-    const blob = new Blob([response.data], { type: 'application/json' })
-    const url = window.URL.createObjectURL(blob)
-    const link = document.createElement('a')
-    link.href = url
-
-    let filename = `GMS_Backup_${new Date().toISOString().replace(/[:.]/g, '-')}.json`
-    const disposition = response.headers?.['content-disposition']
-    if (disposition && disposition.includes('filename=')) {
-      const matches = /filename[^;=\n]*=((['"]).*?\2|[^;\n]*)/.exec(disposition)
-      if (matches != null && matches[1]) {
-        filename = matches[1].replace(/['"]/g, '')
-      }
-    }
-
-    link.setAttribute('download', filename)
-    document.body.appendChild(link)
-    link.click()
-    document.body.removeChild(link)
-    window.URL.revokeObjectURL(url)
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    const fallbackName = `GMS_Backup_${new Date().toISOString().replace(/[:.]/g, '-')}.json`
+    const filename = extractDispositionFilename(response?.headers, fallbackName)
+    triggerBlobDownload(response.data, filename, 'application/json')
 
     statusMessage.value = {
       type: 'success',
-      text: 'File snapshot backup JSON berhasil diunduh.'
+      text: 'Snapshot backup JSON terkini berhasil diunduh.',
     }
   } catch (error) {
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
     statusMessage.value = {
       type: 'error',
-      text: error.gmsMessage || error.response?.data?.message || 'Gagal mengunduh file backup.'
+      text: error?.response?.status === 401 || error?.response?.status === 403
+        ? mapApiError(error, 'backup').message
+        : 'Gagal mengunduh snapshot backup terkini.',
     }
   } finally {
-    isActionLoading.value = false
+    if (reqSessionGen === sessionGeneration) {
+      isActionLoading.value = false
+    }
+  }
+}
+
+const handleDownloadHistoryBundle = async (item) => {
+  if (!isAuthorizedAdminSession()) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Sesi ADMIN tidak aktif. Silakan masuk kembali untuk mengunduh bundle riwayat.',
+    }
+    return
+  }
+  if (!canDownloadHistoryBundle(item)) {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'Bundle riwayat tidak tersedia untuk backup yang gagal atau memiliki ID tidak valid.',
+    }
+    return
+  }
+
+  const reqSessionGen = sessionGeneration
+  const reqSessionKey = currentSessionKey()
+  isActionLoading.value = true
+  statusMessage.value = { type: '', text: '' }
+
+  try {
+    const response = await settingsService.downloadBackupBundle(item.backupId)
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    const fallbackName = `GMS_DR_Bundle_${item.backupId}.gmsbackup`
+    const filename = extractDispositionFilename(response?.headers, fallbackName)
+    triggerBlobDownload(response.data, filename, 'application/json')
+
+    statusMessage.value = {
+      type: 'success',
+      text: `Bundle riwayat DR untuk ${item.backupId} (.gmsbackup) berhasil diunduh. Berkas ini untuk prosedur pemulihan operator berwenang, bukan formulir restore JSON.`,
+    }
+  } catch (error) {
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    statusMessage.value = {
+      type: 'error',
+      text: error?.response?.status === 401 || error?.response?.status === 403
+        ? mapApiError(error, 'backup').message
+        : 'Gagal mengunduh bundle riwayat untuk ID backup tersebut.',
+    }
+  } finally {
+    if (reqSessionGen === sessionGeneration) {
+      isActionLoading.value = false
+    }
   }
 }
 
@@ -814,66 +1080,181 @@ const removeSelectedFile = () => {
 }
 
 const processFile = (file) => {
-  if (!file.name.endsWith('.json') && !file.name.endsWith('.dump')) {
+  // Koreksi 05: Immediately clear ALL prior file metadata, checklists, password, and confirm text.
+  clearSensitiveRestoreState()
+  statusMessage.value = { type: '', text: '' }
+
+  const lowerName = typeof file?.name === 'string' ? file.name.toLowerCase() : ''
+  if (lowerName.endsWith('.dump')) {
     statusMessage.value = {
       type: 'error',
-      text: 'Format file tidak valid. Pilih file resmi GMS `.json` atau `.dump`.'
+      text: 'Formulir ini hanya mendukung snapshot resmi format .json. Untuk pemulihan file binary .dump, hubungi operator berwenang melalui prosedur restore resmi.',
+    }
+    return
+  }
+  if (!lowerName.endsWith('.json')) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Format file tidak valid. Hanya file snapshot resmi GMS berformat .json yang diterima.',
+    }
+    return
+  }
+  if (typeof file.size !== 'number' || !Number.isFinite(file.size) || file.size <= 0) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'File backup kosong atau ukurannya tidak valid.',
+    }
+    return
+  }
+  if (file.size > MAX_RESTORE_JSON_FILE_BYTES) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Ukuran file melebihi batas maksimum 10 MB sesuai batas permintaan backend.',
     }
     return
   }
 
   selectedFile.value = file
-  statusMessage.value = { type: '', text: '' }
+  isReadingFile.value = true
 
+  const readGen = ++fileReadGeneration
+  const reqSessionGen = sessionGeneration
+  const reqSessionKey = currentSessionKey()
   const reader = new FileReader()
+  activeFileReader = reader
+
   reader.onload = (e) => {
+    if (readGen !== fileReadGeneration || !isStillCurrentContext(reqSessionGen, reqSessionKey) || selectedFile.value !== file) {
+      return
+    }
+    activeFileReader = null
+    isReadingFile.value = false
     try {
       const json = JSON.parse(e.target.result)
-      if (json.metadata && json.data && json.metadata.system === 'GMS_GATE_MANAGEMENT_SYSTEM') {
-        parsedMetadata.value = json.metadata
-        parsedFullBackup.value = json
-      } else {
-        throw new Error('Not an official GMS backup format.')
+      const hasValidMeta = json && typeof json === 'object' && !Array.isArray(json)
+        && json.metadata && typeof json.metadata === 'object' && !Array.isArray(json.metadata)
+        && json.metadata.system === 'GMS_GATE_MANAGEMENT_SYSTEM'
+      const hasValidData = json?.data && typeof json.data === 'object' && !Array.isArray(json.data)
+      if (!hasValidMeta || !hasValidData) {
+        throw new Error('INVALID_GMS_BACKUP')
       }
+      parsedMetadata.value = json.metadata
+      parsedFullBackup.value = json
+      parsedFileRef.value = file
     } catch {
+      clearSensitiveRestoreState()
       statusMessage.value = {
         type: 'error',
-        text: 'File JSON rusak atau bukan format backup resmi GMS.'
+        text: 'File JSON rusak atau bukan format snapshot backup resmi GMS.',
       }
-      removeSelectedFile()
     }
   }
+
+  reader.onerror = () => {
+    if (readGen !== fileReadGeneration || reqSessionGen !== sessionGeneration) return
+    clearSensitiveRestoreState()
+    statusMessage.value = {
+      type: 'error',
+      text: 'Gagal membaca file backup. Pilih ulang file JSON resmi GMS.',
+    }
+  }
+
+  reader.onabort = () => {
+    if (readGen === fileReadGeneration) {
+      activeFileReader = null
+      isReadingFile.value = false
+    }
+  }
+
   reader.readAsText(file)
 }
 
 const handleRestoreDatabase = async () => {
-  if (!parsedFullBackup.value || !adminPasswordConfirm.value) return
+  // Defense-in-depth validation (never rely on disabled button alone).
+  if (!isAuthorizedAdminSession()) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Sesi ADMIN tidak aktif. Proses restore dibatalkan.',
+    }
+    return
+  }
+  if (isReadingFile.value) {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'File backup masih dibaca. Tunggu hingga selesai sebelum menjalankan restore.',
+    }
+    return
+  }
+  if (
+    !selectedFile.value
+    || parsedFileRef.value !== selectedFile.value
+    || !parsedMetadata.value
+    || !parsedFullBackup.value
+  ) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'File backup aktif belum tervalidasi atau tidak sesuai dengan payload yang dimuat.',
+    }
+    return
+  }
+  if (!checklist1.value || !checklist2.value) {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'Lengkapi seluruh daftar periksa keselamatan sebelum melanjutkan restore.',
+    }
+    return
+  }
+  if (!adminPasswordConfirm.value.trim()) {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'Masukkan password admin untuk mengonfirmasi restore.',
+    }
+    return
+  }
+  if (safetyTextConfirm.value.trim() !== 'RESTORE') {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'Ketik RESTORE secara tepat untuk konfirmasi akhir.',
+    }
+    return
+  }
 
+  const reqSessionGen = sessionGeneration
+  const reqSessionKey = currentSessionKey()
   isRestoring.value = true
   statusMessage.value = { type: '', text: '' }
 
   try {
     const res = await settingsService.restoreDatabase(
       parsedFullBackup.value,
-      adminPasswordConfirm.value
+      adminPasswordConfirm.value,
     )
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
 
     statusMessage.value = {
       type: 'success',
-      text: `Restore berhasil! ${res.data?.totalRecordsRestored ?? ''} record dipulihkan.`
+      text: `Restore berhasil. ${typeof res?.data?.totalRecordsRestored === 'number' ? res.data.totalRecordsRestored + ' ' : ''}record dipulihkan.`,
     }
 
-    setTimeout(() => {
+    clearRestoreReloadTimer()
+    restoreReloadTimer = setTimeout(() => {
+      restoreReloadTimer = null
+      if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
       closeModal()
       window.location.reload()
     }, 2000)
   } catch (error) {
+    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
     statusMessage.value = {
       type: 'error',
-      text: error.gmsMessage || error.response?.data?.message || 'Gagal melakukan restore database.'
+      text: error?.response?.status === 401 || error?.response?.status === 403
+        ? mapApiError(error, 'backup').message
+        : 'Gagal melakukan restore database. Periksa password, validitas file, atau kebijakan lingkungan server.',
     }
   } finally {
-    isRestoring.value = false
+    if (reqSessionGen === sessionGeneration) {
+      isRestoring.value = false
+    }
   }
 }
 
@@ -888,12 +1269,13 @@ watch(() => props.isOpen, (newVal) => {
 
 if (authStore) {
   watch(
-    () => [authStore.isAuthenticated, authStore.token],
-    ([isAuth]) => {
-      if (!isAuth) {
+    () => [authStore.isAuthenticated, authStore.token, authStore.user?.id, authStore.user?.role],
+    ([isAuth, token, userId, role], prev) => {
+      const changedIdentityOrRole = prev && (userId !== prev[2] || role !== prev[3])
+      if (!isAuth || !token || role !== 'ADMIN' || changedIdentityOrRole) {
         resetState()
       }
-    }
+    },
   )
 }
 

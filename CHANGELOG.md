@@ -28,7 +28,20 @@ Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN
   - Memisahkan informasi RPO resmi 6 jam (*target interval 6 jam*), umur backup otomatis (tidak pernah diturunkan dari `lastBackupAgeHours` legacy), titik pemulihan lokal terbaru, status lokal, status NAS (tidak otomatis dianggap independen), verifikasi integritas, status salinan independen, hasil uji restore (*usulan RTO 30 menit belum disetujui IT*), dan kapasitas penyimpanan.
   - Mengintegrasikan pembacaan *read-only* `GET /api/admin/system-health/summary` (dimensi `dataProtection`) secara aman di balik feature flag `SYSTEM_HEALTH_ENABLED=false`, sambil menjaga fungsi existing *Backup Now*, *Download*, *Upload*, *Restore*, checksum, password confirmation, dan safety checklist tetap utuh.
   - Menyesuaikan pesan hasil backup manual sesuai status aktual lokal & NAS serta menambahkan 15 test case Vitest/Vue Test Utils mencakup 20 skenario wajib.
-- **Catatan status:** Belum di-merge ke `master`; produksi tetap **NO-GO**. Menunggu *independent review* Beeru untuk PR-3 sebelum memulai PR-4.
+  - Koreksi akhir review independen PR-3 (12 temuan):
+    1. Menampilkan `meta.dataQuality` secara terpisah dari status perlindungan backup (menurunkan tampilan `HEALTHY` menjadi `STALE`/`WARNING`/`UNKNOWN` bila kualitas data tidak sehat, sambil tetap mempertahankan `CRITICAL`).
+    2. Validasi bukti lengkap untuk status `HEALTHY` (respons parsial `{ status: 'HEALTHY' }` ditolak ke `UNKNOWN`).
+    3. Mempertahankan `CRITICAL` dari API backup legacy meski riwayat kosong dan timestamp `null`.
+    4. Pengamanan lifecycle `FileReader` (abort saat tutup modal/logout/unmount/hapus/ganti file, tangani `onerror`/`onabort`).
+    5. Reset langsung seluruh state restore saat mengganti file + validasi *defense-in-depth* di `handleRestoreDatabase`.
+    6. Guard `sessionGeneration` + identitas/role untuk seluruh aksi async (`trigger`, `download`, `downloadBundle`, `restore`, timer reload, `FileReader`, `loadData`) serta *fail-closed* tanpa `authStore`.
+    7. Memisahkan `Export JSON (Terkini)` dari tombol `Unduh Bundle Riwayat` (`GET /settings/database/download-bundle/:backupId`) dengan validasi regex `backupId` dan status `VERIFIED`.
+    8. Memisahkan percobaan otomatis terakhir, percobaan manual terakhir, percobaan seluruh jenis terakhir, titik pemulihan lokal (beserta jenis), dan kegagalan otomatis aktif dengan durasi human-readable (mis. `6 jam 12 menit`, `17 menit`).
+    9. Menjaga konsistensi sumber data titik pemulihan lokal (tanpa mencampur field legacy dan monitoring).
+    10. Mempertahankan visibilitas kegagalan uji pemulihan legacy bila monitoring `UNKNOWN` atau bertentangan.
+    11. Validasi & sanitasi payload riwayat backup korup/duplikat/negatif dengan peringatan data parsial.
+    12. Menyelaraskan alur restore UI ke format `.json` saja dengan batas 10 MB sesuai backend Express (`app.config.ts`) sebelum `FileReader` dimulai, serta menghilangkan label internal `PR-1`/`PR-2` dari UI pengguna.
+- **Catatan status:** Belum di-merge ke `master`; produksi tetap **NO-GO**. Menunggu *independent review* Beeru atas koreksi PR-3 sebelum memulai PR-4.
 
 ---
 

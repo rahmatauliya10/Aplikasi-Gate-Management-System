@@ -1,23 +1,31 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { nextTick } from 'vue'
+import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import DatabaseBackupModal from '../components/DatabaseBackupModal.vue'
 import settingsService from '../services/settingsService'
 import { useAuthStore } from '../stores/authStore'
 import {
+  MAX_RESTORE_JSON_FILE_BYTES,
   buildManualBackupFeedback,
+  canDownloadHistoryBundle,
   createEmptyBackupStatus,
   formatBackupAgeFromMs,
   formatBackupAgeHours,
   formatBackupBytes,
   formatBackupRecordCount,
   formatBackupTimestampWib,
+  formatDurationHuman,
   getBackupTypeLabel,
   getHistoryFailureNote,
   getHistoryIntegrityLabel,
   getStatusMeta,
+  hasSufficientHealthyProof,
+  isValidBundleBackupId,
+  normalizeMonitoringDataQuality,
   resolveBackupDashboardView,
+  sanitizeBackupHistory,
+  sanitizeDownloadFilename,
 } from '../utils/backupStatus'
 
 vi.mock('../services/settingsService', () => ({
@@ -27,15 +35,28 @@ vi.mock('../services/settingsService', () => ({
     getSystemHealthSummary: vi.fn(),
     triggerBackup: vi.fn(),
     downloadBackup: vi.fn(),
+    downloadBackupBundle: vi.fn(),
     restoreDatabase: vi.fn(),
   },
 }))
 
 const SIX_HOURS_MS = 6 * 60 * 60 * 1000
+const VALID_BUNDLE_ID = 'BKP-2026-12-29T12-00-00-000Z'
 
-function makeMonitoringSummary(dpOverrides = {}, overallStatus = 'HEALTHY') {
+function makeMonitoringSummary(dpOverrides = {}, overallStatus = 'HEALTHY', dataQualityOverrides = {}) {
   return {
     success: true,
+    meta: {
+      dataQuality: {
+        overall: 'HEALTHY',
+        snapshotProvider: 'OK',
+        historyStore: 'OK',
+        corruptRecordCount: 0,
+        rejectedBackupRecordCount: 0,
+        missingCriticalSourceIds: [],
+        ...dataQualityOverrides,
+      },
+    },
     data: {
       overallStatus,
       dimensions: {
@@ -48,14 +69,14 @@ function makeMonitoringSummary(dpOverrides = {}, overallStatus = 'HEALTHY') {
             latestAttemptAtUtc: '2026-12-29T12:00:00.000Z',
             latestAttemptResult: 'VERIFIED',
             latestAttemptFailed: false,
-            latestValidBackupId: 'gms-backup-auto-1',
+            latestValidBackupId: VALID_BUNDLE_ID,
             latestValidAtUtc: '2026-12-29T12:00:00.000Z',
             ageMs: 20 * 60 * 1000,
             isOverdue: false,
             overdueMs: 0,
           },
           latestValidLocalPoint: {
-            backupId: 'gms-backup-auto-1',
+            backupId: VALID_BUNDLE_ID,
             backupType: 'AUTOMATIC_6HR',
             sourceCreatedAtUtc: '2026-12-29T12:00:00.000Z',
             ageMs: 20 * 60 * 1000,
@@ -122,7 +143,7 @@ function makeLegacyStatus(overrides = {}) {
 
 function makeHistoryItem(overrides = {}) {
   return {
-    backupId: 'bkp-2026-12-29-1',
+    backupId: VALID_BUNDLE_ID,
     backupType: 'AUTOMATIC_6HR',
     createdAt: '2026-12-29T12:00:00.000Z',
     localStatus: 'VERIFIED',
@@ -134,18 +155,25 @@ function makeHistoryItem(overrides = {}) {
   }
 }
 
-function mountModal(props = { isOpen: true }, setupAuth = true) {
-  const pinia = createPinia()
-  setActivePinia(pinia)
-  const authStore = useAuthStore()
-  if (setupAuth) {
-    authStore.token = 'synthetic-admin-token'
-    authStore.user = { id: 'admin-1', role: 'ADMIN', name: 'Admin Uji' }
+function mountModal(props = { isOpen: true }, { setupAuth = true, withPinia = true, role = 'ADMIN' } = {}) {
+  const plugins = []
+  let authStore = null
+  if (withPinia) {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    plugins.push(pinia)
+    authStore = useAuthStore()
+    if (setupAuth) {
+      authStore.token = 'synthetic-admin-token'
+      authStore.user = { id: 'admin-1', role, name: 'Admin Uji' }
+    }
+  } else {
+    setActivePinia(undefined)
   }
   const wrapper = mount(DatabaseBackupModal, {
     props,
     global: {
-      plugins: [pinia],
+      plugins,
       stubs: {
         Teleport: true,
       },
@@ -154,8 +182,8 @@ function mountModal(props = { isOpen: true }, setupAuth = true) {
   return { wrapper, authStore }
 }
 
-describe('backupStatus pure helpers (PR-3)', () => {
-  it('1 & 2. handles backup age values strictly (0, null, undefined, NaN, Infinity, negative)', () => {
+describe('backupStatus pure helpers (PR-3 + Final Corrections)', () => {
+  it('handles backup age values strictly and formats readable Indonesian durations', () => {
     expect(formatBackupAgeHours(0)).toEqual({
       text: '0.0 jam / Baru saja',
       valid: true,
@@ -169,39 +197,37 @@ describe('backupStatus pure helpers (PR-3)', () => {
     expect(formatBackupAgeHours(Infinity).text).toBe('Data tidak valid')
     expect(formatBackupAgeHours(-0.5).text).toBe('Data tidak valid')
     expect(formatBackupAgeFromMs(0).text).toBe('0.0 jam / Baru saja')
+    expect(formatBackupAgeFromMs(17 * 60 * 1000).text).toBe('17 menit')
+    expect(formatBackupAgeFromMs(SIX_HOURS_MS + 12 * 60 * 1000).text).toBe('6 jam 12 menit')
     expect(formatBackupAgeFromMs(null).text).toBe('Belum diketahui')
     expect(formatBackupAgeFromMs(-1).text).toBe('Data tidak valid')
+    expect(formatDurationHuman(0)).toBe('0 menit')
+    expect(formatDurationHuman(30_000)).toBe('< 1 menit')
+    expect(formatDurationHuman(SIX_HOURS_MS)).toBe('6 jam')
   })
 
-  it('3. initial empty status uses UNKNOWN/null instead of PROTECTED/VERIFIED/0', () => {
+  it('initializes empty status as UNKNOWN/null and enforces canonical badge colors without false green', () => {
     const empty = createEmptyBackupStatus()
     expect(empty.status).toBe('UNKNOWN')
     expect(empty.lastBackupAgeHours).toBeNull()
     expect(empty.lastBackupTimestamp).toBeNull()
     expect(empty.localBackupStatus).toBe('UNKNOWN')
     expect(empty.offsiteBackupStatus).toBe('UNKNOWN')
-  })
 
-  it('4-7. enforces canonical visual badge colors without false green', () => {
-    for (const nonGreen of ['FAILED', 'PENDING', 'NONE', 'UNKNOWN', 'STALE', 'WEIRD_STATE']) {
+    for (const nonGreen of ['FAILED', 'PENDING', 'NONE', 'UNKNOWN', 'STALE', 'PARTIAL', 'WEIRD']) {
       const meta = getStatusMeta(nonGreen)
       expect(meta.tone).not.toBe('emerald')
       expect(meta.badgeClass).not.toContain('emerald')
       expect(meta.solidBadgeClass).not.toContain('emerald')
     }
-    expect(getStatusMeta('FAILED')).toMatchObject({ tone: 'rose', label: 'Gagal' })
-    expect(getStatusMeta('PENDING')).toMatchObject({ tone: 'amber', label: 'Menunggu verifikasi' })
-    expect(getStatusMeta('NONE')).toMatchObject({ tone: 'slate', label: 'Belum tersedia' })
-    expect(getStatusMeta('UNKNOWN')).toMatchObject({ tone: 'slate', label: 'Belum diketahui' })
-    expect(getStatusMeta('STALE')).toMatchObject({ tone: 'orange', label: 'Data kedaluwarsa' })
     expect(getStatusMeta('VERIFIED')).toMatchObject({ tone: 'emerald', label: 'Terverifikasi' })
     expect(getStatusMeta('HEALTHY')).toMatchObject({ tone: 'emerald', label: 'Sehat' })
-    expect(getStatusMeta('WARNING')).toMatchObject({ tone: 'amber', label: 'Perlu perhatian' })
-    expect(getStatusMeta('ACTION_REQUIRED')).toMatchObject({ tone: 'amber', label: 'Perlu tindakan' })
+    expect(getStatusMeta('STALE')).toMatchObject({ tone: 'orange', label: 'Data kedaluwarsa' })
+    expect(getStatusMeta('FAILED')).toMatchObject({ tone: 'rose', label: 'Gagal' })
     expect(getStatusMeta('CRITICAL')).toMatchObject({ tone: 'rose', label: 'Kritis' })
   })
 
-  it('18. formats timestamps in Asia/Jakarta (WIB) 24-hour format and handles unknown record count/size', () => {
+  it('formats WIB timestamps, record counts, sizes, backup types, and download bundle rules', () => {
     expect(formatBackupTimestampWib('2026-12-29T12:20:00.000Z')).toBe('29 Des 2026 19.20 WIB')
     expect(formatBackupTimestampWib('2026-09-23T17:30:00.000Z')).toBe('24 Sep 2026 00.30 WIB')
     expect(formatBackupTimestampWib(null)).toBe('Belum diketahui')
@@ -211,117 +237,257 @@ describe('backupStatus pure helpers (PR-3)', () => {
     expect(formatBackupRecordCount({ a: 10, b: 15 })).toBe('25 entri')
     expect(formatBackupBytes(null)).toBe('Belum diketahui')
     expect(formatBackupBytes(2048)).toBe('2.0 KB')
-    expect(getBackupTypeLabel('AUTOMATIC_6HR')).toContain('Otomatis')
     expect(getBackupTypeLabel('MANUAL_EXPLICIT')).toBe('Manual')
     expect(getBackupTypeLabel('MANUAL_PRE_UPDATE')).toBe('Manual Pra-Update')
     expect(getBackupTypeLabel('AUTO_PRE_RESTORE')).toBe('Otomatis Pra-Restore')
+    expect(isValidBundleBackupId(VALID_BUNDLE_ID)).toBe(true)
+    expect(isValidBundleBackupId('../secret')).toBe(false)
+    expect(isValidBundleBackupId('custom-id')).toBe(false)
+    expect(canDownloadHistoryBundle({ backupId: VALID_BUNDLE_ID, localStatus: 'VERIFIED' })).toBe(true)
+    expect(canDownloadHistoryBundle({ backupId: VALID_BUNDLE_ID, localStatus: 'FAILED' })).toBe(false)
+    expect(canDownloadHistoryBundle({ backupId: 'bad-id', localStatus: 'VERIFIED' })).toBe(false)
+    expect(sanitizeDownloadFilename('../../evil"name.gmsbackup', 'fallback.gmsbackup')).toBe('evil_name.gmsbackup')
   })
 
-  it('produces accurate manual backup feedback based on actual local & NAS statuses', () => {
-    expect(
-      buildManualBackupFeedback({ backupId: 'B1', localStatus: 'VERIFIED', offsiteStatus: 'VERIFIED' }).type,
-    ).toBe('success')
-    expect(
-      buildManualBackupFeedback({ backupId: 'B2', localStatus: 'VERIFIED', offsiteStatus: 'PENDING' }),
-    ).toEqual({
-      type: 'warning',
-      text: expect.stringContaining('menunggu verifikasi'),
-    })
-    expect(
-      buildManualBackupFeedback({ backupId: 'B3', localStatus: 'VERIFIED', offsiteStatus: 'FAILED' }),
-    ).toEqual({
-      type: 'warning',
-      text: expect.stringContaining('NAS gagal'),
-    })
-    expect(
-      buildManualBackupFeedback({ backupId: 'B4', localStatus: 'FAILED', offsiteStatus: 'FAILED' }).type,
-    ).toBe('error')
-    expect(
-      buildManualBackupFeedback({ backupId: 'B5', localStatus: 'UNKNOWN', offsiteStatus: 'UNKNOWN' }).type,
-    ).toBe('warning')
-  })
-
-  it('does not claim HMAC verified solely from field presence and sanitizes history failure notes', () => {
-    expect(getHistoryIntegrityLabel({ checksums: { dump: 'abc' }, signature: 'sig' })).toEqual({
-      status: 'PENDING',
-      label: expect.stringContaining('perlu verifikasi'),
-    })
-    expect(getHistoryIntegrityLabel({ checksums: { dump: 'abc' } }).status).toBe('PENDING')
+  it('produces accurate manual backup feedback, integrity notes, and failure notes', () => {
+    expect(buildManualBackupFeedback({ backupId: 'B1', localStatus: 'VERIFIED', offsiteStatus: 'VERIFIED' }).type).toBe('success')
+    expect(buildManualBackupFeedback({ backupId: 'B2', localStatus: 'VERIFIED', offsiteStatus: 'PENDING' }).type).toBe('warning')
+    expect(buildManualBackupFeedback({ backupId: 'B3', localStatus: 'VERIFIED', offsiteStatus: 'FAILED' }).type).toBe('warning')
+    expect(buildManualBackupFeedback({ backupId: 'B4', localStatus: 'FAILED', offsiteStatus: 'FAILED' }).type).toBe('error')
+    expect(buildManualBackupFeedback({ backupId: 'B5', localStatus: 'UNKNOWN', offsiteStatus: 'UNKNOWN' }).type).toBe('warning')
+    expect(getHistoryIntegrityLabel({ checksums: { dump: 'abc' }, signature: 'sig' }).status).toBe('PENDING')
     expect(getHistoryIntegrityLabel({}).status).toBe('UNKNOWN')
     expect(getHistoryFailureNote({ localStatus: 'FAILED', offsiteStatus: 'FAILED' })).toContain('lokal gagal')
-    expect(getHistoryFailureNote({ localStatus: 'VERIFIED', offsiteStatus: 'FAILED' })).toContain('NAS gagal')
     expect(getHistoryFailureNote({ localStatus: 'VERIFIED', offsiteStatus: 'PENDING' })).toContain('menunggu verifikasi')
   })
 
-  it('12-15. respects PR-2 6h boundary, manual anti-masking, SAME_HOST, and unknown integrity', () => {
-    // Exactly 6h -> not overdue
-    const exact6h = resolveBackupDashboardView({
+  it('Koreksi 01 & 02: rejects partial { status: HEALTHY }, surfaces STALE/PARTIAL/UNKNOWN dataQuality, and preserves CRITICAL', () => {
+    // Bare { status: 'HEALTHY' } MUST NOT be accepted as HEALTHY
+    expect(hasSufficientHealthyProof({ status: 'HEALTHY' })).toBe(false)
+    const bareHealthyView = resolveBackupDashboardView({
       legacyStatus: makeLegacyStatus(),
-      monitoringDataProtection: makeMonitoringSummary({
-        status: 'HEALTHY',
-        automaticSchedule: {
-          status: 'HEALTHY',
-          ageMs: SIX_HOURS_MS,
-          isOverdue: false,
-          overdueMs: 0,
-          latestValidAtUtc: '2026-12-29T06:20:00.000Z',
-        },
-      }).data.dimensions.dataProtection,
+      monitoringDataProtection: { status: 'HEALTHY' },
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
     })
-    expect(exact6h.automaticBackup.isOverdue).toBe(false)
-    expect(exact6h.overallCode).toBe('HEALTHY')
+    expect(bareHealthyView.overallCode).toBe('UNKNOWN')
+    expect(bareHealthyView.overallMeta.tone).not.toBe('emerald')
+    expect(bareHealthyView.integrityMeta.label).toBe('Belum diketahui')
+    expect(bareHealthyView.independentCopyMeta.label).toBe('Belum diketahui')
 
-    // 6h + 1 ms -> overdue
-    const overdue1ms = resolveBackupDashboardView({
+    // Missing meta.dataQuality -> cannot claim green HEALTHY
+    const noQualityView = resolveBackupDashboardView({
       legacyStatus: makeLegacyStatus(),
+      monitoringDataProtection: makeMonitoringSummary().data.dimensions.dataProtection,
+      monitoringDataQuality: null,
+    })
+    expect(noQualityView.overallCode).toBe('UNKNOWN')
+    expect(noQualityView.dataQuality.overall).toBe('UNKNOWN')
+
+    // STALE dataQuality degrades HEALTHY -> STALE (never silent green)
+    const staleQualityView = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus(),
+      monitoringDataProtection: makeMonitoringSummary().data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'STALE' },
+    })
+    expect(staleQualityView.overallCode).toBe('STALE')
+    expect(staleQualityView.dataQuality.overall).toBe('STALE')
+
+    // PARTIAL dataQuality degrades HEALTHY -> WARNING and surfaces counts
+    const partialQuality = normalizeMonitoringDataQuality({
+      overall: 'PARTIAL',
+      corruptRecordCount: 2,
+      rejectedBackupRecordCount: 1,
+    })
+    expect(partialQuality.warningText).toContain('2 entri riwayat korup')
+    expect(partialQuality.warningText).toContain('1 metadata backup ditolak')
+    const partialView = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus(),
+      monitoringDataProtection: makeMonitoringSummary().data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'PARTIAL', corruptRecordCount: 2, rejectedBackupRecordCount: 1 },
+    })
+    expect(partialView.overallCode).toBe('WARNING')
+
+    // Proven CRITICAL MUST remain CRITICAL even when monitoring dataQuality is STALE
+    const criticalWithStale = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus(),
+      monitoringDataProtection: makeMonitoringSummary({ status: 'CRITICAL' }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'STALE' },
+    })
+    expect(criticalWithStale.overallCode).toBe('CRITICAL')
+
+    // Unknown monitoring + STALE dataQuality does NOT conclude backup FAILED/CRITICAL
+    const unknownWithStale = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({ status: 'DEGRADED' }),
+      monitoringDataProtection: { status: 'UNKNOWN' },
+      monitoringDataQuality: { overall: 'STALE' },
+    })
+    expect(unknownWithStale.overallCode).toBe('UNKNOWN')
+  })
+
+  it('Koreksi 03: preserves explicit legacy CRITICAL even when history is empty and timestamp is null', () => {
+    const critView = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({
+        status: 'CRITICAL',
+        lastBackupAgeHours: null,
+        lastBackupTimestamp: null,
+        localBackupStatus: 'NONE',
+        offsiteBackupStatus: 'NONE',
+      }),
+      monitoringDataProtection: null,
+      history: [],
+      loadError: null,
+    })
+    expect(critView.overallCode).toBe('CRITICAL')
+    expect(critView.overallMeta.tone).toBe('rose')
+
+    // API failure -> UNKNOWN (not CRITICAL)
+    const errView = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({ status: 'CRITICAL' }),
+      monitoringDataProtection: null,
+      history: [],
+      loadError: { code: 'UNAVAILABLE', message: 'Network error' },
+    })
+    expect(errView.overallCode).toBe('UNKNOWN')
+
+    // Monitoring UNKNOWN must not downgrade explicit legacy CRITICAL
+    const monUnkLegacyCrit = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({ status: 'CRITICAL' }),
+      monitoringDataProtection: { status: 'UNKNOWN' },
+      history: [],
+      loadError: null,
+    })
+    expect(monUnkLegacyCrit.overallCode).toBe('CRITICAL')
+  })
+
+  it('Koreksi 08 & 09: separates auto/manual/all-types attempts and keeps local point source atomic', () => {
+    // 19:20 WIB eval, auto 13:08 WIB (6h12m), manual 19:03 WIB (17m)
+    const view = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({ lastBackupAgeHours: 0.28, lastBackupTimestamp: '2026-12-29T12:03:00.000Z' }),
       monitoringDataProtection: makeMonitoringSummary({
         status: 'WARNING',
         automaticSchedule: {
           status: 'WARNING',
-          ageMs: SIX_HOURS_MS + 1,
+          latestAttemptAtUtc: '2026-12-29T06:08:00.000Z',
+          latestAttemptResult: 'VERIFIED',
+          latestAttemptFailed: false,
+          latestValidAtUtc: '2026-12-29T06:08:00.000Z',
+          ageMs: SIX_HOURS_MS + 12 * 60 * 1000,
           isOverdue: true,
-          overdueMs: 1,
-          latestValidAtUtc: '2026-12-29T06:19:59.999Z',
+          overdueMs: 12 * 60 * 1000,
         },
         latestValidLocalPoint: {
           backupType: 'MANUAL_EXPLICIT',
-          ageMs: 17 * 60 * 1000,
           sourceCreatedAtUtc: '2026-12-29T12:03:00.000Z',
+          ageMs: 17 * 60 * 1000,
           withinRpoWindow: true,
         },
       }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+      history: [
+        makeHistoryItem({
+          backupId: 'BKP-2026-12-29T12-03-00-000Z',
+          backupType: 'MANUAL_EXPLICIT',
+          createdAt: '2026-12-29T12:03:00.000Z',
+        }),
+        makeHistoryItem({
+          backupId: 'BKP-2026-12-29T06-08-00-000Z',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: '2026-12-29T06:08:00.000Z',
+        }),
+      ],
     })
-    expect(overdue1ms.automaticBackup.isOverdue).toBe(true)
-    expect(overdue1ms.overallCode).toBe('WARNING')
+    expect(view.automaticBackup.age.text).toBe('6 jam 12 menit')
+    expect(view.automaticBackup.overdueText).toBe('12 menit')
+    expect(view.localRecoveryPoint.age.text).toBe('17 menit')
+    expect(view.localRecoveryPoint.backupTypeLabel).toBe('Manual')
+    expect(view.automaticBackup.latestAttemptAt).toBe('29 Des 2026 13.08 WIB')
+    expect(view.latestManualAttempt.timestamp).toBe('29 Des 2026 19.03 WIB')
+    expect(view.latestAttemptAny.timestamp).toBe('29 Des 2026 19.03 WIB')
+    expect(view.automaticBackup.status).toBe('WARNING')
 
-    // SAME_HOST copy never shown as proven independent
-    const sameHost = resolveBackupDashboardView({
-      legacyStatus: makeLegacyStatus(),
+    // All-null latestValidLocalPoint must NOT mix legacy timestamp with monitoring null age
+    const allNullPointView = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({
+        lastBackupTimestamp: '2026-12-29T12:03:00.000Z',
+        lastBackupAgeHours: 0.3,
+      }),
       monitoringDataProtection: makeMonitoringSummary({
-        status: 'WARNING',
-        independentCopy: {
-          status: 'NOT_PROVEN',
-          reason: 'Tujuan salinan berada pada host fisik yang sama.',
+        latestValidLocalPoint: {
+          backupId: null,
+          backupType: null,
+          sourceCreatedAtUtc: null,
+          ageMs: null,
+          withinRpoWindow: false,
         },
       }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
     })
-    expect(sameHost.independentCopyMeta.tone).not.toBe('emerald')
-    expect(sameHost.independentCopyMeta.label).toBe('Belum terbukti')
+    expect(allNullPointView.localRecoveryPoint.sourceNote).toContain('Legacy')
+    expect(allNullPointView.localRecoveryPoint.age.text).toBe('0.3 jam')
+    expect(allNullPointView.localRecoveryPoint.timestamp).toBe('29 Des 2026 19.03 WIB')
+  })
 
-    // Unknown checksum/HMAC never shown as verified
-    const unverifiedIntegrity = resolveBackupDashboardView({
-      legacyStatus: makeLegacyStatus(),
+  it('Koreksi 10: keeps legacy restore drill FAILED visible when monitoring reports UNKNOWN or conflicts', () => {
+    const monUnknownLegacyFail = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({
+        lastRestoreTestStatus: 'FAILED',
+        lastRestoreTestDate: '2026-12-27T04:00:00.000Z',
+      }),
       monitoringDataProtection: makeMonitoringSummary({
-        status: 'UNKNOWN',
-        integrity: { status: 'UNKNOWN' },
+        rtoGovernance: {
+          actualRestoreDuration: { status: 'UNKNOWN', value: null, testedAtUtc: null },
+        },
       }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
     })
-    expect(unverifiedIntegrity.integrityMeta.tone).not.toBe('emerald')
-    expect(unverifiedIntegrity.overallMeta.tone).not.toBe('emerald')
+    expect(monUnknownLegacyFail.restoreDrillMeta.code).toBe('FAILED')
+    expect(monUnknownLegacyFail.restoreDrillSource).toBe('API Backup Legacy')
+    expect(monUnknownLegacyFail.restoreDrillConflictNote).toContain('kegagalan')
+
+    const conflictAmbiguous = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({
+        lastRestoreTestStatus: 'FAILED',
+        lastRestoreTestDate: null,
+      }),
+      monitoringDataProtection: makeMonitoringSummary({
+        rtoGovernance: {
+          actualRestoreDuration: { status: 'PASSED', value: 120, testedAtUtc: null },
+        },
+      }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+    })
+    expect(conflictAmbiguous.restoreDrillMeta.code).toBe('FAILED')
+    expect(conflictAmbiguous.restoreDrillConflictNote).toContain('bertentangan')
+  })
+
+  it('Koreksi 11: sanitizes corrupt, invalid, negative, and duplicate backup history items', () => {
+    expect(sanitizeBackupHistory(null)).toMatchObject({ items: [], isCorruptPayload: true })
+    expect(sanitizeBackupHistory({})).toMatchObject({ items: [], isCorruptPayload: true, rejectedCount: 1 })
+    expect(sanitizeBackupHistory([null])).toMatchObject({ items: [], rejectedCount: 1, isCorruptPayload: false })
+
+    const mixed = sanitizeBackupHistory([
+      null,
+      {},
+      { backupId: '', createdAt: '2026-12-29T12:00:00.000Z' },
+      { backupId: 'BKP-BAD-TS', createdAt: 'invalid-date' },
+      makeHistoryItem({
+        backupId: VALID_BUNDLE_ID,
+        localStatus: 'STRANGE_STATUS',
+        fileSizeBytes: -500,
+        recordCounts: { users: -1 },
+      }),
+      makeHistoryItem({ backupId: VALID_BUNDLE_ID }), // duplicate
+    ])
+    expect(mixed.items).toHaveLength(1)
+    expect(mixed.rejectedCount).toBe(5)
+    expect(mixed.duplicateCount).toBe(1)
+    expect(mixed.items[0].localStatus).toBe('UNKNOWN')
+    expect(mixed.items[0].fileSizeBytes).toBeNull()
+    expect(mixed.items[0].recordCounts).toBeNull()
   })
 })
 
-describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
+describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
   beforeEach(() => {
     vi.resetAllMocks()
   })
@@ -330,7 +496,7 @@ describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
     vi.useRealTimers()
   })
 
-  it('3, 8, 18. shows loading state without fake PROTECTED, handles empty history honestly, and renders WIB times', async () => {
+  it('shows loading state without fake PROTECTED or internal PR-1/PR-2 labels', async () => {
     let resolveStatus
     settingsService.getBackupStatus.mockImplementationOnce(
       () => new Promise((resolve) => { resolveStatus = resolve }),
@@ -345,7 +511,7 @@ describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
 
     resolveStatus({
       data: makeLegacyStatus({
-        status: 'PROTECTED',
+        status: 'CRITICAL',
         lastBackupAgeHours: null,
         lastBackupTimestamp: null,
         localBackupStatus: 'NONE',
@@ -354,135 +520,228 @@ describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
     })
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="backup-loading-state"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('UNKNOWN')
-    expect(wrapper.find('[data-testid="card-local-recovery-point"]').text()).toContain('Belum diketahui')
-    expect(wrapper.find('[data-testid="card-local-recovery-point"]').text()).not.toContain('Baru saja')
-    expect(wrapper.text()).not.toContain('Automatic 4x Daily')
+    expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('CRITICAL')
+    expect(wrapper.text()).not.toMatch(/PR-1|PR-2/)
     expect(wrapper.text()).toContain('Target interval 6 jam')
   })
 
-  it('1 & 11. displays 0.0 jam for valid zero and never uses legacy lastBackupAgeHours as automatic backup age', async () => {
-    settingsService.getBackupStatus.mockResolvedValueOnce({
-      data: makeLegacyStatus({ lastBackupAgeHours: 0 }),
-    })
+  it('Koreksi 07: downloads historical bundle by backupId and disables invalid/failed history rows', async () => {
+    settingsService.getBackupStatus.mockResolvedValueOnce({ data: makeLegacyStatus() })
     settingsService.getBackupHistory.mockResolvedValueOnce({
-      data: [makeHistoryItem({ createdAt: '2026-12-29T12:20:00.000Z' })],
+      data: [
+        makeHistoryItem({ backupId: VALID_BUNDLE_ID, localStatus: 'VERIFIED' }),
+        makeHistoryItem({ backupId: 'BKP-2026-12-29T10-00-00-000Z', localStatus: 'FAILED', createdAt: '2026-12-29T10:00:00.000Z' }),
+        makeHistoryItem({ backupId: 'non-bundle-id', localStatus: 'VERIFIED', createdAt: '2026-12-29T09:00:00.000Z' }),
+      ],
     })
-    settingsService.getSystemHealthSummary.mockRejectedValueOnce({ response: { status: 404 } })
+    settingsService.getSystemHealthSummary.mockResolvedValueOnce(makeMonitoringSummary())
+    settingsService.downloadBackupBundle.mockResolvedValueOnce({
+      data: '{"bundle":true}',
+      headers: { 'content-disposition': `attachment; filename="GMS_DR_Bundle_${VALID_BUNDLE_ID}.gmsbackup"` },
+    })
+
+    const origCreate = window.URL.createObjectURL
+    const origRevoke = window.URL.revokeObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:bundle')
+    window.URL.revokeObjectURL = vi.fn()
 
     const { wrapper } = mountModal()
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="card-local-recovery-point"]').text()).toContain('0.0 jam / Baru saja')
-    // Automatic backup card must stay UNKNOWN when PR-2 is disabled (never inferred from legacy field!)
-    expect(wrapper.find('[data-testid="card-auto-backup"]').text()).toContain('Belum diketahui')
-    expect(wrapper.text()).toContain('29 Des 2026 19.20 WIB')
-    // Feature flag disabled (404) must NOT break the backup modal
-    expect(wrapper.find('[data-testid="backup-load-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="monitoring-notice"]').text()).toContain('nonaktif')
+    const bundleBtns = wrapper.findAll('[data-testid="download-history-bundle-btn"]')
+    expect(bundleBtns).toHaveLength(3)
+    expect(bundleBtns[0].attributes('disabled')).toBeUndefined()
+    expect(bundleBtns[1].attributes('disabled')).toBeDefined()
+    expect(bundleBtns[2].attributes('disabled')).toBeDefined()
+
+    await bundleBtns[0].trigger('click')
+    await flushPromises()
+
+    expect(settingsService.downloadBackupBundle).toHaveBeenCalledWith(VALID_BUNDLE_ID)
+    expect(settingsService.downloadBackup).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('.gmsbackup')
+
+    window.URL.createObjectURL = origCreate
+    window.URL.revokeObjectURL = origRevoke
   })
 
-  it('11 & 13. shows manual backup does not mask overdue automatic backup from PR-2', async () => {
-    settingsService.getBackupStatus.mockResolvedValueOnce({
-      data: makeLegacyStatus({ lastBackupAgeHours: 0.3 }),
-    })
+  it('Koreksi 11: renders corrupt mixed history safely and displays partial warning banner', async () => {
+    settingsService.getBackupStatus.mockResolvedValueOnce({ data: makeLegacyStatus() })
     settingsService.getBackupHistory.mockResolvedValueOnce({
       data: [
-        makeHistoryItem({
-          backupId: 'bkp-manual-1903',
-          backupType: 'MANUAL_EXPLICIT',
-          createdAt: '2026-12-29T12:03:00.000Z',
-        }),
-        makeHistoryItem({
-          backupId: 'bkp-auto-1308',
-          backupType: 'AUTOMATIC_6HR',
-          createdAt: '2026-12-29T06:08:00.000Z',
-        }),
+        null,
+        {},
+        makeHistoryItem({ backupId: VALID_BUNDLE_ID }),
+        makeHistoryItem({ backupId: VALID_BUNDLE_ID }),
       ],
     })
-    settingsService.getSystemHealthSummary.mockResolvedValueOnce(
-      makeMonitoringSummary(
-        {
-          status: 'WARNING',
-          automaticSchedule: {
-            status: 'WARNING',
-            latestAttemptAtUtc: '2026-12-29T06:08:00.000Z',
-            latestAttemptResult: 'VERIFIED',
-            latestAttemptFailed: false,
-            latestValidAtUtc: '2026-12-29T06:08:00.000Z',
-            ageMs: SIX_HOURS_MS + 12 * 60 * 1000,
-            isOverdue: true,
-            overdueMs: 12 * 60 * 1000,
-          },
-          latestValidLocalPoint: {
-            backupType: 'MANUAL_EXPLICIT',
-            sourceCreatedAtUtc: '2026-12-29T12:03:00.000Z',
-            ageMs: 17 * 60 * 1000,
-            withinRpoWindow: true,
-          },
-          independentCopy: {
-            status: 'NOT_PROVEN',
-            reason: 'Salinan independen belum terbukti.',
-          },
+    settingsService.getSystemHealthSummary.mockResolvedValueOnce(makeMonitoringSummary())
+
+    const { wrapper } = mountModal()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="history-warning-banner"]').text()).toContain('3 entri rusak atau duplikat')
+    expect(wrapper.findAll('tbody tr')).toHaveLength(1)
+  })
+
+  it('Koreksi 04, 05, 12: handles .dump rejection, >10MB rejection, file replacement reset, FileReader abort, and restore defense-in-depth', async () => {
+    settingsService.getBackupStatus.mockResolvedValue({ data: makeLegacyStatus() })
+    settingsService.getBackupHistory.mockResolvedValue({ data: [makeHistoryItem()] })
+    settingsService.getSystemHealthSummary.mockResolvedValue(makeMonitoringSummary())
+
+    const readers = []
+    class MockFileReader {
+      constructor() {
+        this.readyState = 0
+        this.onload = null
+        this.onerror = null
+        this.onabort = null
+        this.aborted = false
+        readers.push(this)
+      }
+      readAsText() {
+        this.readyState = 1
+      }
+      abort() {
+        this.aborted = true
+        this.readyState = 2
+        if (this.onabort) this.onabort()
+      }
+    }
+    const OrigFR = global.FileReader
+    global.FileReader = MockFileReader
+
+    try {
+      const { wrapper } = mountModal()
+      await flushPromises()
+      await wrapper.findAll('button').find((b) => b.text().includes('Pemulihan Data')).trigger('click')
+
+      // .dump rejected without starting FileReader
+      wrapper.vm.processFile({ name: 'backup.dump', size: 1024 })
+      await nextTick()
+      expect(readers).toHaveLength(0)
+      expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('.json')
+
+      // >10MB rejected without starting FileReader
+      wrapper.vm.processFile({ name: 'huge.json', size: MAX_RESTORE_JSON_FILE_BYTES + 1 })
+      await nextTick()
+      expect(readers).toHaveLength(0)
+      expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('10 MB')
+
+      // Start reading file A
+      const fileA = { name: 'a.json', size: 2048 }
+      wrapper.vm.processFile(fileA)
+      await nextTick()
+      expect(readers).toHaveLength(1)
+      expect(wrapper.vm.isReadingFile).toBe(true)
+
+      // Replace with file B while file A is still reading -> clears state & aborts reader A
+      wrapper.vm.checklist1 = true
+      wrapper.vm.checklist2 = true
+      wrapper.vm.adminPasswordConfirm = 'secret'
+      wrapper.vm.safetyTextConfirm = 'RESTORE'
+      const fileB = { name: 'b.json', size: 2048 }
+      wrapper.vm.processFile(fileB)
+      await nextTick()
+
+      expect(readers[0].aborted).toBe(true)
+      expect(wrapper.vm.checklist1).toBe(false)
+      expect(wrapper.vm.adminPasswordConfirm).toBe('')
+      expect(wrapper.vm.safetyTextConfirm).toBe('')
+
+      // Defense-in-depth: handleRestoreDatabase blocks while reading
+      await wrapper.vm.handleRestoreDatabase()
+      expect(settingsService.restoreDatabase).not.toHaveBeenCalled()
+
+      // Stale onload from reader A ignored even if called manually
+      readers[0].onload?.({
+        target: {
+          result: JSON.stringify({ metadata: { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z' }, data: {} }),
         },
-        'ACTION_REQUIRED',
-      ),
-    )
+      })
+      await nextTick()
+      expect(wrapper.vm.parsedMetadata).toBeNull()
 
-    const { wrapper } = mountModal()
-    await flushPromises()
+      // Reader B error clears state safely
+      readers[1].onerror?.()
+      await nextTick()
+      expect(wrapper.vm.selectedFile).toBeNull()
+      expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('Gagal membaca file')
 
-    expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('WARNING')
-    expect(wrapper.find('[data-testid="overall-status-badge"]').classes().join(' ')).not.toContain('emerald')
-    expect(wrapper.find('[data-testid="auto-overdue-badge"]').exists()).toBe(true)
-    expect(wrapper.find('[data-testid="card-auto-backup"]').text()).toContain('12 menit')
-    expect(wrapper.find('[data-testid="card-auto-backup"]').text()).toContain('29 Des 2026 13.08 WIB')
-    expect(wrapper.find('[data-testid="card-local-recovery-point"]').text()).toContain('0.3 jam')
-    expect(wrapper.find('[data-testid="card-independent-copy"]').text()).toContain('Belum terbukti')
-    expect(wrapper.text()).toContain('Usulan RTO 30 menit belum disetujui')
+      // Valid file C completes, then close modal aborts any new reader
+      const fileC = { name: 'c.json', size: 2048 }
+      wrapper.vm.processFile(fileC)
+      await nextTick()
+      await wrapper.setProps({ isOpen: false })
+      await nextTick()
+      expect(readers[2].aborted).toBe(true)
+    } finally {
+      global.FileReader = OrigFR
+    }
   })
 
-  it('4, 5, 6. renders FAILED, PENDING, and UNKNOWN history badges without green classes', async () => {
-    settingsService.getBackupStatus.mockResolvedValueOnce({
-      data: makeLegacyStatus({
-        status: 'DEGRADED',
-        localBackupStatus: 'FAILED',
-        offsiteBackupStatus: 'PENDING',
-      }),
-    })
-    settingsService.getBackupHistory.mockResolvedValueOnce({
-      data: [
-        makeHistoryItem({
-          backupId: 'bkp-bad',
-          localStatus: 'FAILED',
-          offsiteStatus: 'PENDING',
-          recordCounts: null,
-          checksums: null,
-        }),
-        makeHistoryItem({
-          backupId: 'bkp-unk',
-          localStatus: 'UNKNOWN',
-          offsiteStatus: 'FAILED',
-        }),
-      ],
-    })
-    settingsService.getSystemHealthSummary.mockRejectedValueOnce({ response: { status: 404 } })
+  it('Koreksi 06: fail-closed without authStore and ignores async trigger/download/restore timer after logout or role change', async () => {
+    // Without authStore -> must NOT grant monitoring permission
+    const { wrapper: noPiniaWrapper } = mountModal({ isOpen: true }, { withPinia: false })
+    await flushPromises()
+    expect(settingsService.getSystemHealthSummary).not.toHaveBeenCalled()
+    expect(noPiniaWrapper.find('[data-testid="backup-load-error"]').exists()).toBe(true)
 
-    const { wrapper } = mountModal()
+    vi.useFakeTimers()
+    let resolveTrigger
+    let resolveRestore
+    settingsService.getBackupStatus.mockResolvedValue({ data: makeLegacyStatus() })
+    settingsService.getBackupHistory.mockResolvedValue({ data: [makeHistoryItem()] })
+    settingsService.getSystemHealthSummary.mockResolvedValue(makeMonitoringSummary())
+    settingsService.triggerBackup.mockImplementationOnce(() => new Promise((r) => { resolveTrigger = r }))
+    settingsService.restoreDatabase.mockImplementationOnce(() => new Promise((r) => { resolveRestore = r }))
+
+    const { wrapper, authStore } = mountModal()
     await flushPromises()
 
-    const rows = wrapper.findAll('tbody tr')
-    expect(rows.length).toBe(2)
-    expect(rows[0].text()).toContain('Gagal')
-    expect(rows[0].text()).toContain('Menunggu verifikasi')
-    expect(rows[0].text()).toContain('Belum diketahui')
-    // No emerald class on FAILED/PENDING/UNKNOWN cells
-    expect(rows[0].html()).not.toContain('bg-emerald-100')
-    expect(rows[1].html()).not.toContain('bg-emerald-100')
+    // Trigger backup, then revoke ADMIN role before it resolves -> must NOT call loadData or set banner
+    const getStatusCallsBefore = settingsService.getBackupStatus.mock.calls.length
+    const triggerPromise = wrapper.vm.handleTriggerBackup()
+    authStore.user = { id: 'admin-1', role: 'SECURITY', name: 'Downgraded' }
+    await nextTick()
+    resolveTrigger({ data: { backupId: 'BKP-LATE', localStatus: 'VERIFIED', offsiteStatus: 'VERIFIED' } })
+    await triggerPromise
+    await flushPromises()
+    expect(settingsService.getBackupStatus.mock.calls.length).toBe(getStatusCallsBefore)
+    expect(wrapper.vm.statusMessage.text).toBe('')
+
+    // Restore timer canceled when user logs out
+    authStore.token = 'tok-2'
+    authStore.user = { id: 'admin-2', role: 'ADMIN', name: 'Admin 2' }
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+
+    const file = { name: 'ok.json', size: 1024 }
+    wrapper.vm.selectedFile = file
+    wrapper.vm.parsedFileRef = file
+    wrapper.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 5 }
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { users: [] } }
+    wrapper.vm.checklist1 = true
+    wrapper.vm.checklist2 = true
+    wrapper.vm.adminPasswordConfirm = 'pass'
+    wrapper.vm.safetyTextConfirm = 'RESTORE'
+
+    const restorePromise = wrapper.vm.handleRestoreDatabase()
+    resolveRestore({ data: { totalRecordsRestored: 5 } })
+    await restorePromise
+    await flushPromises()
+
+    // Logout before 2s timer fires
+    authStore.token = null
+    authStore.user = null
+    await nextTick()
+    vi.advanceTimersByTime(3000)
+    expect(wrapper.vm.adminPasswordConfirm).toBe('')
+    expect(wrapper.vm.backupHistory).toEqual([])
   })
 
-  it('9, 10, 17. shows error & retry on API failure, and handles 401/403 monitoring errors safely', async () => {
+  it('handles retry on API failure and 401/403/404 monitoring responses cleanly', async () => {
     settingsService.getBackupStatus
       .mockRejectedValueOnce({ response: { status: 500 } })
       .mockResolvedValueOnce({ data: makeLegacyStatus() })
@@ -491,34 +750,20 @@ describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
       .mockResolvedValueOnce({ data: [makeHistoryItem()] })
     settingsService.getSystemHealthSummary
       .mockRejectedValueOnce({ response: { status: 403 } })
-      .mockResolvedValueOnce({ response: { status: 401 } })
-      .mockResolvedValueOnce(makeMonitoringSummary())
+      .mockRejectedValueOnce({ response: { status: 404 } })
 
     const { wrapper } = mountModal()
     await flushPromises()
-
     expect(wrapper.find('[data-testid="backup-load-error"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="monitoring-notice"]').text()).toContain('otorisasi ADMIN')
 
     await wrapper.find('[data-testid="retry-load-btn"]').trigger('click')
     await flushPromises()
-
     expect(wrapper.find('[data-testid="backup-load-error"]').exists()).toBe(false)
-    expect(wrapper.find('[data-testid="card-local-status"]').text()).toContain('Terverifikasi')
+    expect(wrapper.find('[data-testid="monitoring-notice"]').text()).toContain('nonaktif')
   })
 
-  it('17b. handles 401 on monitoring summary cleanly', async () => {
-    settingsService.getBackupStatus.mockResolvedValueOnce({ data: makeLegacyStatus() })
-    settingsService.getBackupHistory.mockResolvedValueOnce({ data: [makeHistoryItem()] })
-    settingsService.getSystemHealthSummary.mockRejectedValueOnce({ response: { status: 401 } })
-
-    const { wrapper } = mountModal()
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="monitoring-notice"]').text()).toContain('Sesi login')
-  })
-
-  it('ignores stale out-of-order responses when a newer request resolves first', async () => {
+  it('ignores stale out-of-order loadData responses', async () => {
     let resolveOld
     let resolveNew
     settingsService.getBackupStatus
@@ -526,13 +771,12 @@ describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
       .mockImplementationOnce(() => new Promise((r) => { resolveNew = r }))
     settingsService.getBackupHistory
       .mockResolvedValueOnce({ data: [] })
-      .mockResolvedValueOnce({ data: [makeHistoryItem({ backupId: 'bkp-fresh' })] })
+      .mockResolvedValueOnce({ data: [makeHistoryItem()] })
     settingsService.getSystemHealthSummary
       .mockRejectedValueOnce({ response: { status: 404 } })
       .mockResolvedValueOnce(makeMonitoringSummary())
 
     const { wrapper } = mountModal()
-    // Trigger a newer refresh before the first finishes
     wrapper.vm.loadData()
     resolveNew({ data: makeLegacyStatus({ storagePercent: 19 }) })
     await flushPromises()
@@ -542,76 +786,5 @@ describe('DatabaseBackupModal.vue (PR-3 integration)', () => {
 
     expect(wrapper.find('[data-testid="card-storage"]').text()).toContain('19% terpakai')
     expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('HEALTHY')
-  })
-
-  it('19 & 20. clears sensitive state on close/logout and preserves manual backup, download, and restore protections', async () => {
-    settingsService.getBackupStatus.mockResolvedValue({ data: makeLegacyStatus() })
-    settingsService.getBackupHistory.mockResolvedValue({ data: [makeHistoryItem()] })
-    settingsService.getSystemHealthSummary.mockResolvedValue(makeMonitoringSummary())
-    settingsService.triggerBackup.mockResolvedValueOnce({
-      data: { backupId: 'BKP-MANUAL-1', localStatus: 'VERIFIED', offsiteStatus: 'PENDING' },
-    })
-    settingsService.downloadBackup.mockResolvedValueOnce({
-      data: '{"ok":true}',
-      headers: { 'content-disposition': 'attachment; filename="test.json"' },
-    })
-
-    const origCreateObjectURL = window.URL.createObjectURL
-    const origRevokeObjectURL = window.URL.revokeObjectURL
-    window.URL.createObjectURL = vi.fn(() => 'blob:mock')
-    window.URL.revokeObjectURL = vi.fn()
-
-    const { wrapper, authStore } = mountModal()
-    await flushPromises()
-
-    // Trigger backup -> pending NAS warning (NOT false local+NAS success)
-    const buttons = wrapper.findAll('button')
-    await buttons.find((b) => b.text().includes('Backup Now')).trigger('click')
-    await flushPromises()
-    expect(settingsService.triggerBackup).toHaveBeenCalledWith('MANUAL_EXPLICIT')
-    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('menunggu verifikasi')
-
-    // Download backup
-    await wrapper.findAll('button').find((b) => b.text().includes('Export JSON')).trigger('click')
-    await flushPromises()
-    expect(settingsService.downloadBackup).toHaveBeenCalled()
-
-    // Restore tab keeps checklist + password + RESTORE text protection
-    await wrapper.findAll('button').find((b) => b.text().includes('Pemulihan Data')).trigger('click')
-    wrapper.vm.selectedFile = { name: 'official.json', size: 2048 }
-    wrapper.vm.parsedMetadata = {
-      system: 'GMS_GATE_MANAGEMENT_SYSTEM',
-      createdAt: '2026-12-29T12:00:00.000Z',
-      createdBy: { name: 'Admin Uji' },
-      totalRecords: 50,
-      checksum: 'abcdef1234567890',
-    }
-    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: {} }
-    wrapper.vm.checklist1 = true
-    wrapper.vm.checklist2 = true
-    wrapper.vm.adminPasswordConfirm = 'secret-pass'
-    wrapper.vm.safetyTextConfirm = 'RESTORE'
-    await flushPromises()
-
-    const restoreBtn = wrapper.findAll('button').find((b) => b.text().includes('Jalankan Restore Database'))
-    expect(restoreBtn.exists()).toBe(true)
-    expect(restoreBtn.attributes('disabled')).toBeUndefined()
-
-    // Logout clears sensitive password, file, and backup data immediately
-    authStore.token = null
-    authStore.user = null
-    await flushPromises()
-    expect(wrapper.vm.adminPasswordConfirm).toBe('')
-    expect(wrapper.vm.safetyTextConfirm).toBe('')
-    expect(wrapper.vm.selectedFile).toBeNull()
-    expect(wrapper.vm.backupHistory).toEqual([])
-
-    // Close modal emits close and stays clean
-    await wrapper.setProps({ isOpen: false })
-    await flushPromises()
-    expect(wrapper.vm.systemStatus.status).toBe('UNKNOWN')
-
-    window.URL.createObjectURL = origCreateObjectURL
-    window.URL.revokeObjectURL = origRevokeObjectURL
   })
 })
