@@ -16,6 +16,7 @@ import { ActivityLogsModule } from './activity-logs/activity-logs.module';
 import { SystemIssuesModule } from './system-issues/system-issues.module';
 import { AttachmentsModule } from './attachments/attachments.module';
 import { ProductCatalogModule } from './product-catalog/product-catalog.module';
+import { SystemHealthModule } from './system-health/system-health.module';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
 import { APP_GUARD } from '@nestjs/core';
 
@@ -45,6 +46,7 @@ import { APP_GUARD } from '@nestjs/core';
     SystemIssuesModule,
     AttachmentsModule,
     ProductCatalogModule,
+    SystemHealthModule,
   ],
   controllers: [AppController],
   providers: [
