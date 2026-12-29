@@ -49,7 +49,7 @@ export function deduplicateAndCapEvents(
   const cutoffMs = evaluationNowMs - retentionDays * MS_PER_DAY;
   let corruptRecordCount = 0;
   const openByFingerprint = new Map<string, SystemHealthEventRecord>();
-  const resolved: SystemHealthEventRecord[] = [];
+  const resolvedByFingerprint = new Map<string, SystemHealthEventRecord>();
 
   for (const raw of rawRecords) {
     const normalized = validateAndNormalizeEventRecord(raw, evaluationNowMs);
@@ -58,13 +58,25 @@ export function deduplicateAndCapEvents(
       continue;
     }
 
+    const fp = normalized.fingerprint;
     if (normalized.state === 'OPEN') {
-      const existing = openByFingerprint.get(normalized.fingerprint);
+      const existingResolved = resolvedByFingerprint.get(fp);
+      // If a newer/equal RESOLVED already closed this fingerprint, do not re-open it.
+      if (
+        existingResolved &&
+        existingResolved.detectedAtUtc >= normalized.detectedAtUtc
+      ) {
+        continue;
+      }
+      if (existingResolved) {
+        resolvedByFingerprint.delete(fp);
+      }
+
+      const existing = openByFingerprint.get(fp);
       if (!existing) {
-        openByFingerprint.set(normalized.fingerprint, normalized);
+        openByFingerprint.set(fp, normalized);
       } else {
         // Deduplicate by fingerprint: preserve earliest firstDetectedAtUtc & highest priority.
-        // validateAndNormalizeEventRecord guarantees firstDetectedAtUtc, priority, and repeatCount >= 0.
         const existingFirst = existing.firstDetectedAtUtc as string;
         const nextFirst = normalized.firstDetectedAtUtc as string;
         const keepFirst =
@@ -77,12 +89,17 @@ export function deduplicateAndCapEvents(
           (normalized.measuredAtUtc ?? '') >= (existing.measuredAtUtc ?? '')
             ? normalized
             : existing;
+        const latestDetected =
+          normalized.detectedAtUtc >= existing.detectedAtUtc
+            ? normalized.detectedAtUtc
+            : existing.detectedAtUtc;
 
-        openByFingerprint.set(normalized.fingerprint, {
+        openByFingerprint.set(fp, {
           ...winning,
           firstDetectedAtUtc: keepFirst,
           incidentStartedAtUtc:
             existing.incidentStartedAtUtc ?? normalized.incidentStartedAtUtc,
+          detectedAtUtc: latestDetected,
           measuredAtUtc: latestMeasured.measuredAtUtc,
           receivedAtUtc: latestMeasured.receivedAtUtc,
           validUntilUtc: latestMeasured.validUntilUtc,
@@ -93,13 +110,57 @@ export function deduplicateAndCapEvents(
         });
       }
     } else {
-      const parsed = parseStrictUtcTimestamp(
-        normalized.detectedAtUtc,
-        evaluationNowMs,
-      );
-      if (parsed.ok && parsed.ms >= cutoffMs) {
-        resolved.push(normalized);
+      const existingOpen = openByFingerprint.get(fp);
+      if (
+        existingOpen &&
+        normalized.detectedAtUtc >= existingOpen.detectedAtUtc
+      ) {
+        // Transition OPEN -> RESOLVED: remove OPEN and preserve earliest firstDetectedAtUtc
+        openByFingerprint.delete(fp);
+        const keepFirst =
+          (existingOpen.firstDetectedAtUtc as string) <=
+          (normalized.firstDetectedAtUtc as string)
+            ? (existingOpen.firstDetectedAtUtc as string)
+            : (normalized.firstDetectedAtUtc as string);
+        resolvedByFingerprint.set(fp, {
+          ...normalized,
+          firstDetectedAtUtc: keepFirst,
+          incidentStartedAtUtc:
+            existingOpen.incidentStartedAtUtc ??
+            normalized.incidentStartedAtUtc,
+          repeatCount: Math.max(
+            existingOpen.repeatCount,
+            normalized.repeatCount,
+          ),
+        });
+      } else if (!existingOpen) {
+        const prevResolved = resolvedByFingerprint.get(fp);
+        if (
+          !prevResolved ||
+          normalized.detectedAtUtc >= prevResolved.detectedAtUtc
+        ) {
+          resolvedByFingerprint.set(fp, {
+            ...normalized,
+            firstDetectedAtUtc: prevResolved
+              ? (prevResolved.firstDetectedAtUtc as string) <=
+                (normalized.firstDetectedAtUtc as string)
+                ? prevResolved.firstDetectedAtUtc
+                : normalized.firstDetectedAtUtc
+              : normalized.firstDetectedAtUtc,
+            repeatCount: prevResolved
+              ? Math.max(prevResolved.repeatCount, normalized.repeatCount)
+              : normalized.repeatCount,
+          });
+        }
       }
+    }
+  }
+
+  const resolved: SystemHealthEventRecord[] = [];
+  for (const item of resolvedByFingerprint.values()) {
+    const parsed = parseStrictUtcTimestamp(item.detectedAtUtc, evaluationNowMs);
+    if (parsed.ok && parsed.ms >= cutoffMs) {
+      resolved.push(item);
     }
   }
 
@@ -156,6 +217,10 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
   protected events: SystemHealthEventRecord[] = [];
   protected seriesMap = new Map<string, SystemHealthTrendSeriesRecord>();
   protected integrityState: HistoryStoreState = 'OK';
+
+  getIntegrityState(): HistoryStoreState {
+    return this.integrityState;
+  }
 
   seedEventsForIsolatedUse(records: SystemHealthEventRecord[]): void {
     this.events = Array.isArray(records) ? [...records] : [];

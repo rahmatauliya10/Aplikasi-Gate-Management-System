@@ -110,8 +110,15 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
         e.state === normalized.state,
     );
 
+    const op =
+      normalized.state === 'RESOLVED'
+        ? 'RESOLVE'
+        : existingOpen
+          ? 'REPEAT'
+          : 'RECORD';
+
     this.appendJournalEntry({
-      op: existingOpen ? 'REPEAT' : 'RECORD',
+      op,
       recordedAtUtc: new Date(evaluationNowMs).toISOString(),
       event: persisted ?? normalized,
     });
@@ -166,7 +173,51 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
       }
     }
 
-    // Replay journal entries (append-only) to recover any events not yet flushed in snapshot.
+    // Replay journal entries (append-only) idempotently so OPEN -> RESOLVED stays CLOSED
+    // and never re-opens after restart or repeated loadFromDisk() calls.
+    const latestByFingerprint = new Map<string, SystemHealthEventRecord>();
+    const applyTransition = (next: SystemHealthEventRecord): void => {
+      const fp = next.fingerprint;
+      const prev = latestByFingerprint.get(fp);
+      if (!prev) {
+        latestByFingerprint.set(fp, next);
+        return;
+      }
+      const prevFirst = prev.firstDetectedAtUtc ?? prev.detectedAtUtc;
+      const nextFirst = next.firstDetectedAtUtc ?? next.detectedAtUtc;
+      const keepFirst = prevFirst <= nextFirst ? prevFirst : nextFirst;
+
+      if (next.detectedAtUtc > prev.detectedAtUtc) {
+        if (prev.state === 'RESOLVED' && next.state === 'OPEN') {
+          // New incident occurrence after a prior RESOLVED starts its own detection window.
+          latestByFingerprint.set(fp, next);
+        } else {
+          latestByFingerprint.set(fp, {
+            ...next,
+            firstDetectedAtUtc: keepFirst,
+            incidentStartedAtUtc:
+              prev.incidentStartedAtUtc ?? next.incidentStartedAtUtc,
+            repeatCount: Math.max(prev.repeatCount, next.repeatCount),
+          });
+        }
+      } else if (next.detectedAtUtc === prev.detectedAtUtc) {
+        // Same timestamp tie-break: RESOLVED wins over OPEN so closed incidents never resurrect.
+        if (next.state === 'RESOLVED' || prev.state === 'OPEN') {
+          latestByFingerprint.set(fp, {
+            ...next,
+            firstDetectedAtUtc: keepFirst,
+            incidentStartedAtUtc:
+              prev.incidentStartedAtUtc ?? next.incidentStartedAtUtc,
+            repeatCount: Math.max(prev.repeatCount, next.repeatCount),
+          });
+        }
+      }
+    };
+
+    for (const item of recovered) {
+      applyTransition(item);
+    }
+
     if (hasJournal) {
       try {
         const lines = fs
@@ -182,26 +233,7 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
                 evaluationNowMs,
               );
               if (valid) {
-                const existingIdx = recovered.findIndex(
-                  (e) =>
-                    e.fingerprint === valid.fingerprint &&
-                    e.state === valid.state,
-                );
-                if (existingIdx >= 0) {
-                  // Replace with journal version keeping earliest firstDetectedAtUtc & max repeatCount
-                  const prev = recovered[existingIdx];
-                  recovered[existingIdx] = {
-                    ...valid,
-                    firstDetectedAtUtc:
-                      (prev.firstDetectedAtUtc ?? prev.detectedAtUtc) <=
-                      (valid.firstDetectedAtUtc ?? valid.detectedAtUtc)
-                        ? (prev.firstDetectedAtUtc ?? prev.detectedAtUtc)
-                        : (valid.firstDetectedAtUtc ?? valid.detectedAtUtc),
-                    repeatCount: Math.max(prev.repeatCount, valid.repeatCount),
-                  };
-                } else {
-                  recovered.push(valid);
-                }
+                applyTransition(valid);
               } else {
                 stateCorrupt = true;
               }
@@ -218,7 +250,7 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
     }
 
     const { events } = deduplicateAndCapEvents(
-      recovered,
+      Array.from(latestByFingerprint.values()),
       evaluationNowMs,
       this.retentionDays,
     );

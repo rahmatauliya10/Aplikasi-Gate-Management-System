@@ -5,7 +5,9 @@ import {
   type HealthStatus,
 } from './system-health-indicators.util';
 import type {
+  HistoryStoreState,
   SystemHealthEventRecord,
+  SystemHealthHistoryCapacityInfo,
   SystemHealthTrendPointRecord,
   SystemHealthTrendSeriesRecord,
 } from './system-health.types';
@@ -101,6 +103,15 @@ const STRICT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const STRICT_SHA40_RE = /^[a-f0-9]{40}$/;
 const STRICT_RUNBOOK_RE = /^RUNBOOK-[A-Z0-9-]{2,40}$/;
 
+export const ALLOWED_HISTORY_STORE_STATES = new Set<string>([
+  'OK',
+  'MISSING_STATE',
+  'CORRUPT_STATE',
+  'INVALID_DATA',
+  'TIMEOUT',
+  'ERROR',
+]);
+
 const SENSITIVE_TEXT_PATTERNS: RegExp[] = [
   /[\r\n\0\t]/,
   /:\/\//i,
@@ -116,7 +127,16 @@ const SENSITIVE_TEXT_PATTERNS: RegExp[] = [
   /\b\d{1,3}(?:\.\d{1,3}){3}\b/,
   /\b[A-Z0-9_]{3,}=[^\s]+/,
   /\bat\s+[A-Za-z0-9_$.]+\s*\(/,
+  // Transaction numbers, plate numbers, and raw log/SQL fragments
+  /\b(?:TX|TRX|INV|DO|SJ|WB|GSP|GBB|GBJ)[-_]?\d{4,}[A-Z0-9-]*\b/i,
+  /\b(?:nopol|no\.?\s*pol|plat)\b/i,
+  /\b(?:SELECT|INSERT|UPDATE|DELETE)\s+.+\s+(?:FROM|INTO|SET)\b/i,
+  /\b(?:TypeError|ReferenceError|SyntaxError|Error|Exception|WARN|DEBUG|ERROR)\s*[:[]/,
+  /\b(?:timestamp|level|pid|stack|trace)=/i,
 ];
+
+const SENSITIVE_ID_PATTERN =
+  /^(?:TX|TRX|INV|DO|SJ|WB)[-_]?\d{4,}|(?:password|secret|token|bearer|jwt|apikey)/i;
 
 export function isPlainObject(
   value: unknown,
@@ -139,11 +159,62 @@ export function sanitizeIdentifier(
     !trimmed ||
     trimmed.length > maxLen ||
     !STRICT_ID_RE.test(trimmed) ||
-    trimmed.includes('..')
+    trimmed.includes('..') ||
+    SENSITIVE_ID_PATTERN.test(trimmed)
   ) {
     return fallback;
   }
   return trimmed;
+}
+
+export function sanitizeHistoryStoreState(value: unknown): HistoryStoreState {
+  if (typeof value === 'string' && ALLOWED_HISTORY_STORE_STATES.has(value)) {
+    return value as HistoryStoreState;
+  }
+  return 'INVALID_DATA';
+}
+
+export function sanitizeCapacityInfo(
+  value: unknown,
+): SystemHealthHistoryCapacityInfo | null {
+  if (!isPlainObject(value)) return null;
+  const nonNegInt = (raw: unknown): number | null =>
+    typeof raw === 'number' && Number.isInteger(raw) && raw >= 0 ? raw : null;
+
+  const openCount = nonNegInt(value.openCount);
+  const resolvedCount = nonNegInt(value.resolvedCount);
+  const droppedResolvedCount = nonNegInt(value.droppedResolvedCount);
+  const corruptRecordCount = nonNegInt(value.corruptRecordCount);
+  if (
+    openCount === null ||
+    resolvedCount === null ||
+    droppedResolvedCount === null ||
+    corruptRecordCount === null ||
+    typeof value.capacityOverflow !== 'boolean'
+  ) {
+    return null;
+  }
+
+  const out: SystemHealthHistoryCapacityInfo = {
+    openCount,
+    resolvedCount,
+    droppedResolvedCount,
+    capacityOverflow: value.capacityOverflow,
+    corruptRecordCount,
+  };
+  const trendSeriesCount = nonNegInt(value.trendSeriesCount);
+  const totalTrendPoints = nonNegInt(value.totalTrendPoints);
+  const droppedTrendSeriesCount = nonNegInt(value.droppedTrendSeriesCount);
+  const droppedTrendPointsCount = nonNegInt(value.droppedTrendPointsCount);
+  if (trendSeriesCount !== null) out.trendSeriesCount = trendSeriesCount;
+  if (totalTrendPoints !== null) out.totalTrendPoints = totalTrendPoints;
+  if (droppedTrendSeriesCount !== null) {
+    out.droppedTrendSeriesCount = droppedTrendSeriesCount;
+  }
+  if (droppedTrendPointsCount !== null) {
+    out.droppedTrendPointsCount = droppedTrendPointsCount;
+  }
+  return out;
 }
 
 export function sanitizeGitSha(value: unknown): string | null {

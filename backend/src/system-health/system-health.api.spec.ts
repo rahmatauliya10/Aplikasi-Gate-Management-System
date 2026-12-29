@@ -1,3 +1,6 @@
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { ThrottlerModule, ThrottlerGuard } from '@nestjs/throttler';
@@ -14,6 +17,7 @@ import { ActivityLogsService } from '../activity-logs/activity-logs.service';
 import { JwtStrategy } from '../auth/strategies/jwt.strategy';
 import { SystemHealthModule } from './system-health.module';
 import { InMemorySystemHealthHistoryStore } from './system-health-history.store';
+import { FileSystemHealthHistoryStore } from './system-health-file-history.store';
 import { RPO_POLICY_MS } from './system-health-indicators.util';
 import {
   SYSTEM_HEALTH_CLOCK,
@@ -198,6 +202,7 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
 
   async function buildTestApp(opts?: {
     useDefaultProvider?: boolean;
+    useModuleHistoryStore?: boolean;
   }): Promise<INestApplication> {
     mockLogAction = jest.fn().mockResolvedValue(true);
     readSnapshotMock = jest
@@ -240,10 +245,14 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
       })
       .overrideProvider(ActivityLogsService)
       .useValue({ logAction: mockLogAction })
-      .overrideProvider(SYSTEM_HEALTH_HISTORY_STORE)
-      .useValue(historyStore)
       .overrideProvider(SYSTEM_HEALTH_CLOCK)
       .useValue(() => currentClockMs);
+
+    if (!opts?.useModuleHistoryStore) {
+      moduleBuilder
+        .overrideProvider(SYSTEM_HEALTH_HISTORY_STORE)
+        .useValue(historyStore);
+    }
 
     if (!opts?.useDefaultProvider) {
       moduleBuilder
@@ -591,9 +600,17 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
       '/api/admin/system-health/events',
     ];
 
-    // Feature flag false -> 404, zero provider/history reads
-    process.env.SYSTEM_HEALTH_ENABLED = 'false';
+    // Feature flag unset AND false -> 404, zero provider/history reads
+    delete process.env.SYSTEM_HEALTH_ENABLED;
     const openSpy = jest.spyOn(historyStore, 'getOpenEvents');
+    for (const p of paths) {
+      const r = await request(app.getHttpServer())
+        .get(p)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(r.status).toBe(404);
+      expect(r.headers['cache-control']).toBe('no-store, private');
+    }
+    process.env.SYSTEM_HEALTH_ENABLED = 'false';
     for (const p of paths) {
       const r = await request(app.getHttpServer())
         .get(p)
@@ -607,18 +624,27 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
     // Re-enable flag
     process.env.SYSTEM_HEALTH_ENABLED = 'true';
 
-    // 401 unauthenticated + 403 non-ADMIN on ALL 3 endpoints
+    // 401 unauthenticated + 403 non-ADMIN (SECURITY, WAREHOUSE, QC) + ACCESS_DENIED audit log
+    const secToken = signToken('user-security');
+    const whToken = signToken('user-warehouse');
     for (const p of paths) {
       const unauth = await request(app.getHttpServer()).get(p);
       expect(unauth.status).toBe(401);
       expect(unauth.headers['cache-control']).toBe('no-store, private');
 
-      const forbid = await request(app.getHttpServer())
-        .get(p)
-        .set('Authorization', `Bearer ${qcToken}`);
-      expect(forbid.status).toBe(403);
-      expect(forbid.headers['cache-control']).toBe('no-store, private');
+      for (const nonAdminToken of [secToken, whToken, qcToken]) {
+        const forbid = await request(app.getHttpServer())
+          .get(p)
+          .set('Authorization', `Bearer ${nonAdminToken}`);
+        expect(forbid.status).toBe(403);
+        expect(forbid.headers['cache-control']).toBe('no-store, private');
+      }
     }
+    expect(mockLogAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        action: 'ACCESS_DENIED',
+      }),
+    );
 
     // Mutating verbs on ALL 3 endpoints -> 404
     for (const p of paths) {
@@ -630,13 +656,26 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
         expect(w.headers['cache-control']).toBe('no-store, private');
       }
     }
+  }, 30_000);
 
-    // 400 validation including /summary?foo=bar and valid DTO transform on /events
-    const badSummary = await request(app.getHttpServer())
-      .get('/api/admin/system-health/summary?foo=bar')
-      .set('Authorization', `Bearer ${adminToken}`);
-    expect(badSummary.status).toBe(400);
-    expect(badSummary.headers['cache-control']).toBe('no-store, private');
+  it('Finding #13b & #8: rejects invalid queries/pagination (400) and enforces HTTP 429 rate limit with no-store', async () => {
+    const adminToken = signToken('user-admin');
+
+    // 400 validation: /summary?foo=bar, limit=101, page=0, limit=0, page=abc, range=99d
+    for (const badPath of [
+      '/api/admin/system-health/summary?foo=bar',
+      '/api/admin/system-health/events?limit=101',
+      '/api/admin/system-health/events?page=0',
+      '/api/admin/system-health/events?limit=0',
+      '/api/admin/system-health/events?page=abc',
+      '/api/admin/system-health/trends?range=99d',
+    ]) {
+      const badRes = await request(app.getHttpServer())
+        .get(badPath)
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(badRes.status).toBe(400);
+      expect(badRes.headers['cache-control']).toBe('no-store, private');
+    }
 
     const pagedEvents = await request(app.getHttpServer())
       .get('/api/admin/system-health/events?page=1&limit=10&status=ALL')
@@ -1137,7 +1176,299 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
     expect(res.body.data.dimensions.dataProtection.independentCopy.label).toBe(
       'Belum terbukti',
     );
+
+    // Also verify default module history store factory (SYSTEM_HEALTH_HISTORY_DIR unset -> in-memory)
+    await app.close();
+    delete process.env.SYSTEM_HEALTH_HISTORY_DIR;
+    app = await buildTestApp({
+      useDefaultProvider: true,
+      useModuleHistoryStore: true,
+    });
+    const resMem = await request(app.getHttpServer())
+      .get('/api/admin/system-health/events')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resMem.status).toBe(200);
+    expect(resMem.body.meta.sourceState).toBe('OK');
   });
+
+  it('Acceptance v2 #1, #2, #3: wires FileSystemHealthHistoryStore via SystemHealthModule DI with startup recovery and propagates integrityState', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-sh-module-di-'));
+    try {
+      const writer = new FileSystemHealthHistoryStore(dir);
+      writer.recordEvent(
+        makeEvent({
+          eventId: 'EVT-DI-P1',
+          fingerprint: 'fp:di-p1',
+          priority: 'P1',
+          state: 'OPEN',
+          detectedAtUtc: '2026-12-29T12:00:00.000Z',
+        }),
+        EVAL_NOW_MS,
+      );
+
+      await app.close();
+      process.env.SYSTEM_HEALTH_HISTORY_DIR = dir;
+      app = await buildTestApp({ useModuleHistoryStore: true });
+      const adminToken = signToken('user-admin');
+      readSnapshotMock.mockResolvedValue(makeHealthySnapshot(currentClockMs));
+
+      const resRecovered = await request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(resRecovered.status).toBe(200);
+      expect(resRecovered.body.meta.historyState).toBe('OK');
+      expect(resRecovered.body.data.overallStatus).toBe('CRITICAL');
+      expect(resRecovered.body.data.topImpact.priority).toBe('P1');
+
+      // Missing state dir through real module DI must NOT report HEALTHY
+      await app.close();
+      const missingDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'gms-sh-module-missing-'),
+      );
+      try {
+        process.env.SYSTEM_HEALTH_HISTORY_DIR = missingDir;
+        app = await buildTestApp({ useModuleHistoryStore: true });
+        readSnapshotMock.mockResolvedValue(makeHealthySnapshot(currentClockMs));
+        const resMissing = await request(app.getHttpServer())
+          .get('/api/admin/system-health/summary')
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(resMissing.body.meta.historyState).toBe('MISSING_STATE');
+        expect(resMissing.body.data.overallStatus).not.toBe('HEALTHY');
+      } finally {
+        fs.rmSync(missingDir, { recursive: true, force: true });
+      }
+
+      // Corrupt state file through real module DI must NOT report HEALTHY
+      await app.close();
+      const corruptDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'gms-sh-module-corrupt-'),
+      );
+      try {
+        fs.writeFileSync(
+          path.join(corruptDir, 'incidents-state.json'),
+          '{bad-json',
+        );
+        process.env.SYSTEM_HEALTH_HISTORY_DIR = corruptDir;
+        app = await buildTestApp({ useModuleHistoryStore: true });
+        readSnapshotMock.mockResolvedValue(makeHealthySnapshot(currentClockMs));
+        const resCorrupt = await request(app.getHttpServer())
+          .get('/api/admin/system-health/summary')
+          .set('Authorization', `Bearer ${adminToken}`);
+        expect(resCorrupt.body.meta.historyState).toBe('CORRUPT_STATE');
+        expect(resCorrupt.body.data.overallStatus).not.toBe('HEALTHY');
+      } finally {
+        fs.rmSync(corruptDir, { recursive: true, force: true });
+      }
+
+      // Partial corrupt read retains BOTH previous P1 and newly observed valid P1
+      await app.close();
+      delete process.env.SYSTEM_HEALTH_HISTORY_DIR;
+      app = await buildTestApp();
+      const adminToken2 = signToken('user-admin');
+      historyStore.seedEventsForIsolatedUse([
+        makeEvent({
+          eventId: 'EVT-PREV-P1',
+          fingerprint: 'fp:prev-p1',
+          priority: 'P1',
+          state: 'OPEN',
+        }),
+      ]);
+      await request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken2}`);
+
+      currentClockMs += 31_000;
+      readSnapshotMock.mockResolvedValue(makeHealthySnapshot(currentClockMs));
+      jest.spyOn(historyStore, 'getOpenEvents').mockResolvedValueOnce([
+        null as unknown as SystemHealthEventRecord,
+        makeEvent({
+          eventId: 'EVT-NEW-P1',
+          fingerprint: 'fp:new-p1',
+          priority: 'P1',
+          state: 'OPEN',
+        }),
+      ]);
+      const resPartial1 = await request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken2}`);
+      expect(resPartial1.body.meta.historyState).toBe('INVALID_DATA');
+      expect(resPartial1.body.data.overallStatus).toBe('CRITICAL');
+
+      // Subsequent total failure must STILL retain BOTH P1 events
+      currentClockMs += 31_000;
+      readSnapshotMock.mockResolvedValue(makeHealthySnapshot(currentClockMs));
+      jest
+        .spyOn(historyStore, 'getOpenEvents')
+        .mockRejectedValueOnce(new Error('disk-err'));
+      const resPartial2 = await request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken2}`);
+      expect(resPartial2.body.meta.historyState).toBe('ERROR');
+      expect(resPartial2.body.data.overallStatus).toBe('CRITICAL');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('Acceptance v2 #5, #6, #7: enforces integer core services total=4, migrator exitCode=0, upload UNKNOWN/STALE, overdue sinceUtc=19:08 WIB, release SHA validity, and strict output sanitization', async () => {
+    const adminToken = signToken('user-admin');
+
+    // #5: 0/0, 3/3, 4.5/4.5 MUST NOT be HEALTHY
+    for (const pair of [
+      [0, 0],
+      [3, 3],
+      [4.5, 4.5],
+      [null, 4],
+    ]) {
+      currentClockMs += 31_000;
+      const snap = makeHealthySnapshot(currentClockMs);
+      snap.coreServicesRunning = pair[0];
+      snap.coreServicesTotal = pair[1];
+      readSnapshotMock.mockResolvedValueOnce(snap);
+      const res = await request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(res.body.data.overallStatus).not.toBe('HEALTHY');
+      expect(res.body.data.dimensions.services.status).toBe('UNKNOWN');
+    }
+
+    // #5: migrator COMPLETED without exitCode=0 -> UNKNOWN
+    currentClockMs += 31_000;
+    const snapMigNoCode = makeHealthySnapshot(currentClockMs);
+    snapMigNoCode.oneShotJobs = [
+      {
+        logicalId: 'db-migrator',
+        status: 'COMPLETED',
+        exitCode: null,
+        expectedOneShot: true,
+      },
+    ];
+    readSnapshotMock.mockResolvedValueOnce(snapMigNoCode);
+    const resMig = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resMig.body.data.dimensions.services.status).toBe('UNKNOWN');
+    expect(resMig.body.data.overallStatus).not.toBe('HEALTHY');
+
+    // #5: upload missing / UNKNOWN / STALE must affect composite services status
+    for (const uploadVal of [
+      null,
+      {
+        status: 'UNKNOWN',
+        writable: true,
+        measuredAt: new Date(currentClockMs - 1_000).toISOString(),
+        validUntil: new Date(currentClockMs + 60_000).toISOString(),
+      },
+      {
+        status: 'STALE',
+        writable: true,
+        measuredAt: new Date(currentClockMs - 1_000).toISOString(),
+        validUntil: new Date(currentClockMs + 60_000).toISOString(),
+      },
+    ]) {
+      currentClockMs += 31_000;
+      const snap = makeHealthySnapshot(currentClockMs);
+      snap.uploadReadinessEvidence = uploadVal;
+      readSnapshotMock.mockResolvedValueOnce(snap);
+      const res = await request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken}`);
+      expect(res.body.data.overallStatus).not.toBe('HEALTHY');
+      expect(['UNKNOWN', 'STALE']).toContain(
+        res.body.data.dimensions.services.status,
+      );
+    }
+
+    // #6: Backup otomatis 13:08 WIB (06:08Z), dievaluasi 19:20 WIB (12:20Z) -> overdue since 19:08 WIB (12:08Z)
+    currentClockMs = Date.parse('2026-12-29T12:20:00.000Z');
+    const snapOverdue = makeHealthySnapshot(currentClockMs);
+    snapOverdue.backup = {
+      evidenceComplete: true,
+      backups: [
+        {
+          backupId: 'bkp-auto-1308',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: '2026-12-29T06:08:00.000Z',
+          localStatus: 'VERIFIED',
+          checksumValid: true,
+          hmacValid: true,
+        },
+        {
+          backupId: 'bkp-manual-1903',
+          backupType: 'MANUAL_EXPLICIT',
+          createdAt: '2026-12-29T12:03:00.000Z',
+          localStatus: 'VERIFIED',
+          checksumValid: true,
+          hmacValid: true,
+        },
+      ],
+      independentCopyProof: null,
+    };
+    readSnapshotMock.mockResolvedValueOnce(snapOverdue);
+    const resOverdueExact = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resOverdueExact.body.data.topImpact.runbookRef).toBe(
+      'RUNBOOK-BKP-AUTO-01',
+    );
+    expect(resOverdueExact.body.data.topImpact.sinceUtc).toBe(
+      '2026-12-29T12:08:00.000Z',
+    );
+
+    // #7: Invalid release SHA with runningDigestMatch=MATCH MUST NOT be HEALTHY
+    currentClockMs += 31_000;
+    const snapBadSha = makeHealthySnapshot(currentClockMs);
+    snapBadSha.release = {
+      activePointerSha: 'not-a-valid-sha',
+      releaseManifestSha: 'also-invalid',
+      runningDigestMatch: 'MATCH',
+    };
+    readSnapshotMock.mockResolvedValueOnce(snapBadSha);
+    const resBadSha = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resBadSha.body.data.dimensions.releaseIdentity.status).toBe(
+      'UNKNOWN',
+    );
+    expect(resBadSha.body.data.overallStatus).not.toBe('HEALTHY');
+
+    // #7: Events/Trends sanitize transaction numbers, raw logs, integrityState, capacityInfo
+    jest.spyOn(historyStore, 'getEvents').mockResolvedValueOnce({
+      items: [
+        makeEvent({
+          eventId: 'EVT-LEAK-CHECK',
+          reason: 'Gagal TX-20261229-001 TypeError: boom',
+          firstAction: 'Cek SELECT * FROM transactions WHERE id=1',
+        }),
+      ],
+      totalItems: 1,
+      retentionDays: 90,
+      integrityState: 'EVIL_STATE' as 'OK',
+      capacityInfo: {
+        openCount: 1,
+        resolvedCount: 0,
+        droppedResolvedCount: 0,
+        capacityOverflow: false,
+        corruptRecordCount: 0,
+        extraLeak: 'TX-20261229-999',
+      } as unknown as {
+        openCount: number;
+        resolvedCount: number;
+        droppedResolvedCount: number;
+        capacityOverflow: boolean;
+        corruptRecordCount: number;
+      },
+    });
+    const resSanEv = await request(app.getHttpServer())
+      .get('/api/admin/system-health/events')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resSanEv.body.meta.sourceState).toBe('INVALID_DATA');
+    const serialized = JSON.stringify(resSanEv.body);
+    expect(serialized).not.toContain('TX-20261229-001');
+    expect(serialized).not.toContain('TX-20261229-999');
+    expect(serialized).not.toContain('SELECT * FROM');
+    expect(serialized).not.toContain('TypeError:');
+  }, 30_000);
 });
 
 function makeEvent(

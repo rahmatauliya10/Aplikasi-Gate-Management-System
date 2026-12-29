@@ -10,6 +10,7 @@ import { SystemHealthController } from './system-health.controller';
 import { SystemHealthService } from './system-health.service';
 import { DefaultSystemHealthSourceProvider } from './system-health-source.provider';
 import { InMemorySystemHealthHistoryStore } from './system-health-history.store';
+import { FileSystemHealthHistoryStore } from './system-health-file-history.store';
 import {
   SYSTEM_HEALTH_CLOCK,
   SYSTEM_HEALTH_HISTORY_STORE,
@@ -39,7 +40,14 @@ function setNoStoreHeaders(
     },
     {
       provide: SYSTEM_HEALTH_HISTORY_STORE,
-      useExisting: InMemorySystemHealthHistoryStore,
+      useFactory: (inMemory: InMemorySystemHealthHistoryStore) => {
+        const historyDir = process.env.SYSTEM_HEALTH_HISTORY_DIR?.trim();
+        if (historyDir) {
+          return new FileSystemHealthHistoryStore(historyDir);
+        }
+        return inMemory;
+      },
+      inject: [InMemorySystemHealthHistoryStore],
     },
     {
       provide: SYSTEM_HEALTH_CLOCK,

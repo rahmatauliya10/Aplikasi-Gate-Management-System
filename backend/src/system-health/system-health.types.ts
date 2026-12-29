@@ -29,6 +29,7 @@ export const SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES = [
 export const SYSTEM_HEALTH_DEFAULT_CACHE_TTL_MS = 30_000;
 export const SYSTEM_HEALTH_DEFAULT_SOURCE_TIMEOUT_MS = 1_500;
 export const SYSTEM_HEALTH_DEFAULT_RETENTION_DAYS = 90;
+export const SYSTEM_HEALTH_EXPECTED_CORE_SERVICES = 4;
 export const SYSTEM_HEALTH_MAX_OPEN_EVENTS = 500;
 export const SYSTEM_HEALTH_MAX_RESOLVED_EVENTS = 500;
 export const SYSTEM_HEALTH_MAX_TREND_SERIES = 32;
@@ -135,6 +136,8 @@ export interface SystemHealthHistoryCapacityInfo {
 }
 
 export interface SystemHealthHistoryStore {
+  getIntegrityState?(): HistoryStoreState;
+  loadFromDisk?(evaluationNowMs: number): HistoryStoreState;
   getOpenEvents(evaluationNowMs: number): Promise<SystemHealthEventRecord[]>;
   getEvents(
     query: {

@@ -10,9 +10,11 @@ import {
   isSensitiveText,
   safeFiniteNumber,
   sanitizeBackupArray,
+  sanitizeCapacityInfo,
   sanitizeControlledText,
   sanitizeGitSha,
   sanitizeHealthStatus,
+  sanitizeHistoryStoreState,
   sanitizeIdentifier,
   sanitizePic,
   sanitizeRunbookRef,
@@ -785,6 +787,251 @@ describe('PR-2 Persistence, Capacity, Sanitizer & Trend Normalization', () => {
       );
       expect(dupSeq.series?.points[0].value).toBe(20);
       expect(dupSeq.series?.label).toBe('seq-test');
+    });
+
+    it('Acceptance v2 #4 & #7: keeps OPEN -> RESOLVED closed idempotently on replay and enforces strict sanitization', async () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-sh-lifecycle-'));
+      try {
+        const writer = new FileSystemHealthHistoryStore(dir);
+        writer.recordEvent(
+          makeEvent({
+            eventId: 'EVT-LC-1',
+            fingerprint: 'fp:lc-1',
+            state: 'OPEN',
+            priority: 'P1',
+            firstDetectedAtUtc: '2026-12-29T10:00:00.000Z',
+            detectedAtUtc: '2026-12-29T10:00:00.000Z',
+          }),
+          Date.parse('2026-12-29T10:00:00.000Z'),
+        );
+        writer.recordEvent(
+          makeEvent({
+            eventId: 'EVT-LC-1-RES',
+            fingerprint: 'fp:lc-1',
+            state: 'RESOLVED',
+            priority: 'P1',
+            detectedAtUtc: '2026-12-29T11:00:00.000Z',
+          }),
+          Date.parse('2026-12-29T11:00:00.000Z'),
+        );
+
+        // Same-timestamp tie-break: RESOLVED must still win over OPEN on replay
+        writer.recordEvent(
+          makeEvent({
+            eventId: 'EVT-LC-TIE-OPEN',
+            fingerprint: 'fp:lc-tie',
+            state: 'OPEN',
+            priority: 'P2',
+            detectedAtUtc: '2026-12-29T11:30:00.000Z',
+          }),
+          Date.parse('2026-12-29T11:30:00.000Z'),
+        );
+        writer.recordEvent(
+          makeEvent({
+            eventId: 'EVT-LC-TIE-RES',
+            fingerprint: 'fp:lc-tie',
+            state: 'RESOLVED',
+            priority: 'P2',
+            detectedAtUtc: '2026-12-29T11:30:00.000Z',
+          }),
+          Date.parse('2026-12-29T11:30:00.000Z'),
+        );
+
+        // Verify restart + repeated replay idempotency (zero resurrection!)
+        const restarted = new FileSystemHealthHistoryStore(dir);
+        expect(restarted.loadFromDisk(EVAL_NOW_MS)).toBe('OK');
+        expect(await restarted.getOpenEvents(EVAL_NOW_MS)).toEqual([]);
+        const resolvedList = await restarted.getEvents(
+          { page: 1, limit: 10, status: 'RESOLVED' },
+          EVAL_NOW_MS,
+        );
+        expect(resolvedList.items.map((e) => e.fingerprint).sort()).toEqual([
+          'fp:lc-1',
+          'fp:lc-tie',
+        ]);
+
+        // Second replay must yield identical state
+        expect(restarted.loadFromDisk(EVAL_NOW_MS)).toBe('OK');
+        expect(await restarted.getOpenEvents(EVAL_NOW_MS)).toEqual([]);
+
+        // Re-opening later with a strictly newer timestamp IS allowed
+        restarted.recordEvent(
+          makeEvent({
+            eventId: 'EVT-LC-1-REOPEN',
+            fingerprint: 'fp:lc-1',
+            state: 'OPEN',
+            priority: 'P1',
+            detectedAtUtc: '2026-12-29T12:00:00.000Z',
+          }),
+          Date.parse('2026-12-29T12:00:00.000Z'),
+        );
+        const reopened = new FileSystemHealthHistoryStore(dir);
+        expect(reopened.loadFromDisk(EVAL_NOW_MS)).toBe('OK');
+        const openAfterReopen = await reopened.getOpenEvents(EVAL_NOW_MS);
+        expect(openAfterReopen).toHaveLength(1);
+        expect(openAfterReopen[0].fingerprint).toBe('fp:lc-1');
+        // New OPEN after RESOLVED starts its own detection window consistently across runtime & replay
+        expect(openAfterReopen[0].firstDetectedAtUtc).toBe(
+          '2026-12-29T12:00:00.000Z',
+        );
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+
+      // Deduplication directly closes OPEN when RESOLVED follows with newer timestamp
+      const dedupClosed = deduplicateAndCapEvents(
+        [
+          makeEvent({
+            eventId: 'D-OPEN',
+            fingerprint: 'fp:dedup-close',
+            state: 'OPEN',
+            detectedAtUtc: '2026-12-29T10:00:00.000Z',
+          }),
+          makeEvent({
+            eventId: 'D-RES',
+            fingerprint: 'fp:dedup-close',
+            state: 'RESOLVED',
+            detectedAtUtc: '2026-12-29T10:30:00.000Z',
+          }),
+          makeEvent({
+            eventId: 'D-STALE-OPEN',
+            fingerprint: 'fp:dedup-close',
+            state: 'OPEN',
+            detectedAtUtc: '2026-12-29T10:15:00.000Z',
+          }),
+          makeEvent({
+            eventId: 'D-NEW-OPEN',
+            fingerprint: 'fp:dedup-close',
+            state: 'OPEN',
+            detectedAtUtc: '2026-12-29T11:00:00.000Z',
+          }),
+          makeEvent({
+            eventId: 'D-RES-2A',
+            fingerprint: 'fp:dedup-res2',
+            state: 'RESOLVED',
+            firstDetectedAtUtc: '2026-12-29T09:00:00.000Z',
+            detectedAtUtc: '2026-12-29T10:00:00.000Z',
+            repeatCount: 1,
+          }),
+          makeEvent({
+            eventId: 'D-RES-2B',
+            fingerprint: 'fp:dedup-res2',
+            state: 'RESOLVED',
+            firstDetectedAtUtc: '2026-12-29T08:00:00.000Z',
+            detectedAtUtc: '2026-12-29T10:30:00.000Z',
+            repeatCount: 3,
+          }),
+          makeEvent({
+            eventId: 'D-RES-2C',
+            fingerprint: 'fp:dedup-res2',
+            state: 'RESOLVED',
+            detectedAtUtc: '2026-12-29T09:30:00.000Z',
+            repeatCount: 1,
+          }),
+        ],
+        EVAL_NOW_MS,
+        90,
+      );
+      expect(dedupClosed.events.filter((e) => e.state === 'OPEN')).toHaveLength(
+        1,
+      );
+      expect(
+        dedupClosed.events.find((e) => e.fingerprint === 'fp:dedup-res2')
+          ?.repeatCount,
+      ).toBe(3);
+
+      // Verify journal replay ignores stale OPEN after newer RESOLVED and keeps max repeatCount
+      const replayDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'gms-sh-replay-'),
+      );
+      try {
+        fs.writeFileSync(
+          path.join(replayDir, 'events-journal.jsonl'),
+          [
+            JSON.stringify({
+              op: 'RESOLVE',
+              event: makeEvent({
+                eventId: 'R-RES',
+                fingerprint: 'fp:rep',
+                state: 'RESOLVED',
+                detectedAtUtc: '2026-12-29T11:00:00.000Z',
+                repeatCount: 2,
+              }),
+            }),
+            JSON.stringify({
+              op: 'RECORD',
+              event: makeEvent({
+                eventId: 'R-STALE-OPEN',
+                fingerprint: 'fp:rep',
+                state: 'OPEN',
+                detectedAtUtc: '2026-12-29T10:00:00.000Z',
+                repeatCount: 1,
+              }),
+            }),
+            JSON.stringify({
+              op: 'REPEAT',
+              event: makeEvent({
+                eventId: 'R-RES-2',
+                fingerprint: 'fp:rep',
+                state: 'RESOLVED',
+                detectedAtUtc: '2026-12-29T11:30:00.000Z',
+                repeatCount: 4,
+              }),
+            }),
+          ].join('\n'),
+        );
+        const replayStore = new FileSystemHealthHistoryStore(replayDir);
+        expect(replayStore.loadFromDisk(EVAL_NOW_MS)).toBe('OK');
+        expect(await replayStore.getOpenEvents(EVAL_NOW_MS)).toEqual([]);
+        const repEv = await replayStore.getEvents(
+          { page: 1, limit: 10, status: 'RESOLVED' },
+          EVAL_NOW_MS,
+        );
+        expect(repEv.items[0].repeatCount).toBe(4);
+      } finally {
+        fs.rmSync(replayDir, { recursive: true, force: true });
+      }
+
+      // Strict sanitization: tx numbers, raw logs, SQL, plate numbers, integrityState, capacityInfo
+      expect(isSensitiveText('Gagal pada transaksi TX-20261229-001')).toBe(
+        true,
+      );
+      expect(isSensitiveText('TypeError: Cannot read properties of null')).toBe(
+        true,
+      );
+      expect(isSensitiveText('SELECT * FROM users WHERE id = 1')).toBe(true);
+      expect(isSensitiveText('Kendaraan nopol B 1234 XYZ')).toBe(true);
+      expect(sanitizeIdentifier('TX-20261229-001', null)).toBeNull();
+      expect(sanitizeHistoryStoreState('CORRUPT_STATE')).toBe('CORRUPT_STATE');
+      expect(sanitizeHistoryStoreState('EVIL_CUSTOM_STATE')).toBe(
+        'INVALID_DATA',
+      );
+      expect(sanitizeCapacityInfo('not-an-object')).toBeNull();
+      expect(sanitizeCapacityInfo({ openCount: -1 })).toBeNull();
+      expect(
+        sanitizeCapacityInfo({
+          openCount: 2,
+          resolvedCount: 3,
+          droppedResolvedCount: 0,
+          capacityOverflow: false,
+          corruptRecordCount: 0,
+          trendSeriesCount: 1,
+          totalTrendPoints: 5,
+          droppedTrendSeriesCount: 0,
+          droppedTrendPointsCount: 0,
+          extraLeak: 'TX-20261229-999',
+        }),
+      ).toEqual({
+        openCount: 2,
+        resolvedCount: 3,
+        droppedResolvedCount: 0,
+        capacityOverflow: false,
+        corruptRecordCount: 0,
+        trendSeriesCount: 1,
+        totalTrendPoints: 5,
+        droppedTrendSeriesCount: 0,
+        droppedTrendPointsCount: 0,
+      });
     });
   });
 });

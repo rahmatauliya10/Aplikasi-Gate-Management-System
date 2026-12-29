@@ -1,4 +1,9 @@
-import { Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  Inject,
+  Injectable,
+  NotFoundException,
+  type OnModuleInit,
+} from '@nestjs/common';
 import {
   evaluateBackupMonitoring,
   evaluateDetectionTiming,
@@ -15,9 +20,11 @@ import {
   isPlainObject,
   safeFiniteNumber,
   sanitizeBackupArray,
+  sanitizeCapacityInfo,
   sanitizeControlledText,
   sanitizeGitSha,
   sanitizeHealthStatus,
+  sanitizeHistoryStoreState,
   sanitizeIdentifier,
   sanitizePic,
   sanitizeRunbookRef,
@@ -29,6 +36,7 @@ import {
   SYSTEM_HEALTH_DEFAULT_CACHE_TTL_MS,
   SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES,
   SYSTEM_HEALTH_DEFAULT_SOURCE_TIMEOUT_MS,
+  SYSTEM_HEALTH_EXPECTED_CORE_SERVICES,
   SYSTEM_HEALTH_HISTORY_STORE,
   SYSTEM_HEALTH_SOURCE_PROVIDER,
   type HistoryStoreState,
@@ -82,6 +90,21 @@ function presentEventForApi(
     evaluationNowMs,
   );
 
+  const safeReason =
+    sanitizeControlledText(
+      event.reason,
+      event.reasonCode ?? null,
+      'Keterangan disanitasi atau belum tersedia.',
+      300,
+    ) ?? 'Keterangan disanitasi atau belum tersedia.';
+  const safeFirstAction =
+    sanitizeControlledText(
+      event.firstAction,
+      null,
+      'Tinjau kondisi sistem berdasarkan panduan operasional.',
+      250,
+    ) ?? 'Tinjau kondisi sistem berdasarkan panduan operasional.';
+
   return {
     eventId: event.eventId,
     fingerprint: event.fingerprint,
@@ -90,7 +113,7 @@ function presentEventForApi(
     state: event.state,
     metricValue: event.metricValue,
     unit: event.unit,
-    reason: event.reason ?? 'Keterangan disanitasi atau belum tersedia.',
+    reason: safeReason,
     reasonCode: event.reasonCode ?? null,
     firstDetectedAtUtc: event.firstDetectedAtUtc ?? event.detectedAtUtc,
     incidentStartedAtUtc: event.incidentStartedAtUtc,
@@ -117,9 +140,9 @@ function presentEventForApi(
           : undefined,
     },
     repeatCount: event.repeatCount,
-    pic: event.pic,
-    firstAction: event.firstAction,
-    runbookRef: event.runbookRef,
+    pic: sanitizePic(event.pic),
+    firstAction: safeFirstAction,
+    runbookRef: sanitizeRunbookRef(event.runbookRef),
   };
 }
 
@@ -167,7 +190,7 @@ interface CompositeServiceFinding {
 }
 
 @Injectable()
-export class SystemHealthService {
+export class SystemHealthService implements OnModuleInit {
   // Strictly isolated SNAPSHOT cache (NOT precomputed summary response!).
   // Time-dependent indicators (RPO 6h, validUntil, upload expiry) and open P1 events
   // are ALWAYS re-evaluated fresh on every getSummary() call.
@@ -189,6 +212,13 @@ export class SystemHealthService {
     @Inject(SYSTEM_HEALTH_CLOCK)
     private readonly clock: () => number,
   ) {}
+
+  onModuleInit(): void {
+    // Recovery runs strictly at module startup (NEVER inside GET endpoints).
+    if (typeof this.historyStore.loadFromDisk === 'function') {
+      this.historyStore.loadFromDisk(this.clock());
+    }
+  }
 
   isEnabled(): boolean {
     return process.env.SYSTEM_HEALTH_ENABLED === 'true';
@@ -232,7 +262,7 @@ export class SystemHealthService {
     const normalized: SystemHealthSnapshot = {
       servicesStatus: sanitizeHealthStatus(obj.servicesStatus),
       coreServicesRunning: safeFiniteNumber(obj.coreServicesRunning),
-      coreServicesTotal: safeFiniteNumber(obj.coreServicesTotal) ?? 4,
+      coreServicesTotal: safeFiniteNumber(obj.coreServicesTotal),
       maintenanceActive: obj.maintenanceActive === true,
     };
 
@@ -482,44 +512,52 @@ export class SystemHealthService {
       status = worstHealthStatus(status, candidate.status);
     };
 
-    // 1. Core services count check (e.g. 3/4 MUST NOT be HEALTHY!)
+    // 1. Core services count check: MUST be integers with total === 4 (GMS architecture).
+    // 0/0, 3/3, 4.5/4.5, null, negative, or running > total MUST NEVER be HEALTHY!
     const running = snapshot?.coreServicesRunning ?? null;
-    const total = snapshot?.coreServicesTotal ?? 4;
-    if (running !== null && total > 0) {
-      if (running < 0 || running > total) {
-        promoteFinding({
-          status: 'UNKNOWN',
-          priority: 'NONE',
-          reason: 'Jumlah layanan utama tidak konsisten dengan total layanan.',
-          pic: 'IT Infrastructure',
-          firstAction: 'Periksa validitas laporan jumlah container aktif.',
-          sinceUtc: null,
-          runbookRef: null,
-        });
-      } else if (running === 0 || running < total - 1) {
-        promoteFinding({
-          status: 'CRITICAL',
-          priority: 'P1',
-          reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
-          pic: 'SRE / IT Infrastructure',
-          firstAction: 'Periksa container utama yang berhenti segera.',
-          sinceUtc: null,
-          runbookRef: 'RUNBOOK-SVC-DOWN-01',
-        });
-      } else if (running < total) {
-        promoteFinding({
-          status: 'WARNING',
-          priority: 'P2',
-          reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
-          pic: 'IT Infrastructure',
-          firstAction: 'Periksa layanan utama yang tidak aktif.',
-          sinceUtc: null,
-          runbookRef: 'RUNBOOK-SVC-DOWN-01',
-        });
-      }
+    const total = snapshot?.coreServicesTotal ?? null;
+    if (
+      running === null ||
+      total === null ||
+      !Number.isInteger(running) ||
+      !Number.isInteger(total) ||
+      total !== SYSTEM_HEALTH_EXPECTED_CORE_SERVICES ||
+      running < 0 ||
+      running > total
+    ) {
+      promoteFinding({
+        status: 'UNKNOWN',
+        priority: 'NONE',
+        reason:
+          'Jumlah layanan utama tidak valid atau tidak sesuai arsitektur empat layanan GMS.',
+        pic: 'IT Infrastructure',
+        firstAction: 'Periksa validitas laporan jumlah container aktif.',
+        sinceUtc: null,
+        runbookRef: null,
+      });
+    } else if (running === 0 || running < total - 1) {
+      promoteFinding({
+        status: 'CRITICAL',
+        priority: 'P1',
+        reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
+        pic: 'SRE / IT Infrastructure',
+        firstAction: 'Periksa container utama yang berhenti segera.',
+        sinceUtc: null,
+        runbookRef: 'RUNBOOK-SVC-DOWN-01',
+      });
+    } else if (running < total) {
+      promoteFinding({
+        status: 'WARNING',
+        priority: 'P2',
+        reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
+        pic: 'IT Infrastructure',
+        firstAction: 'Periksa layanan utama yang tidak aktif.',
+        sinceUtc: null,
+        runbookRef: 'RUNBOOK-SVC-DOWN-01',
+      });
     }
 
-    // 2. One-shot job check (migrator COMPLETED exitCode=0 is normal; FAILED/non-zero exitCode is CRITICAL!)
+    // 2. One-shot job check: COMPLETED is normal ONLY when exitCode === 0 (integer).
     for (const job of snapshot?.oneShotJobs ?? []) {
       const failed =
         job.status === 'FAILED' ||
@@ -545,6 +583,16 @@ export class SystemHealthService {
           sinceUtc: null,
           runbookRef: null,
         });
+      } else if (job.status === 'COMPLETED' && job.exitCode !== 0) {
+        promoteFinding({
+          status: 'UNKNOWN',
+          priority: 'NONE',
+          reason: `Tugas satu kali ${job.logicalId} selesai tanpa bukti exit code nol yang sah.`,
+          pic: 'IT Infrastructure',
+          firstAction: 'Periksa bukti kode keluar tugas migrasi.',
+          sinceUtc: null,
+          runbookRef: null,
+        });
       } else if (job.status === 'UNKNOWN') {
         promoteFinding({
           status: 'UNKNOWN',
@@ -558,13 +606,23 @@ export class SystemHealthService {
       }
     }
 
-    // 3. Upload readiness evidence check (expiry, writable=false, CRITICAL/WARNING)
+    // 3. Upload readiness evidence check (expiry, writable=false, CRITICAL/WARNING/UNKNOWN/STALE)
     const upload = snapshot?.uploadReadinessEvidence ?? null;
     let uploadStatus: HealthStatus = 'UNKNOWN';
     let uploadMeasuredUtc: string | null = null;
     let uploadValidUntilUtc: string | null = null;
 
-    if (upload) {
+    if (!upload) {
+      promoteFinding({
+        status: 'UNKNOWN',
+        priority: 'NONE',
+        reason: 'Bukti kesiapan unggah belum tersedia.',
+        pic: 'IT Infrastructure',
+        firstAction: 'Periksa ketersediaan sumber bukti kesiapan unggah.',
+        sinceUtc: null,
+        runbookRef: null,
+      });
+    } else {
       const measured =
         upload.measuredAt != null
           ? parseStrictUtcTimestamp(upload.measuredAt, evaluationNowMs)
@@ -592,7 +650,10 @@ export class SystemHealthService {
           sinceUtc: uploadMeasuredUtc,
           runbookRef: 'RUNBOOK-UPLOAD-01',
         });
-      } else if (validUntil?.ok && evaluationNowMs > validUntil.ms) {
+      } else if (
+        upload.status === 'STALE' ||
+        (validUntil?.ok && evaluationNowMs > validUntil.ms)
+      ) {
         uploadStatus = 'STALE';
         promoteFinding({
           status: 'STALE',
@@ -604,6 +665,7 @@ export class SystemHealthService {
           runbookRef: null,
         });
       } else if (
+        upload.status === 'UNKNOWN' ||
         upload.writable === null ||
         !validUntil?.ok ||
         (upload.measuredAt != null && !measured?.ok)
@@ -634,7 +696,7 @@ export class SystemHealthService {
       }
     }
 
-    // 4. Release digest consistency check (MISMATCH => WARNING/P2, never HEALTHY!)
+    // 4. Release digest consistency check: HEALTHY requires BOTH valid 40-hex SHAs matching + MATCH!
     const release = snapshot?.release ?? null;
     let releaseDigestStatus: HealthStatus = 'UNKNOWN';
     let releaseReason: string | null = null;
@@ -651,8 +713,26 @@ export class SystemHealthService {
         releaseDigestStatus = 'WARNING';
         releaseReason =
           'Digest image berjalan atau penunjuk rilis tidak sesuai manifest rilis.';
-      } else if (release.runningDigestMatch === 'MATCH') {
+      } else if (
+        release.activePointerSha !== null &&
+        release.releaseManifestSha !== null &&
+        release.runningDigestMatch === 'MATCH'
+      ) {
         releaseDigestStatus = 'HEALTHY';
+      } else {
+        releaseDigestStatus = 'UNKNOWN';
+        releaseReason =
+          'Identitas rilis tidak lengkap atau format SHA tidak valid.';
+        promoteFinding({
+          status: 'UNKNOWN',
+          priority: 'NONE',
+          reason: releaseReason,
+          pic: 'SRE / IT Infrastructure',
+          firstAction:
+            'Verifikasi validitas SHA penunjuk rilis dan manifest rilis.',
+          sinceUtc: null,
+          runbookRef: 'RUNBOOK-RELEASE-01',
+        });
       }
     }
 
@@ -676,6 +756,11 @@ export class SystemHealthService {
       this.historyStore.getOpenEvents(evaluationNowMs),
       timeoutMs,
     );
+
+    const storeIntegrity: HistoryStoreState =
+      typeof this.historyStore.getIntegrityState === 'function'
+        ? sanitizeHistoryStoreState(this.historyStore.getIntegrityState())
+        : 'OK';
 
     if (!res.ok) {
       return {
@@ -705,16 +790,31 @@ export class SystemHealthService {
       }
     }
 
-    if (corruptCount > 0) {
-      // Preserve last known P1 if corrupt items prevented reading the full open set.
+    const degradedState: HistoryStoreState | null =
+      corruptCount > 0
+        ? 'INVALID_DATA'
+        : storeIntegrity !== 'OK'
+          ? storeIntegrity
+          : null;
+
+    if (degradedState !== null) {
+      // Preserve last known P1 AND keep any newly observed valid P1 from partial read.
       const merged = [...validEvents];
+      const retainedP1Map = new Map<string, SystemHealthEventRecord>();
       for (const prevP1 of this.lastKnownOpenP1Events) {
+        retainedP1Map.set(prevP1.fingerprint, prevP1);
         if (!merged.some((e) => e.fingerprint === prevP1.fingerprint)) {
           merged.push(prevP1);
         }
       }
+      for (const item of validEvents) {
+        if (item.state === 'OPEN' && item.priority === 'P1') {
+          retainedP1Map.set(item.fingerprint, item);
+        }
+      }
+      this.lastKnownOpenP1Events = Array.from(retainedP1Map.values());
       return {
-        historyState: 'INVALID_DATA',
+        historyState: degradedState,
         events: merged,
       };
     }
@@ -881,13 +981,28 @@ export class SystemHealthService {
         runbookRef: p1OpenEvent.runbookRef,
       };
     } else if (backupResult.overallStatus === 'WARNING') {
+      let warningSinceUtc: string | null = null;
+      if (backupResult.backupFailure.failedAtUtc) {
+        warningSinceUtc = backupResult.backupFailure.failedAtUtc;
+      } else if (
+        backupResult.automaticSchedule.isOverdue &&
+        backupResult.automaticSchedule.latestValidAtUtc
+      ) {
+        // Overdue starts strictly AFTER the 6-hour RPO deadline (e.g. 13:08 WIB -> 19:08 WIB).
+        const parsedLatest = parseStrictUtcTimestamp(
+          backupResult.automaticSchedule.latestValidAtUtc,
+          evaluationNowMs,
+        );
+        if (parsedLatest.ok) {
+          warningSinceUtc = new Date(
+            parsedLatest.ms + 6 * 60 * 60 * 1000,
+          ).toISOString();
+        }
+      }
       topImpact = {
         priority: 'P2',
         summary: backupResult.reason,
-        sinceUtc:
-          backupResult.backupFailure.failedAtUtc ??
-          backupResult.automaticSchedule.latestValidAtUtc ??
-          null,
+        sinceUtc: warningSinceUtc,
         pic: backupResult.pic,
         firstAction: backupResult.firstAction,
         runbookRef: backupResult.automaticSchedule.isOverdue
@@ -1078,7 +1193,10 @@ export class SystemHealthService {
       }
     }
 
-    const storeState = res.value.integrityState ?? 'OK';
+    const storeState =
+      res.value.integrityState !== undefined
+        ? sanitizeHistoryStoreState(res.value.integrityState)
+        : 'OK';
     const finalSourceState: HistoryStoreState =
       corruptCount > 0 ? 'INVALID_DATA' : storeState;
 
@@ -1092,7 +1210,7 @@ export class SystemHealthService {
         availableToUtc: maxMs !== null ? new Date(maxMs).toISOString() : null,
         retentionDays: safeFiniteNumber(res.value.retentionDays) ?? 90,
         sourceState: finalSourceState,
-        capacityInfo: res.value.capacityInfo ?? null,
+        capacityInfo: sanitizeCapacityInfo(res.value.capacityInfo),
         probeTrafficExcluded: true,
         readOnly: true,
       },
@@ -1160,7 +1278,10 @@ export class SystemHealthService {
     const totalItems =
       safeFiniteNumber(res.value.totalItems) ?? validItems.length;
     const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / limit);
-    const storeState = res.value.integrityState ?? 'OK';
+    const storeState =
+      res.value.integrityState !== undefined
+        ? sanitizeHistoryStoreState(res.value.integrityState)
+        : 'OK';
     const finalSourceState: HistoryStoreState =
       corruptCount > 0 ? 'INVALID_DATA' : storeState;
 
@@ -1178,7 +1299,7 @@ export class SystemHealthService {
         },
         retentionDays: safeFiniteNumber(res.value.retentionDays) ?? 90,
         sourceState: finalSourceState,
-        capacityInfo: res.value.capacityInfo ?? null,
+        capacityInfo: sanitizeCapacityInfo(res.value.capacityInfo),
         readOnly: true,
         actionsDeferred: ['ACKNOWLEDGE', 'RESOLVE'],
       },
