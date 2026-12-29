@@ -6,6 +6,25 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
+## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 & PR-2 In Review)*
+
+Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN` di balik feature flag `SYSTEM_HEALTH_ENABLED=false` (default nonaktif), tanpa perubahan skema database/migrasi, workflow bisnis, scheduler backup, maupun konfigurasi production:
+
+- **PR-1 — Pure Indicator Calculation Foundation (`backend/src/system-health/system-health-indicators.util.ts`):**
+  - Kalkulasi murni dan bebas efek samping untuk kesegaran sumber data, kebijakan RPO 6 jam terkunci, pemisahan jadwal backup otomatis vs titik pemulihan lokal/manual, kegagalan eksekusi vs kegagalan integritas checksum/HMAC, bukti salinan independen, *restore drill*, latensi trafik bisnis vs *probe*, waktu deteksi/respons insiden, serta status keseluruhan sistem.
+- **PR-2 — Read-Only ADMIN System Health API & Isolated History Store (`backend/src/system-health/`):**
+  - Endpoint `GET /api/admin/system-health/{summary,trends,events}` dengan proteksi JWT + `ADMIN`, throttling, `Cache-Control: no-store, private`, penyimpanan riwayat terisolasi di luar PostgreSQL (`InMemorySystemHealthHistoryStore` dan `FileSystemHealthHistoryStore`), serta sanitasi keluaran ketat.
+  - Koreksi akhir review Beeru (PR-2):
+    1. Propagasi konsisten `corruptRecordCount` dan `integrityState` dari history store aktual (`getOpenEvents()` + `getLastReadCorruptCount()`) ke `/summary`.
+    2. Perlindungan insiden `P1` agar pembacaan parsial `P2` dengan fingerprint sama maupun event `INFO` baru pada `CORRUPT_STATE` tidak menurunkan prioritas atau menandai kerusakan riwayat sebagai pulih.
+    3. Sanitasi format transaksi `GMS-YYYYMMDD-XXXX` (serta varian embedded di identifier) pada seluruh field keluaran `summary`, `events`, dan `trends`.
+    4. Ketepatan `topImpact.sinceUtc` untuk backup overdue (menggunakan batas akhir RPO `19:08 WIB` saat backup gagal `11:20 WIB` sudah tidak aktif).
+    5. Perhitungan `detectionDelaySec` insiden berulang menggunakan `firstDetectedAtUtc`.
+    6. Penurunan `meta.dataQuality.overall` saat terdapat metadata backup ditolak, riwayat korup, atau bukti backup tidak lengkap.
+- **Catatan status:** Belum di-merge ke `master`; menunggu *independent review* Beeru. PR-3 belum dimulai.
+
+---
+
 ## [v6.0.2] — Unreleased *(Backup & Disaster Recovery Hardening Candidate — In Review)*
 
 Remediating Phase 5B Actual Golden Baseline Recovery Drill findings (`pg_dump 19.0` vs PostgreSQL `15.18` server mismatch & historical recovery helper hardening) without changing database schema, migrations (`30/30`), or business workflows:

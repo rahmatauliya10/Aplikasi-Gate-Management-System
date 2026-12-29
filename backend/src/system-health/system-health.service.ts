@@ -5,6 +5,7 @@ import {
   type OnModuleInit,
 } from '@nestjs/common';
 import {
+  RPO_POLICY_MS,
   evaluateBackupMonitoring,
   evaluateDetectionTiming,
   evaluateOverallSystemHealth,
@@ -15,6 +16,7 @@ import {
   type PriorityLevel,
   type SourceFreshnessResult,
 } from './system-health-indicators.util';
+import { PRIORITY_RANK } from './system-health-history.store';
 import {
   ALLOWED_JOB_STATUSES,
   isPlainObject,
@@ -81,10 +83,11 @@ function presentEventForApi(
   event: SystemHealthEventRecord,
   evaluationNowMs: number,
 ) {
+  const firstDetectedAtUtc = event.firstDetectedAtUtc ?? event.detectedAtUtc;
   const timing = evaluateDetectionTiming(
     {
       incidentStartedAt: event.incidentStartedAtUtc,
-      detectedAt: event.detectedAtUtc,
+      detectedAt: firstDetectedAtUtc,
       acknowledgedAt: event.acknowledgedAtUtc,
     },
     evaluationNowMs,
@@ -115,7 +118,7 @@ function presentEventForApi(
     unit: event.unit,
     reason: safeReason,
     reasonCode: event.reasonCode ?? null,
-    firstDetectedAtUtc: event.firstDetectedAtUtc ?? event.detectedAtUtc,
+    firstDetectedAtUtc,
     incidentStartedAtUtc: event.incidentStartedAtUtc,
     detectedAtUtc: event.detectedAtUtc,
     measuredAtUtc: event.measuredAtUtc,
@@ -749,6 +752,7 @@ export class SystemHealthService implements OnModuleInit {
 
   private async readOpenEventsSafely(evaluationNowMs: number): Promise<{
     historyState: HistoryStoreState;
+    corruptRecordCount: number;
     events: SystemHealthEventRecord[];
   }> {
     const timeoutMs = this.getSourceTimeoutMs();
@@ -757,14 +761,10 @@ export class SystemHealthService implements OnModuleInit {
       timeoutMs,
     );
 
-    const storeIntegrity: HistoryStoreState =
-      typeof this.historyStore.getIntegrityState === 'function'
-        ? sanitizeHistoryStoreState(this.historyStore.getIntegrityState())
-        : 'OK';
-
     if (!res.ok) {
       return {
         historyState: res.reason,
+        corruptRecordCount: 0,
         events: [...this.lastKnownOpenP1Events],
       };
     }
@@ -772,11 +772,29 @@ export class SystemHealthService implements OnModuleInit {
     if (!Array.isArray(res.value)) {
       return {
         historyState: 'INVALID_DATA',
+        corruptRecordCount: 1,
         events: [...this.lastKnownOpenP1Events],
       };
     }
 
-    let corruptCount = 0;
+    // Read store integrity & corrupt record count AFTER getOpenEvents() completes
+    // so corrupt records dropped by the store are always propagated to /summary.
+    const storeIntegrity: HistoryStoreState =
+      typeof this.historyStore.getIntegrityState === 'function'
+        ? sanitizeHistoryStoreState(this.historyStore.getIntegrityState())
+        : 'OK';
+    const rawStoreCorrupt =
+      typeof this.historyStore.getLastReadCorruptCount === 'function'
+        ? this.historyStore.getLastReadCorruptCount()
+        : 0;
+    const storeCorruptRecordCount =
+      typeof rawStoreCorrupt === 'number' &&
+      Number.isInteger(rawStoreCorrupt) &&
+      rawStoreCorrupt > 0
+        ? rawStoreCorrupt
+        : 0;
+
+    let itemCorruptCount = 0;
     const validEvents: SystemHealthEventRecord[] = [];
     for (const rawItem of res.value) {
       const normalized = validateAndNormalizeEventRecord(
@@ -784,30 +802,45 @@ export class SystemHealthService implements OnModuleInit {
         evaluationNowMs,
       );
       if (!normalized) {
-        corruptCount += 1;
+        itemCorruptCount += 1;
       } else {
         validEvents.push(normalized);
       }
     }
 
+    const totalCorruptCount = storeCorruptRecordCount + itemCorruptCount;
     const degradedState: HistoryStoreState | null =
-      corruptCount > 0
-        ? 'INVALID_DATA'
-        : storeIntegrity !== 'OK'
-          ? storeIntegrity
-          : null;
+      storeIntegrity === 'CORRUPT_STATE'
+        ? 'CORRUPT_STATE'
+        : totalCorruptCount > 0
+          ? 'INVALID_DATA'
+          : storeIntegrity !== 'OK'
+            ? storeIntegrity
+            : null;
 
     if (degradedState !== null) {
-      // Preserve last known P1 AND keep any newly observed valid P1 from partial read.
-      const merged = [...validEvents];
+      // Preserve last known P1 AND never let a partial P2/INFO read with the same
+      // fingerprint downgrade or replace a proven OPEN P1 incident.
+      const mergedByFp = new Map<string, SystemHealthEventRecord>();
+      for (const item of validEvents) {
+        const existing = mergedByFp.get(item.fingerprint);
+        if (
+          !existing ||
+          PRIORITY_RANK[item.priority] < PRIORITY_RANK[existing.priority]
+        ) {
+          mergedByFp.set(item.fingerprint, item);
+        }
+      }
+
       const retainedP1Map = new Map<string, SystemHealthEventRecord>();
       for (const prevP1 of this.lastKnownOpenP1Events) {
         retainedP1Map.set(prevP1.fingerprint, prevP1);
-        if (!merged.some((e) => e.fingerprint === prevP1.fingerprint)) {
-          merged.push(prevP1);
+        const current = mergedByFp.get(prevP1.fingerprint);
+        if (!current || current.state !== 'OPEN' || current.priority !== 'P1') {
+          mergedByFp.set(prevP1.fingerprint, prevP1);
         }
       }
-      for (const item of validEvents) {
+      for (const item of mergedByFp.values()) {
         if (item.state === 'OPEN' && item.priority === 'P1') {
           retainedP1Map.set(item.fingerprint, item);
         }
@@ -815,7 +848,8 @@ export class SystemHealthService implements OnModuleInit {
       this.lastKnownOpenP1Events = Array.from(retainedP1Map.values());
       return {
         historyState: degradedState,
-        events: merged,
+        corruptRecordCount: totalCorruptCount,
+        events: Array.from(mergedByFp.values()),
       };
     }
 
@@ -824,6 +858,7 @@ export class SystemHealthService implements OnModuleInit {
     );
     return {
       historyState: 'OK',
+      corruptRecordCount: 0,
       events: validEvents,
     };
   }
@@ -839,7 +874,11 @@ export class SystemHealthService implements OnModuleInit {
     ]);
 
     const { entry: cacheEntry, cached } = snapshotFetch;
-    const { historyState, events: openEvents } = openEventsFetch;
+    const {
+      historyState,
+      corruptRecordCount,
+      events: openEvents,
+    } = openEventsFetch;
     const snapshot = cacheEntry.snapshot;
     const snapshotState = cacheEntry.sourceState;
 
@@ -923,17 +962,24 @@ export class SystemHealthService implements OnModuleInit {
     let finalPic = overall.pic;
     let finalFirstAction = overall.firstAction;
 
+    const hasHistoryDataQualityIssue =
+      historyState !== 'OK' || corruptRecordCount > 0;
+    const hasBackupDataQualityIssue =
+      totalInvalidBackupRecords > 0 ||
+      snapshot?.backup?.evidenceComplete !== true ||
+      backupResult.overallStatus === 'UNKNOWN' ||
+      backupResult.integrity.status === 'UNKNOWN';
+
     if (
       finalOverallStatus === 'HEALTHY' &&
-      (historyState !== 'OK' || totalInvalidBackupRecords > 0)
+      (hasHistoryDataQualityIssue || totalInvalidBackupRecords > 0)
     ) {
       finalOverallStatus = 'UNKNOWN';
       finalPriority = 'NONE';
       finalPic = 'IT Infrastructure';
-      finalReason =
-        historyState !== 'OK'
-          ? 'Penyimpanan riwayat kejadian gagal dibaca atau tidak valid.'
-          : 'Terdapat metadata backup yang tidak valid pada snapshot.';
+      finalReason = hasHistoryDataQualityIssue
+        ? 'Penyimpanan riwayat kejadian gagal dibaca atau tidak valid.'
+        : 'Terdapat metadata backup yang tidak valid pada snapshot.';
       finalFirstAction = 'Periksa integritas dan ketersediaan sumber data.';
     }
 
@@ -964,9 +1010,11 @@ export class SystemHealthService implements OnModuleInit {
         priority: 'P1',
         summary: backupResult.reason,
         sinceUtc:
-          backupResult.integrity.latestFailureAtUtc ??
-          backupResult.backupFailure.failedAtUtc ??
-          null,
+          backupResult.integrity.status === 'FAILED'
+            ? backupResult.integrity.latestFailureAtUtc
+            : backupResult.backupFailure.failureVisible
+              ? backupResult.backupFailure.failedAtUtc
+              : null,
         pic: backupResult.pic,
         firstAction: backupResult.firstAction,
         runbookRef: 'RUNBOOK-BKP-01',
@@ -982,7 +1030,10 @@ export class SystemHealthService implements OnModuleInit {
       };
     } else if (backupResult.overallStatus === 'WARNING') {
       let warningSinceUtc: string | null = null;
-      if (backupResult.backupFailure.failedAtUtc) {
+      if (
+        backupResult.backupFailure.failureVisible &&
+        backupResult.backupFailure.failedAtUtc
+      ) {
         warningSinceUtc = backupResult.backupFailure.failedAtUtc;
       } else if (
         backupResult.automaticSchedule.isOverdue &&
@@ -995,7 +1046,7 @@ export class SystemHealthService implements OnModuleInit {
         );
         if (parsedLatest.ok) {
           warningSinceUtc = new Date(
-            parsedLatest.ms + 6 * 60 * 60 * 1000,
+            parsedLatest.ms + RPO_POLICY_MS,
           ).toISOString();
         }
       }
@@ -1048,7 +1099,9 @@ export class SystemHealthService implements OnModuleInit {
     }
 
     const combinedSourceQuality =
-      snapshotState !== 'OK' || historyState !== 'OK'
+      snapshotState !== 'OK' ||
+      hasHistoryDataQualityIssue ||
+      hasBackupDataQualityIssue
         ? overall.dimensions.sourceQuality === 'UNKNOWN'
           ? 'UNKNOWN'
           : 'PARTIAL'
@@ -1068,6 +1121,8 @@ export class SystemHealthService implements OnModuleInit {
           overall: combinedSourceQuality,
           snapshotProvider: snapshotState,
           historyStore: historyState,
+          corruptRecordCount,
+          rejectedBackupRecordCount: totalInvalidBackupRecords,
           missingCriticalSourceIds: overall.missingCriticalSourceIds,
           sources: evaluatedSources.map((s) => ({
             sourceId: s.sourceId,

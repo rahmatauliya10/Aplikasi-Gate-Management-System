@@ -217,13 +217,34 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
   protected events: SystemHealthEventRecord[] = [];
   protected seriesMap = new Map<string, SystemHealthTrendSeriesRecord>();
   protected integrityState: HistoryStoreState = 'OK';
+  protected diskCorruptRecordCount = 0;
+  protected lastOpenEventsCorruptCount = 0;
 
   getIntegrityState(): HistoryStoreState {
+    return this.resolveIntegrityState(
+      this.lastOpenEventsCorruptCount + this.diskCorruptRecordCount,
+    );
+  }
+
+  getLastReadCorruptCount(): number {
+    return this.lastOpenEventsCorruptCount + this.diskCorruptRecordCount;
+  }
+
+  protected resolveIntegrityState(
+    totalCorruptCount: number,
+  ): HistoryStoreState {
+    if (this.integrityState === 'CORRUPT_STATE') {
+      return 'CORRUPT_STATE';
+    }
+    if (totalCorruptCount > 0) {
+      return 'INVALID_DATA';
+    }
     return this.integrityState;
   }
 
   seedEventsForIsolatedUse(records: SystemHealthEventRecord[]): void {
     this.events = Array.isArray(records) ? [...records] : [];
+    this.lastOpenEventsCorruptCount = 0;
   }
 
   seedSeriesForIsolatedUse(series: SystemHealthTrendSeriesRecord[]): void {
@@ -242,11 +263,12 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
   async getOpenEvents(
     evaluationNowMs: number,
   ): Promise<SystemHealthEventRecord[]> {
-    const { events } = deduplicateAndCapEvents(
+    const { events, capacityInfo } = deduplicateAndCapEvents(
       this.events,
       evaluationNowMs,
       this.retentionDays,
     );
+    this.lastOpenEventsCorruptCount = capacityInfo.corruptRecordCount;
     return events.filter((e) => e.state === 'OPEN');
   }
 
@@ -270,6 +292,8 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
       evaluationNowMs,
       this.retentionDays,
     );
+    const totalCorruptCount =
+      capacityInfo.corruptRecordCount + this.diskCorruptRecordCount;
 
     const filtered = events.filter((e) => {
       if (query.status !== 'ALL' && e.state !== query.status) return false;
@@ -285,11 +309,11 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
       items,
       totalItems,
       retentionDays: this.retentionDays,
-      integrityState:
-        capacityInfo.corruptRecordCount > 0
-          ? 'INVALID_DATA'
-          : this.integrityState,
-      capacityInfo,
+      integrityState: this.resolveIntegrityState(totalCorruptCount),
+      capacityInfo: {
+        ...capacityInfo,
+        corruptRecordCount: totalCorruptCount,
+      },
     };
   }
 

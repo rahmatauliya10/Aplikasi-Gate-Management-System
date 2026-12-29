@@ -2,6 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import {
   InMemorySystemHealthHistoryStore,
+  PRIORITY_RANK,
   deduplicateAndCapEvents,
 } from './system-health-history.store';
 import {
@@ -94,10 +95,16 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
     if (!normalized) return null;
 
     const existingOpen = this.events.find(
-      (e) => e.state === 'OPEN' && e.fingerprint === normalized.fingerprint,
+      (e) =>
+        e && e.state === 'OPEN' && e.fingerprint === normalized.fingerprint,
     );
+    const priorIntegrityState = this.integrityState;
+    const wasCorrupt =
+      priorIntegrityState === 'CORRUPT_STATE' ||
+      priorIntegrityState === 'INVALID_DATA' ||
+      this.diskCorruptRecordCount > 0;
 
-    const { events } = deduplicateAndCapEvents(
+    const { events, capacityInfo } = deduplicateAndCapEvents(
       [...this.events, normalized],
       evaluationNowMs,
       this.retentionDays,
@@ -122,8 +129,22 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
       recordedAtUtc: new Date(evaluationNowMs).toISOString(),
       event: persisted ?? normalized,
     });
-    this.writeAtomicSnapshot(this.events, evaluationNowMs);
-    this.integrityState = 'OK';
+
+    if (capacityInfo.corruptRecordCount > 0) {
+      this.diskCorruptRecordCount += capacityInfo.corruptRecordCount;
+    }
+
+    // Never allow a new event to silently declare history corruption recovered
+    // or overwrite corrupt on-disk snapshot evidence.
+    if (priorIntegrityState === 'CORRUPT_STATE') {
+      this.integrityState = 'CORRUPT_STATE';
+    } else if (wasCorrupt || capacityInfo.corruptRecordCount > 0) {
+      this.writeAtomicSnapshot(this.events, evaluationNowMs);
+      this.integrityState = 'INVALID_DATA';
+    } else {
+      this.writeAtomicSnapshot(this.events, evaluationNowMs);
+      this.integrityState = 'OK';
+    }
     return persisted ?? normalized;
   }
 
@@ -137,11 +158,13 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
 
     if (!hasState && !hasJournal) {
       this.events = [];
+      this.diskCorruptRecordCount = 0;
       this.integrityState = 'MISSING_STATE';
       return this.integrityState;
     }
 
     let stateCorrupt = false;
+    let corruptCount = 0;
     const recovered: SystemHealthEventRecord[] = [];
 
     if (hasState) {
@@ -155,6 +178,7 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
           !Array.isArray(parsed.events)
         ) {
           stateCorrupt = true;
+          corruptCount += 1;
         } else {
           for (const rawItem of parsed.events) {
             const valid = validateAndNormalizeEventRecord(
@@ -163,6 +187,7 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
             );
             if (!valid) {
               stateCorrupt = true;
+              corruptCount += 1;
             } else {
               recovered.push(valid);
             }
@@ -170,12 +195,41 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
         }
       } catch {
         stateCorrupt = true;
+        corruptCount += 1;
       }
     }
 
     // Replay journal entries (append-only) idempotently so OPEN -> RESOLVED stays CLOSED
     // and never re-opens after restart or repeated loadFromDisk() calls.
     const latestByFingerprint = new Map<string, SystemHealthEventRecord>();
+    const mergeOpenRecords = (
+      prev: SystemHealthEventRecord,
+      next: SystemHealthEventRecord,
+      keepFirst: string,
+    ): SystemHealthEventRecord => {
+      const prevWinsPriority =
+        PRIORITY_RANK[prev.priority] < PRIORITY_RANK[next.priority];
+      const winning = prevWinsPriority ? prev : next;
+      const latestMeasured =
+        (next.measuredAtUtc ?? '') >= (prev.measuredAtUtc ?? '') ? next : prev;
+      const latestDetected =
+        next.detectedAtUtc >= prev.detectedAtUtc
+          ? next.detectedAtUtc
+          : prev.detectedAtUtc;
+      return {
+        ...winning,
+        firstDetectedAtUtc: keepFirst,
+        incidentStartedAtUtc:
+          prev.incidentStartedAtUtc ?? next.incidentStartedAtUtc,
+        detectedAtUtc: latestDetected,
+        measuredAtUtc: latestMeasured.measuredAtUtc,
+        receivedAtUtc: latestMeasured.receivedAtUtc,
+        validUntilUtc: latestMeasured.validUntilUtc,
+        metricValue: latestMeasured.metricValue,
+        repeatCount: Math.max(prev.repeatCount, next.repeatCount),
+      };
+    };
+
     const applyTransition = (next: SystemHealthEventRecord): void => {
       const fp = next.fingerprint;
       const prev = latestByFingerprint.get(fp);
@@ -187,10 +241,14 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
       const nextFirst = next.firstDetectedAtUtc ?? next.detectedAtUtc;
       const keepFirst = prevFirst <= nextFirst ? prevFirst : nextFirst;
 
+      const bothOpen = prev.state === 'OPEN' && next.state === 'OPEN';
       if (next.detectedAtUtc > prev.detectedAtUtc) {
         if (prev.state === 'RESOLVED' && next.state === 'OPEN') {
           // New incident occurrence after a prior RESOLVED starts its own detection window.
           latestByFingerprint.set(fp, next);
+        } else if (bothOpen) {
+          // Preserve highest priority (e.g. P1 never downgraded by later P2/INFO).
+          latestByFingerprint.set(fp, mergeOpenRecords(prev, next, keepFirst));
         } else {
           latestByFingerprint.set(fp, {
             ...next,
@@ -201,8 +259,10 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
           });
         }
       } else if (next.detectedAtUtc === prev.detectedAtUtc) {
-        // Same timestamp tie-break: RESOLVED wins over OPEN so closed incidents never resurrect.
-        if (next.state === 'RESOLVED' || prev.state === 'OPEN') {
+        // Same timestamp tie-break: RESOLVED wins over OPEN; OPEN+OPEN keeps higher priority.
+        if (bothOpen) {
+          latestByFingerprint.set(fp, mergeOpenRecords(prev, next, keepFirst));
+        } else if (next.state === 'RESOLVED' || prev.state === 'OPEN') {
           latestByFingerprint.set(fp, {
             ...next,
             firstDetectedAtUtc: keepFirst,
@@ -236,25 +296,31 @@ export class FileSystemHealthHistoryStore extends InMemorySystemHealthHistorySto
                 applyTransition(valid);
               } else {
                 stateCorrupt = true;
+                corruptCount += 1;
               }
             } else {
               stateCorrupt = true;
+              corruptCount += 1;
             }
           } catch {
             stateCorrupt = true;
+            corruptCount += 1;
           }
         }
       } catch {
         stateCorrupt = true;
+        corruptCount += 1;
       }
     }
 
-    const { events } = deduplicateAndCapEvents(
+    const { events, capacityInfo } = deduplicateAndCapEvents(
       Array.from(latestByFingerprint.values()),
       evaluationNowMs,
       this.retentionDays,
     );
     this.events = events;
+    this.diskCorruptRecordCount =
+      corruptCount + capacityInfo.corruptRecordCount;
     this.integrityState = stateCorrupt ? 'CORRUPT_STATE' : 'OK';
     return this.integrityState;
   }

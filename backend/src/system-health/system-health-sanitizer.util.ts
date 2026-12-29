@@ -127,8 +127,8 @@ const SENSITIVE_TEXT_PATTERNS: RegExp[] = [
   /\b\d{1,3}(?:\.\d{1,3}){3}\b/,
   /\b[A-Z0-9_]{3,}=[^\s]+/,
   /\bat\s+[A-Za-z0-9_$.]+\s*\(/,
-  // Transaction numbers, plate numbers, and raw log/SQL fragments
-  /\b(?:TX|TRX|INV|DO|SJ|WB|GSP|GBB|GBJ)[-_]?\d{4,}[A-Z0-9-]*\b/i,
+  // Transaction numbers (including GMS-YYYYMMDD-XXXX), plate numbers, and raw log/SQL fragments
+  /(?:^|[^A-Za-z0-9])(?:TX|TRX|INV|DO|SJ|WB|GSP|GBB|GBJ|GMS)[-_]?\d{4,}[A-Za-z0-9-]*/i,
   /\b(?:nopol|no\.?\s*pol|plat)\b/i,
   /\b(?:SELECT|INSERT|UPDATE|DELETE)\s+.+\s+(?:FROM|INTO|SET)\b/i,
   /\b(?:TypeError|ReferenceError|SyntaxError|Error|Exception|WARN|DEBUG|ERROR)\s*[:[]/,
@@ -136,7 +136,7 @@ const SENSITIVE_TEXT_PATTERNS: RegExp[] = [
 ];
 
 const SENSITIVE_ID_PATTERN =
-  /^(?:TX|TRX|INV|DO|SJ|WB)[-_]?\d{4,}|(?:password|secret|token|bearer|jwt|apikey)/i;
+  /(?:^|[^A-Za-z0-9])(?:TX|TRX|INV|DO|SJ|WB|GSP|GBB|GBJ|GMS)[-_]?\d{4,}[A-Za-z0-9-]*|(?:password|secret|token|bearer|jwt|apikey)/i;
 
 export function isPlainObject(
   value: unknown,

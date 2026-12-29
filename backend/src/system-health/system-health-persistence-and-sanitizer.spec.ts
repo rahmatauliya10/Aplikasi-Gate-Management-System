@@ -1033,5 +1033,268 @@ describe('PR-2 Persistence, Capacity, Sanitizer & Trend Normalization', () => {
         droppedTrendPointsCount: 0,
       });
     });
+
+    it('Beeru final corrections #1, #2, #3: propagates corruptRecordCount, preserves CORRUPT_STATE/P1, and sanitizes GMS-YYYYMMDD-XXXX everywhere', async () => {
+      // #1: Real in-memory history store propagates corruptRecordCount via getOpenEvents + getLastReadCorruptCount
+      const mem = new InMemorySystemHealthHistoryStore();
+      mem.seedEventsForIsolatedUse([
+        makeEvent({ eventId: 'EVT-OK-1', fingerprint: 'fp:ok-1' }),
+        null as unknown as SystemHealthEventRecord,
+      ]);
+      await mem.getOpenEvents(EVAL_NOW_MS);
+      const evResult = await mem.getEvents(
+        { page: 1, limit: 20, status: 'ALL' },
+        EVAL_NOW_MS,
+      );
+      expect(evResult.integrityState).toBe('INVALID_DATA');
+      expect(mem.getIntegrityState()).toBe('INVALID_DATA');
+      expect(mem.getLastReadCorruptCount()).toBe(1);
+      expect(mem.getLastReadCorruptCount()).toBe(
+        evResult.capacityInfo.corruptRecordCount,
+      );
+
+      // #2: CORRUPT_STATE must NOT reset to OK when a new INFO event is recorded, and corrupt state file stays intact
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-sh-beeru-'));
+      try {
+        const statePath = path.join(dir, 'incidents-state.json');
+        const journalPath = path.join(dir, 'events-journal.jsonl');
+        fs.writeFileSync(statePath, '{corrupt-snapshot', 'utf8');
+        fs.writeFileSync(
+          journalPath,
+          [
+            JSON.stringify({
+              op: 'RECORD',
+              event: makeEvent({
+                eventId: 'EVT-P1-KEEP',
+                fingerprint: 'fp:p1-keep',
+                priority: 'P1',
+                state: 'OPEN',
+                reason: 'Integritas backup gagal.',
+                firstDetectedAtUtc: '2026-12-29T10:00:05.000Z',
+                incidentStartedAtUtc: '2026-12-29T10:00:00.000Z',
+                detectedAtUtc: '2026-12-29T10:00:05.000Z',
+              }),
+            }),
+            // Newer P2/INFO with the SAME fingerprint must NOT downgrade P1 during journal replay
+            JSON.stringify({
+              op: 'REPEAT',
+              event: makeEvent({
+                eventId: 'EVT-P2-SAMEFP',
+                fingerprint: 'fp:p1-keep',
+                priority: 'P2',
+                state: 'OPEN',
+                reason: 'Peringatan sekunder.',
+                firstDetectedAtUtc: '2026-12-29T10:00:12.000Z',
+                incidentStartedAtUtc: '2026-12-29T10:00:00.000Z',
+                detectedAtUtc: '2026-12-29T10:00:12.000Z',
+                repeatCount: 2,
+              }),
+            }),
+          ].join('\n') + '\n',
+          'utf8',
+        );
+
+        const store = new FileSystemHealthHistoryStore(dir);
+        expect(store.loadFromDisk(EVAL_NOW_MS)).toBe('CORRUPT_STATE');
+
+        const infoRecord = store.recordEvent(
+          makeEvent({
+            eventId: 'EVT-INFO-NEW',
+            fingerprint: 'fp:info-new',
+            priority: 'INFO',
+            state: 'OPEN',
+            reason: 'Catatan informasi baru.',
+            detectedAtUtc: '2026-12-29T12:15:00.000Z',
+          }),
+          EVAL_NOW_MS,
+        );
+        expect(infoRecord?.eventId).toBe('EVT-INFO-NEW');
+        expect(store.getIntegrityState()).toBe('CORRUPT_STATE');
+        expect(fs.readFileSync(statePath, 'utf8')).toBe('{corrupt-snapshot');
+
+        const afterEvents = await store.getOpenEvents(EVAL_NOW_MS);
+        const afterPaged = await store.getEvents(
+          { page: 1, limit: 20, status: 'ALL' },
+          EVAL_NOW_MS,
+        );
+        expect(store.getIntegrityState()).toBe('CORRUPT_STATE');
+        expect(afterPaged.integrityState).toBe('CORRUPT_STATE');
+        expect(
+          afterPaged.capacityInfo.corruptRecordCount,
+        ).toBeGreaterThanOrEqual(1);
+        expect(store.getLastReadCorruptCount()).toBeGreaterThanOrEqual(1);
+        const keptP1 = afterEvents.find((e) => e.fingerprint === 'fp:p1-keep');
+        expect(keptP1?.priority).toBe('P1');
+        expect(keptP1?.firstDetectedAtUtc).toBe('2026-12-29T10:00:05.000Z');
+        expect(keptP1?.repeatCount).toBe(2);
+
+        // Reload after restart must stay CORRUPT_STATE and still keep P1
+        const reloaded = new FileSystemHealthHistoryStore(dir);
+        expect(reloaded.loadFromDisk(EVAL_NOW_MS)).toBe('CORRUPT_STATE');
+        const reloadedOpen = await reloaded.getOpenEvents(EVAL_NOW_MS);
+        expect(
+          reloadedOpen.find((e) => e.fingerprint === 'fp:p1-keep')?.priority,
+        ).toBe('P1');
+
+        // Same-timestamp OPEN P1 + OPEN P2 replay keeps P1 priority
+        const tieDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-sh-tie-'));
+        try {
+          fs.writeFileSync(
+            path.join(tieDir, 'events-journal.jsonl'),
+            [
+              JSON.stringify({
+                op: 'RECORD',
+                event: makeEvent({
+                  eventId: 'EVT-TIE-P1',
+                  fingerprint: 'fp:tie-p1',
+                  priority: 'P1',
+                  state: 'OPEN',
+                  detectedAtUtc: '2026-12-29T11:00:00.000Z',
+                }),
+              }),
+              JSON.stringify({
+                op: 'REPEAT',
+                event: makeEvent({
+                  eventId: 'EVT-TIE-P2',
+                  fingerprint: 'fp:tie-p1',
+                  priority: 'P2',
+                  state: 'OPEN',
+                  detectedAtUtc: '2026-12-29T11:00:00.000Z',
+                }),
+              }),
+            ].join('\n') + '\n',
+          );
+          const tieStore = new FileSystemHealthHistoryStore(tieDir);
+          expect(tieStore.loadFromDisk(EVAL_NOW_MS)).toBe('OK');
+          const tieOpen = await tieStore.getOpenEvents(EVAL_NOW_MS);
+          expect(tieOpen[0]?.priority).toBe('P1');
+        } finally {
+          fs.rmSync(tieDir, { recursive: true, force: true });
+        }
+
+        // Corrupt record dropped during recordEvent on previously OK store marks INVALID_DATA
+        const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'gms-sh-beeru2-'));
+        try {
+          const sInv = new FileSystemHealthHistoryStore(dir2);
+          sInv.seedEventsForIsolatedUse([
+            null as unknown as SystemHealthEventRecord,
+          ]);
+          sInv.recordEvent(
+            makeEvent({
+              eventId: 'EVT-AFTER-BAD',
+              fingerprint: 'fp:after-bad',
+              priority: 'INFO',
+            }),
+            EVAL_NOW_MS,
+          );
+          expect(sInv.getIntegrityState()).toBe('INVALID_DATA');
+          await sInv.getOpenEvents(EVAL_NOW_MS);
+          expect(sInv.getIntegrityState()).toBe('INVALID_DATA');
+          expect(sInv.getLastReadCorruptCount()).toBeGreaterThanOrEqual(1);
+        } finally {
+          fs.rmSync(dir2, { recursive: true, force: true });
+        }
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+
+      // #3: Strict sanitization of GMS-YYYYMMDD-XXXX transaction format without false positives
+      expect(isSensitiveText('Gagal transaksi GMS-20261229-0001')).toBe(true);
+      expect(isSensitiveText('Kode GMS-20261229-A1B2 bermasalah')).toBe(true);
+      expect(isSensitiveText('Ref gms_20261229_9999 gagal')).toBe(true);
+      expect(isSensitiveText('GMS v6.1.0 berjalan normal')).toBe(false);
+      expect(isSensitiveText('Arsip gms-backup-2026-12-29 tersedia')).toBe(
+        false,
+      );
+      expect(sanitizeIdentifier('GMS-20261229-0001', null)).toBeNull();
+      expect(sanitizeIdentifier('evt-GMS-20261229-0001', null)).toBeNull();
+      expect(sanitizeIdentifier('fp:GMS-20261229-0001', null)).toBeNull();
+      expect(sanitizeIdentifier('bkp_GMS-20261229-0001', null)).toBeNull();
+      expect(sanitizeIdentifier('gms-backup-2026-12-29', null)).toBe(
+        'gms-backup-2026-12-29',
+      );
+
+      const sanitizedEv = validateAndNormalizeEventRecord(
+        makeEvent({
+          eventId: 'EVT-SAFE-GMS',
+          reason: 'Gagal memproses GMS-20261229-0001 pada API',
+          firstAction: 'Periksa GMS-20261229-0002 segera',
+        }),
+        EVAL_NOW_MS,
+      );
+      expect(sanitizedEv).not.toBeNull();
+      expect(JSON.stringify(sanitizedEv)).not.toContain('GMS-20261229-0001');
+      expect(JSON.stringify(sanitizedEv)).not.toContain('GMS-20261229-0002');
+      expect(
+        validateAndNormalizeEventRecord(
+          makeEvent({ eventId: 'evt-GMS-20261229-0003' }),
+          EVAL_NOW_MS,
+        ),
+      ).toBeNull();
+
+      const sanitizedSeries = validateAndNormalizeTrendSeries(
+        {
+          logicalId: 'api-latency-p95',
+          label: 'Latensi GMS-20261229-0004',
+          unit: 'ms',
+          sourceId: 'app-telemetry',
+          points: [
+            {
+              measuredAtUtc: '2026-12-29T12:10:00.000Z',
+              value: 42,
+              trafficState: 'ACTIVE',
+              sampleCount: 10,
+              note: 'Lonjakan karena GMS-20261229-0005',
+            },
+          ],
+        },
+        EVAL_NOW_MS,
+      );
+      expect(sanitizedSeries.series?.label).toBe('api-latency-p95');
+      expect(JSON.stringify(sanitizedSeries.series)).not.toContain(
+        'GMS-20261229-0004',
+      );
+      expect(JSON.stringify(sanitizedSeries.series)).not.toContain(
+        'GMS-20261229-0005',
+      );
+      expect(
+        validateAndNormalizeTrendSeries(
+          {
+            logicalId: 'srv-GMS-20261229-0006',
+            label: 'Bad',
+            unit: 'ms',
+            sourceId: 'app-telemetry',
+            points: [],
+          },
+          EVAL_NOW_MS,
+        ).series,
+      ).toBeNull();
+
+      const bkpSan = sanitizeBackupArray(
+        [
+          {
+            backupId: 'bkp-GMS-20261229-0007',
+            backupType: 'AUTOMATIC_6HR',
+            createdAt: '2026-12-29T11:00:00.000Z',
+            localStatus: 'VERIFIED',
+            checksumValid: true,
+            hmacValid: true,
+          },
+          {
+            backupId: 'gms-backup-2026-12-29',
+            backupType: 'AUTOMATIC_6HR',
+            createdAt: '2026-12-29T11:00:00.000Z',
+            localStatus: 'VERIFIED',
+            checksumValid: true,
+            hmacValid: true,
+            hmacScope: 'scope terkait GMS-20261229-0008',
+          },
+        ],
+        EVAL_NOW_MS,
+      );
+      expect(bkpSan.invalidRecordCount).toBe(1);
+      expect(JSON.stringify(bkpSan.backups)).not.toContain('GMS-20261229-0007');
+      expect(JSON.stringify(bkpSan.backups)).not.toContain('GMS-20261229-0008');
+    });
   });
 });

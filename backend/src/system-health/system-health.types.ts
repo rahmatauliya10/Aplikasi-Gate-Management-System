@@ -137,6 +137,7 @@ export interface SystemHealthHistoryCapacityInfo {
 
 export interface SystemHealthHistoryStore {
   getIntegrityState?(): HistoryStoreState;
+  getLastReadCorruptCount?(): number;
   loadFromDisk?(evaluationNowMs: number): HistoryStoreState;
   getOpenEvents(evaluationNowMs: number): Promise<SystemHealthEventRecord[]>;
   getEvents(

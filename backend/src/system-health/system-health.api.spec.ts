@@ -939,6 +939,7 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
           incidentStartedAtUtc: new Date(
             currentClockMs - 120_000,
           ).toISOString(),
+          firstDetectedAtUtc: new Date(currentClockMs - 60_000).toISOString(),
           detectedAtUtc: new Date(currentClockMs - 60_000).toISOString(),
           acknowledgedAtUtc: new Date(currentClockMs - 30_000).toISOString(),
         }),
@@ -1468,6 +1469,327 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
     expect(serialized).not.toContain('TX-20261229-999');
     expect(serialized).not.toContain('SELECT * FROM');
     expect(serialized).not.toContain('TypeError:');
+  }, 30_000);
+
+  it('Beeru final corrections #1-#6: end-to-end verification with real history store, P1 protection, GMS tx sanitization, overdue timing, detection delay, and dataQuality', async () => {
+    const adminToken = signToken('user-admin');
+
+    // #1 + #6: Real in-memory history store consistency between /events and /summary
+    currentClockMs += 31_000;
+    historyStore.seedEventsForIsolatedUse([
+      makeEvent({ eventId: 'EVT-VALID-1', fingerprint: 'fp:valid-1' }),
+      null as unknown as SystemHealthEventRecord,
+    ]);
+    readSnapshotMock.mockResolvedValueOnce(makeHealthySnapshot(currentClockMs));
+    const [evCorruptRes, sumCorruptRes] = await Promise.all([
+      request(app.getHttpServer())
+        .get('/api/admin/system-health/events')
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    expect(evCorruptRes.body.meta.sourceState).toBe('INVALID_DATA');
+    expect(sumCorruptRes.body.meta.historyState).toBe('INVALID_DATA');
+    expect(sumCorruptRes.body.meta.dataQuality.corruptRecordCount).toBe(1);
+    expect(sumCorruptRes.body.meta.dataQuality.overall).not.toBe('HEALTHY');
+    expect(sumCorruptRes.body.data.overallStatus).not.toBe('HEALTHY');
+
+    // #2: Partial corrupt read producing P2 with SAME fingerprint MUST NOT downgrade known P1
+    historyStore.seedEventsForIsolatedUse([
+      makeEvent({
+        eventId: 'EVT-P1-ORIGIN',
+        fingerprint: 'fp:same-fp-p1',
+        priority: 'P1',
+        state: 'OPEN',
+        reason: 'Gangguan kritis awal.',
+        firstDetectedAtUtc: new Date(currentClockMs - 120_000).toISOString(),
+        incidentStartedAtUtc: new Date(currentClockMs - 125_000).toISOString(),
+        detectedAtUtc: new Date(currentClockMs - 120_000).toISOString(),
+      }),
+    ]);
+    currentClockMs += 31_000;
+    readSnapshotMock.mockResolvedValueOnce(makeHealthySnapshot(currentClockMs));
+    const sumP1Establish = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(sumP1Establish.body.data.overallStatus).toBe('CRITICAL');
+    expect(sumP1Establish.body.data.priority).toBe('P1');
+
+    currentClockMs += 31_000;
+    readSnapshotMock.mockResolvedValueOnce(makeHealthySnapshot(currentClockMs));
+    jest.spyOn(historyStore, 'getOpenEvents').mockResolvedValueOnce([
+      null as unknown as SystemHealthEventRecord,
+      makeEvent({
+        eventId: 'EVT-P2-DOWNGRADE',
+        fingerprint: 'fp:same-fp-p1',
+        priority: 'P2',
+        state: 'OPEN',
+        reason: 'Pembacaan parsial menghasilkan P2.',
+        detectedAtUtc: new Date(currentClockMs - 10_000).toISOString(),
+      }),
+    ]);
+    const sumP1Preserved = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(sumP1Preserved.body.meta.historyState).toBe('INVALID_DATA');
+    expect(sumP1Preserved.body.meta.dataQuality.overall).not.toBe('HEALTHY');
+    expect(sumP1Preserved.body.data.overallStatus).toBe('CRITICAL');
+    expect(sumP1Preserved.body.data.priority).toBe('P1');
+    expect(sumP1Preserved.body.data.topImpact.priority).toBe('P1');
+
+    // Partial corrupt read returning P2 before P1 with same fingerprint keeps P1
+    currentClockMs += 31_000;
+    readSnapshotMock.mockResolvedValueOnce(makeHealthySnapshot(currentClockMs));
+    jest.spyOn(historyStore, 'getOpenEvents').mockResolvedValueOnce([
+      null as unknown as SystemHealthEventRecord,
+      makeEvent({
+        eventId: 'EVT-P2-FIRST',
+        fingerprint: 'fp:dup-order',
+        priority: 'P2',
+        state: 'OPEN',
+        reason: 'Peringatan.',
+      }),
+      makeEvent({
+        eventId: 'EVT-P1-SECOND',
+        fingerprint: 'fp:dup-order',
+        priority: 'P1',
+        state: 'OPEN',
+        reason: 'Kritis setelah P2.',
+      }),
+    ]);
+    const sumDupOrder = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(sumDupOrder.body.data.overallStatus).toBe('CRITICAL');
+    expect(sumDupOrder.body.data.priority).toBe('P1');
+
+    // #3: GMS-YYYYMMDD-XXXX must never leak through /summary, /events, or /trends
+    currentClockMs += 31_000;
+    const snapGmsLeak = makeHealthySnapshot(currentClockMs);
+    snapGmsLeak.oneShotJobs = [
+      {
+        logicalId: 'job-GMS-20261229-0001',
+        status: 'COMPLETED',
+        exitCode: 0,
+        expectedOneShot: true,
+      },
+    ];
+    snapGmsLeak.backup.backups.push({
+      backupId: 'bkp-GMS-20261229-0002',
+      backupType: 'AUTOMATIC_6HR',
+      createdAt: new Date(currentClockMs - 30 * 60 * 1000).toISOString(),
+      localStatus: 'VERIFIED',
+      checksumValid: true,
+      hmacValid: true,
+      hmacScope: 'scope GMS-20261229-0003',
+    });
+    snapGmsLeak.backup.backups[0].hmacScope = 'hmac GMS-20261229-0004';
+    readSnapshotMock.mockResolvedValueOnce(snapGmsLeak);
+    historyStore.seedEventsForIsolatedUse([
+      makeEvent({
+        eventId: 'EVT-GMS-CLEAN',
+        fingerprint: 'fp:gms-clean',
+        reason: 'Kesalahan GMS-20261229-0005',
+        firstAction: 'Tinjau GMS-20261229-0006',
+      }),
+    ]);
+    historyStore.seedSeriesForIsolatedUse([
+      {
+        logicalId: 'api-latency-p95',
+        label: 'Latensi GMS-20261229-0007',
+        unit: 'ms',
+        sourceId: 'app-telemetry',
+        points: [
+          {
+            measuredAtUtc: new Date(currentClockMs - 60_000).toISOString(),
+            value: 55,
+            trafficState: 'ACTIVE',
+            sampleCount: 12,
+            note: 'Lonjakan GMS-20261229-0008',
+          },
+        ],
+      },
+    ]);
+    const [sumGmsRes, evGmsRes, trGmsRes] = await Promise.all([
+      request(app.getHttpServer())
+        .get('/api/admin/system-health/summary')
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app.getHttpServer())
+        .get('/api/admin/system-health/events')
+        .set('Authorization', `Bearer ${adminToken}`),
+      request(app.getHttpServer())
+        .get('/api/admin/system-health/trends?range=24h')
+        .set('Authorization', `Bearer ${adminToken}`),
+    ]);
+    const gmsPattern = /GMS-20261229-000[1-8]/i;
+    expect(JSON.stringify(sumGmsRes.body)).not.toMatch(gmsPattern);
+    expect(JSON.stringify(evGmsRes.body)).not.toMatch(gmsPattern);
+    expect(JSON.stringify(trGmsRes.body)).not.toMatch(gmsPattern);
+
+    // #4: Backup overdue exact scenario (old failed 11:20 WIB, auto OK 13:08 WIB, manual OK 19:03 WIB, eval 19:20 WIB)
+    historyStore.seedEventsForIsolatedUse([]);
+    currentClockMs = Date.parse('2026-12-29T12:20:00.000Z');
+    const snapBeeruOverdue = makeHealthySnapshot(currentClockMs);
+    snapBeeruOverdue.backup = {
+      evidenceComplete: true,
+      backups: [
+        {
+          backupId: 'bkp-old-fail-1120',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: '2026-12-29T04:20:00.000Z',
+          localStatus: 'FAILED',
+          checksumValid: null,
+          hmacValid: null,
+        },
+        {
+          backupId: 'bkp-auto-ok-1308',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: '2026-12-29T06:08:00.000Z',
+          localStatus: 'VERIFIED',
+          checksumValid: true,
+          hmacValid: true,
+        },
+        {
+          backupId: 'bkp-manual-ok-1903',
+          backupType: 'MANUAL_EXPLICIT',
+          createdAt: '2026-12-29T12:03:00.000Z',
+          localStatus: 'VERIFIED',
+          checksumValid: true,
+          hmacValid: true,
+        },
+      ],
+      independentCopyProof: null,
+    };
+    readSnapshotMock.mockResolvedValueOnce(snapBeeruOverdue);
+    const resBeeruOverdue = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    const dp = resBeeruOverdue.body.data.dimensions.dataProtection;
+    expect(dp.automaticSchedule.isOverdue).toBe(true);
+    expect(dp.automaticSchedule.overdueMs).toBe(12 * 60 * 1000);
+    expect(dp.latestValidLocalPoint.ageMs).toBe(17 * 60 * 1000);
+    expect(resBeeruOverdue.body.data.priority).toBe('P2');
+    expect(resBeeruOverdue.body.data.topImpact.priority).toBe('P2');
+    expect(resBeeruOverdue.body.data.topImpact.sinceUtc).toBe(
+      '2026-12-29T12:08:00.000Z',
+    );
+    expect(resBeeruOverdue.body.data.topImpact.runbookRef).toBe(
+      'RUNBOOK-BKP-AUTO-01',
+    );
+
+    // #5: Recurring incident uses firstDetectedAtUtc for detectionDelaySec (10:00:00 -> 10:00:05 -> repeat 10:00:12 => 5s)
+    historyStore.seedEventsForIsolatedUse([
+      makeEvent({
+        eventId: 'EVT-REPEAT-DELAY',
+        fingerprint: 'fp:repeat-delay',
+        incidentStartedAtUtc: '2026-12-29T10:00:00.000Z',
+        firstDetectedAtUtc: '2026-12-29T10:00:05.000Z',
+        detectedAtUtc: '2026-12-29T10:00:12.000Z',
+        repeatCount: 3,
+      }),
+    ]);
+    const resDelay = await request(app.getHttpServer())
+      .get('/api/admin/system-health/events')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resDelay.body.data.items[0].detectionDelaySec).toMatchObject({
+      known: true,
+      value: 5,
+      unit: 'seconds',
+    });
+
+    // #6: Incomplete backup evidence and rejected backup metadata MUST degrade meta.dataQuality.overall
+    historyStore.seedEventsForIsolatedUse([]);
+    currentClockMs += 31_000;
+    const snapIncomplete = makeHealthySnapshot(currentClockMs);
+    snapIncomplete.backup.evidenceComplete = false;
+    readSnapshotMock.mockResolvedValueOnce(snapIncomplete);
+    const resIncomplete = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resIncomplete.body.meta.dataQuality.overall).not.toBe('HEALTHY');
+
+    currentClockMs += 31_000;
+    const snapRejected = makeHealthySnapshot(currentClockMs);
+    snapRejected.backup.backups.push({
+      backupId: '',
+      backupType: 'AUTOMATIC_6HR',
+      createdAt: 'not-a-timestamp',
+      localStatus: 'VERIFIED',
+      checksumValid: true,
+      hmacValid: true,
+    });
+    readSnapshotMock.mockResolvedValueOnce(snapRejected);
+    const resRejected = await request(app.getHttpServer())
+      .get('/api/admin/system-health/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+    expect(resRejected.body.meta.dataQuality.overall).not.toBe('HEALTHY');
+    expect(
+      resRejected.body.meta.dataQuality.rejectedBackupRecordCount,
+    ).toBeGreaterThanOrEqual(1);
+
+    // #2 via real FileSystemHealthHistoryStore + module DI: CORRUPT_STATE receiving INFO preserves P1 & CORRUPT_STATE
+    await app.close();
+    const corruptFsDir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'gms-sh-beeru-corrupt-'),
+    );
+    try {
+      const statePath = path.join(corruptFsDir, 'incidents-state.json');
+      const journalPath = path.join(corruptFsDir, 'events-journal.jsonl');
+      fs.writeFileSync(statePath, '{broken-json', 'utf8');
+      fs.writeFileSync(
+        journalPath,
+        JSON.stringify({
+          op: 'RECORD',
+          event: makeEvent({
+            eventId: 'EVT-FS-P1',
+            fingerprint: 'fp:fs-p1',
+            priority: 'P1',
+            state: 'OPEN',
+            reason: 'Gangguan P1 pada riwayat korup.',
+          }),
+        }) + '\n',
+        'utf8',
+      );
+      process.env.SYSTEM_HEALTH_HISTORY_DIR = corruptFsDir;
+      app = await buildTestApp({ useModuleHistoryStore: true });
+      const fsStore = app.get<FileSystemHealthHistoryStore>(
+        SYSTEM_HEALTH_HISTORY_STORE,
+      );
+      fsStore.recordEvent(
+        makeEvent({
+          eventId: 'EVT-FS-INFO',
+          fingerprint: 'fp:fs-info',
+          priority: 'INFO',
+          state: 'OPEN',
+          reason: 'Event informasi setelah korup.',
+        }),
+        currentClockMs,
+      );
+      readSnapshotMock.mockResolvedValueOnce(
+        makeHealthySnapshot(currentClockMs),
+      );
+      const [resFsCorrupt, resFsEvents] = await Promise.all([
+        request(app.getHttpServer())
+          .get('/api/admin/system-health/summary')
+          .set('Authorization', `Bearer ${adminToken}`),
+        request(app.getHttpServer())
+          .get('/api/admin/system-health/events')
+          .set('Authorization', `Bearer ${adminToken}`),
+      ]);
+      expect(resFsEvents.body.meta.sourceState).toBe('CORRUPT_STATE');
+      expect(resFsCorrupt.body.meta.historyState).toBe('CORRUPT_STATE');
+      expect(
+        resFsCorrupt.body.meta.dataQuality.corruptRecordCount,
+      ).toBeGreaterThanOrEqual(1);
+      expect(resFsCorrupt.body.meta.dataQuality.overall).not.toBe('HEALTHY');
+      expect(resFsCorrupt.body.data.overallStatus).toBe('CRITICAL');
+      expect(resFsCorrupt.body.data.priority).toBe('P1');
+      expect(fs.readFileSync(statePath, 'utf8')).toBe('{broken-json');
+    } finally {
+      delete process.env.SYSTEM_HEALTH_HISTORY_DIR;
+      fs.rmSync(corruptFsDir, { recursive: true, force: true });
+    }
   }, 30_000);
 });
 
