@@ -11,6 +11,11 @@ const settingsService = {
     return response.data
   },
 
+  async getSystemHealthSummary() {
+    const response = await api.get('/admin/system-health/summary')
+    return response.data
+  },
+
   async triggerBackup(type = 'MANUAL_EXPLICIT') {
     const response = await api.post('/settings/database/trigger', { type })
     return response.data

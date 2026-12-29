@@ -351,6 +351,7 @@ Dokumentasi teknis dan pengembangan tersedia pada folder [docs/](docs/).
 | Historical Release Matrix | [docs/HISTORICAL_RELEASE_MATRIX.md](docs/HISTORICAL_RELEASE_MATRIX.md) — Exact commit, migrasi & bukti workflow |
 | Changelog | [CHANGELOG.md](CHANGELOG.md) — Kronologi perubahan per milestone |
 | Semantic Versioning Policy | [docs/SEMANTIC_VERSIONING_POLICY.md](docs/SEMANTIC_VERSIONING_POLICY.md) — Standar penomoran versi & tag historis |
+| System Health Monitoring (v6.1.0) | [docs/SYSTEM_HEALTH_MONITORING_V6_1.md](docs/SYSTEM_HEALTH_MONITORING_V6_1.md) — Feature flag, makna status backup, & keterbatasan sumber data |
 
 Dokumen khusus operator yang mengandung informasi internal server disimpan secara terpisah dengan akses terbatas.
 
@@ -367,7 +368,7 @@ Dokumen khusus operator yang mengandung informasi internal server disimpan secar
 | Branch and tag protection | Enabled |
 | Golden Baseline release | Pending publication |
 | Physical recovery archive | Pending acceptance |
-| Centralized monitoring and alerting | Planned |
+| Centralized monitoring and alerting | In Review (v6.1.0 PR-1–PR-3, `SYSTEM_HEALTH_ENABLED=false`) |
 | Independent offsite backup | Planned |
 | Full disaster recovery verification | Planned |
 | Continuous business improvements | Ongoing |

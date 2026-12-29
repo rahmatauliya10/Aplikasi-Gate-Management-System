@@ -6,7 +6,7 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
-## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 & PR-2 In Review)*
+## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3 Implemented)*
 
 Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN` di balik feature flag `SYSTEM_HEALTH_ENABLED=false` (default nonaktif), tanpa perubahan skema database/migrasi, workflow bisnis, scheduler backup, maupun konfigurasi production:
 
@@ -21,7 +21,14 @@ Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN
     4. Ketepatan `topImpact.sinceUtc` untuk backup overdue (menggunakan batas akhir RPO `19:08 WIB` saat backup gagal `11:20 WIB` sudah tidak aktif).
     5. Perhitungan `detectionDelaySec` insiden berulang menggunakan `firstDetectedAtUtc`.
     6. Penurunan `meta.dataQuality.overall` saat terdapat metadata backup ditolak, riwayat korup, atau bukti backup tidak lengkap.
-- **Catatan status:** Belum di-merge ke `master`; menunggu *independent review* Beeru. PR-3 belum dimulai.
+- **PR-3 — Honest Backup Status & Monitoring Visibility UI (`frontend/src/components/DatabaseBackupModal.vue`, `frontend/src/utils/backupStatus.js`, `frontend/src/services/settingsService.js`):**
+  - Menghapus fallback palsu `PROTECTED`, `VERIFIED`, dan umur backup `0` sebelum API selesai; menambahkan loading state, error state dengan tombol *Coba Lagi*, proteksi *stale out-of-order response*, serta pembersihan state sensitif saat modal ditutup atau logout.
+  - Memperbaiki evaluasi umur backup (`0` = `0.0 jam / Baru saja`, `null`/`undefined` = `Belum diketahui`, `NaN`/`Infinity`/negatif = `Data tidak valid`) dan menampilkan seluruh timestamp dalam WIB (`Asia/Jakarta`, 24 jam).
+  - Menstandarkan badge warna/ikon/teks untuk `VERIFIED`, `FAILED`, `PENDING`, `NONE`, `UNKNOWN`, `STALE`, `HEALTHY`, `WARNING`, `ACTION_REQUIRED`, dan `CRITICAL` (tanpa badge hijau palsu).
+  - Memisahkan informasi RPO resmi 6 jam (*target interval 6 jam*), umur backup otomatis (tidak pernah diturunkan dari `lastBackupAgeHours` legacy), titik pemulihan lokal terbaru, status lokal, status NAS (tidak otomatis dianggap independen), verifikasi integritas, status salinan independen, hasil uji restore (*usulan RTO 30 menit belum disetujui IT*), dan kapasitas penyimpanan.
+  - Mengintegrasikan pembacaan *read-only* `GET /api/admin/system-health/summary` (dimensi `dataProtection`) secara aman di balik feature flag `SYSTEM_HEALTH_ENABLED=false`, sambil menjaga fungsi existing *Backup Now*, *Download*, *Upload*, *Restore*, checksum, password confirmation, dan safety checklist tetap utuh.
+  - Menyesuaikan pesan hasil backup manual sesuai status aktual lokal & NAS serta menambahkan 15 test case Vitest/Vue Test Utils mencakup 20 skenario wajib.
+- **Catatan status:** Belum di-merge ke `master`; produksi tetap **NO-GO**. Menunggu *independent review* Beeru untuk PR-3 sebelum memulai PR-4.
 
 ---
 
