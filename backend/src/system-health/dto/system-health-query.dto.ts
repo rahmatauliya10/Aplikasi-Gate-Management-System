@@ -15,6 +15,12 @@ export const ALLOWED_EVENT_PRIORITY_FILTERS = ['P1', 'P2', 'INFO'] as const;
 export type EventPriorityFilter =
   (typeof ALLOWED_EVENT_PRIORITY_FILTERS)[number];
 
+/**
+ * Empty DTO used on GET /summary so the global ValidationPipe
+ * (`whitelist: true, forbidNonWhitelisted: true`) rejects any unknown query parameter with HTTP 400.
+ */
+export class SystemHealthSummaryQueryDto {}
+
 export class SystemHealthTrendsQueryDto {
   @IsOptional()
   @IsIn(ALLOWED_TREND_RANGES)

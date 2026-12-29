@@ -29,8 +29,19 @@ export const SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES = [
 export const SYSTEM_HEALTH_DEFAULT_CACHE_TTL_MS = 30_000;
 export const SYSTEM_HEALTH_DEFAULT_SOURCE_TIMEOUT_MS = 1_500;
 export const SYSTEM_HEALTH_DEFAULT_RETENTION_DAYS = 90;
-export const SYSTEM_HEALTH_MAX_EVENTS = 500;
+export const SYSTEM_HEALTH_MAX_OPEN_EVENTS = 500;
+export const SYSTEM_HEALTH_MAX_RESOLVED_EVENTS = 500;
+export const SYSTEM_HEALTH_MAX_TREND_SERIES = 32;
 export const SYSTEM_HEALTH_MAX_TREND_POINTS_PER_SERIES = 1_000;
+export const SYSTEM_HEALTH_MAX_TOTAL_TREND_POINTS = 10_000;
+
+export type HistoryStoreState =
+  | 'OK'
+  | 'MISSING_STATE'
+  | 'CORRUPT_STATE'
+  | 'INVALID_DATA'
+  | 'TIMEOUT'
+  | 'ERROR';
 
 export interface SystemHealthReleaseInput {
   activePointerSha?: string | null;
@@ -58,6 +69,7 @@ export interface SystemHealthSnapshot {
   } | null;
   maintenanceActive?: boolean;
   backup?: BackupMonitoringInput | null;
+  backupInvalidRecordCount?: number;
   release?: SystemHealthReleaseInput | null;
 }
 
@@ -71,8 +83,11 @@ export interface SystemHealthTrendPointRecord {
   validUntilUtc?: string | null;
   value: number | null;
   trafficState?: 'ACTIVE' | 'NO_TRAFFIC' | 'UNKNOWN';
+  isProbe?: boolean;
+  sequence?: number;
   sampleCount?: number | null;
   note?: string | null;
+  noteCode?: string | null;
 }
 
 export interface SystemHealthTrendSeriesRecord {
@@ -92,7 +107,9 @@ export interface SystemHealthEventRecord {
   state: 'OPEN' | 'RESOLVED';
   metricValue: number | null;
   unit: string;
-  reason: string;
+  reason?: string;
+  reasonCode?: string | null;
+  firstDetectedAtUtc?: string;
   incidentStartedAtUtc: string | null;
   detectedAtUtc: string;
   measuredAtUtc: string | null;
@@ -102,7 +119,19 @@ export interface SystemHealthEventRecord {
   repeatCount: number;
   pic: string;
   firstAction: string;
-  runbookRef: string;
+  runbookRef: string | null;
+}
+
+export interface SystemHealthHistoryCapacityInfo {
+  openCount: number;
+  resolvedCount: number;
+  droppedResolvedCount: number;
+  capacityOverflow: boolean;
+  corruptRecordCount: number;
+  trendSeriesCount?: number;
+  totalTrendPoints?: number;
+  droppedTrendSeriesCount?: number;
+  droppedTrendPointsCount?: number;
 }
 
 export interface SystemHealthHistoryStore {
@@ -119,6 +148,8 @@ export interface SystemHealthHistoryStore {
     items: SystemHealthEventRecord[];
     totalItems: number;
     retentionDays: number;
+    integrityState?: HistoryStoreState;
+    capacityInfo?: SystemHealthHistoryCapacityInfo;
   }>;
   getTrends(
     range: TrendRange,
@@ -128,5 +159,7 @@ export interface SystemHealthHistoryStore {
     availableFromUtc: string | null;
     availableToUtc: string | null;
     retentionDays: number;
+    integrityState?: HistoryStoreState;
+    capacityInfo?: SystemHealthHistoryCapacityInfo;
   }>;
 }

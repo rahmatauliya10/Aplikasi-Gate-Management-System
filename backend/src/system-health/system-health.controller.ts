@@ -12,6 +12,7 @@ import { Roles } from '../common/decorators/roles.decorator';
 import { SystemHealthService } from './system-health.service';
 import {
   SystemHealthEventsQueryDto,
+  SystemHealthSummaryQueryDto,
   SystemHealthTrendsQueryDto,
 } from './dto/system-health-query.dto';
 
@@ -35,10 +36,12 @@ export class SystemHealthController {
     summary: 'Get read-only system health summary (Admin only)',
   })
   @ApiResponse({ status: 200, description: 'System health summary retrieved' })
+  @ApiResponse({ status: 400, description: 'Unexpected query parameter' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden - requires ADMIN role' })
   @ApiResponse({ status: 404, description: 'Feature flag disabled' })
-  getSummary() {
+  @ApiResponse({ status: 429, description: 'Too many requests' })
+  getSummary(@Query() _query: SystemHealthSummaryQueryDto) {
     return this.systemHealthService.getSummary();
   }
 
@@ -47,9 +50,11 @@ export class SystemHealthController {
     summary: 'Get read-only system health trends (Admin only)',
   })
   @ApiResponse({ status: 200, description: 'System health trends retrieved' })
+  @ApiResponse({ status: 400, description: 'Invalid query parameter' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden - requires ADMIN role' })
   @ApiResponse({ status: 404, description: 'Feature flag disabled' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
   getTrends(@Query() query: SystemHealthTrendsQueryDto) {
     return this.systemHealthService.getTrends(query);
   }
@@ -59,9 +64,11 @@ export class SystemHealthController {
     summary: 'Get read-only paginated system health events (Admin only)',
   })
   @ApiResponse({ status: 200, description: 'System health events retrieved' })
+  @ApiResponse({ status: 400, description: 'Invalid query parameter' })
   @ApiResponse({ status: 401, description: 'Unauthorized' })
   @ApiResponse({ status: 403, description: 'Forbidden - requires ADMIN role' })
   @ApiResponse({ status: 404, description: 'Feature flag disabled' })
+  @ApiResponse({ status: 429, description: 'Too many requests' })
   getEvents(@Query() query: SystemHealthEventsQueryDto) {
     return this.systemHealthService.getEvents(query);
   }

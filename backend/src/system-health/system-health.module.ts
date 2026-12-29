@@ -1,4 +1,9 @@
-import { MiddlewareConsumer, Module, NestModule } from '@nestjs/common';
+import {
+  MiddlewareConsumer,
+  Module,
+  NestModule,
+  RequestMethod,
+} from '@nestjs/common';
 import type { NextFunction, Request, Response } from 'express';
 import { PrismaModule } from '../prisma/prisma.module';
 import { SystemHealthController } from './system-health.controller';
@@ -45,6 +50,12 @@ function setNoStoreHeaders(
 })
 export class SystemHealthModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
-    consumer.apply(setNoStoreHeaders).forRoutes(SystemHealthController);
+    // Apply no-store headers to ALL verbs (including 404 on POST/PUT/PATCH/DELETE)
+    consumer
+      .apply(setNoStoreHeaders)
+      .forRoutes(
+        { path: 'admin/system-health', method: RequestMethod.ALL },
+        { path: 'admin/system-health/{*splat}', method: RequestMethod.ALL },
+      );
   }
 }

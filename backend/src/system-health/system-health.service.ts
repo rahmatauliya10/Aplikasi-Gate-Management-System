@@ -7,8 +7,23 @@ import {
   evaluateTrafficLatency,
   parseStrictUtcTimestamp,
   type HealthStatus,
+  type PriorityLevel,
   type SourceFreshnessResult,
 } from './system-health-indicators.util';
+import {
+  ALLOWED_JOB_STATUSES,
+  isPlainObject,
+  safeFiniteNumber,
+  sanitizeBackupArray,
+  sanitizeControlledText,
+  sanitizeGitSha,
+  sanitizeHealthStatus,
+  sanitizeIdentifier,
+  sanitizePic,
+  sanitizeRunbookRef,
+  validateAndNormalizeEventRecord,
+  validateAndNormalizeTrendSeries,
+} from './system-health-sanitizer.util';
 import {
   SYSTEM_HEALTH_CLOCK,
   SYSTEM_HEALTH_DEFAULT_CACHE_TTL_MS,
@@ -16,34 +31,17 @@ import {
   SYSTEM_HEALTH_DEFAULT_SOURCE_TIMEOUT_MS,
   SYSTEM_HEALTH_HISTORY_STORE,
   SYSTEM_HEALTH_SOURCE_PROVIDER,
+  type HistoryStoreState,
   type SystemHealthEventRecord,
   type SystemHealthHistoryStore,
   type SystemHealthSnapshot,
   type SystemHealthSourceProvider,
-  type SystemHealthTrendPointRecord,
   type SystemHealthTrendSeriesRecord,
 } from './system-health.types';
 import type {
   SystemHealthEventsQueryDto,
   SystemHealthTrendsQueryDto,
 } from './dto/system-health-query.dto';
-
-const ALLOWED_HEALTH_STATUSES = new Set<string>([
-  'HEALTHY',
-  'WARNING',
-  'CRITICAL',
-  'STALE',
-  'UNKNOWN',
-]);
-
-const ALLOWED_JOB_STATUSES = new Set<string>([
-  'COMPLETED',
-  'RUNNING',
-  'FAILED',
-  'UNKNOWN',
-]);
-
-const ALLOWED_PRIORITIES = new Set<string>(['P1', 'P2', 'INFO']);
 
 function clampEnvInt(
   raw: string | undefined,
@@ -59,28 +57,19 @@ function clampEnvInt(
   return intVal;
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
+const STATUS_SEVERITY_RANK: Record<HealthStatus, number> = {
+  HEALTHY: 0,
+  STALE: 1,
+  UNKNOWN: 2,
+  WARNING: 3,
+  CRITICAL: 4,
+};
+
+function worstHealthStatus(a: HealthStatus, b: HealthStatus): HealthStatus {
+  return STATUS_SEVERITY_RANK[b] > STATUS_SEVERITY_RANK[a] ? b : a;
 }
 
-function safeString(value: unknown, maxLen = 256): string | null {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  return trimmed.slice(0, maxLen);
-}
-
-function safeFiniteNumber(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function safeHealthStatus(value: unknown): HealthStatus {
-  return typeof value === 'string' && ALLOWED_HEALTH_STATUSES.has(value)
-    ? (value as HealthStatus)
-    : 'UNKNOWN';
-}
-
-function sanitizeEventRecord(
+function presentEventForApi(
   event: SystemHealthEventRecord,
   evaluationNowMs: number,
 ) {
@@ -92,26 +81,23 @@ function sanitizeEventRecord(
     },
     evaluationNowMs,
   );
-  const priority = ALLOWED_PRIORITIES.has(event.priority)
-    ? event.priority
-    : 'INFO';
-  const state = event.state === 'RESOLVED' ? 'RESOLVED' : 'OPEN';
 
-  // Strict allowlist — drops any unexpected keys (secrets, paths, raw logs, PII).
   return {
-    eventId: safeString(event.eventId, 80) ?? 'UNKNOWN',
-    fingerprint: safeString(event.fingerprint, 128) ?? 'UNKNOWN',
-    logicalId: safeString(event.logicalId, 80) ?? 'UNKNOWN',
-    priority,
-    state,
-    metricValue: safeFiniteNumber(event.metricValue),
-    unit: safeString(event.unit, 32) ?? 'none',
-    reason: safeString(event.reason, 400) ?? 'Tidak ada keterangan.',
-    incidentStartedAtUtc: safeString(event.incidentStartedAtUtc, 40),
-    detectedAtUtc: safeString(event.detectedAtUtc, 40) ?? '',
-    measuredAtUtc: safeString(event.measuredAtUtc, 40),
-    receivedAtUtc: safeString(event.receivedAtUtc, 40),
-    validUntilUtc: safeString(event.validUntilUtc, 40),
+    eventId: event.eventId,
+    fingerprint: event.fingerprint,
+    logicalId: event.logicalId,
+    priority: event.priority,
+    state: event.state,
+    metricValue: event.metricValue,
+    unit: event.unit,
+    reason: event.reason ?? 'Keterangan disanitasi atau belum tersedia.',
+    reasonCode: event.reasonCode ?? null,
+    firstDetectedAtUtc: event.firstDetectedAtUtc ?? event.detectedAtUtc,
+    incidentStartedAtUtc: event.incidentStartedAtUtc,
+    detectedAtUtc: event.detectedAtUtc,
+    measuredAtUtc: event.measuredAtUtc,
+    receivedAtUtc: event.receivedAtUtc,
+    validUntilUtc: event.validUntilUtc,
     detectionDelaySec: {
       value: timing.detectionDelaySec,
       unit: 'seconds' as const,
@@ -130,47 +116,11 @@ function sanitizeEventRecord(
           ? 'Aksi pengakuan UI ditunda'
           : undefined,
     },
-    repeatCount:
-      typeof event.repeatCount === 'number' &&
-      Number.isInteger(event.repeatCount) &&
-      event.repeatCount >= 0
-        ? event.repeatCount
-        : 0,
-    pic: safeString(event.pic, 80) ?? 'IT Infrastructure',
-    firstAction: safeString(event.firstAction, 300) ?? 'Tinjau kondisi sistem.',
-    runbookRef: safeString(event.runbookRef, 80) ?? 'UNASSIGNED',
+    repeatCount: event.repeatCount,
+    pic: event.pic,
+    firstAction: event.firstAction,
+    runbookRef: event.runbookRef,
   };
-}
-
-function sanitizeTrendSeries(
-  seriesList: SystemHealthTrendSeriesRecord[],
-): SystemHealthTrendSeriesRecord[] {
-  return seriesList.map((series) => ({
-    logicalId: safeString(series.logicalId, 80) ?? 'UNKNOWN',
-    label: safeString(series.label, 120) ?? 'Metrik',
-    unit: safeString(series.unit, 32) ?? 'none',
-    storageLayer:
-      series.storageLayer === 'WINDOWS_PHYSICAL' ||
-      series.storageLayer === 'DOCKER_WSL_VIRTUAL' ||
-      series.storageLayer === 'APPLICATION'
-        ? series.storageLayer
-        : undefined,
-    sourceId: safeString(series.sourceId, 80) ?? 'UNKNOWN',
-    points: series.points.map((pt): SystemHealthTrendPointRecord => ({
-      measuredAtUtc: safeString(pt.measuredAtUtc, 40) ?? '',
-      receivedAtUtc: safeString(pt.receivedAtUtc, 40),
-      validUntilUtc: safeString(pt.validUntilUtc, 40),
-      value: safeFiniteNumber(pt.value),
-      trafficState:
-        pt.trafficState === 'ACTIVE' ||
-        pt.trafficState === 'NO_TRAFFIC' ||
-        pt.trafficState === 'UNKNOWN'
-          ? pt.trafficState
-          : undefined,
-      sampleCount: safeFiniteNumber(pt.sampleCount),
-      note: safeString(pt.note, 200),
-    })),
-  }));
 }
 
 async function withTimeout<T>(
@@ -196,14 +146,40 @@ async function withTimeout<T>(
   }
 }
 
+type SnapshotSourceState = 'OK' | 'TIMEOUT' | 'ERROR' | 'INVALID_SNAPSHOT';
+
+interface CachedSnapshotEntry {
+  generation: number;
+  fetchedAtMs: number;
+  expiresAtMs: number;
+  sourceState: SnapshotSourceState;
+  snapshot: SystemHealthSnapshot | null;
+}
+
+interface CompositeServiceFinding {
+  status: HealthStatus;
+  priority: PriorityLevel;
+  reason: string;
+  pic: string | null;
+  firstAction: string | null;
+  sinceUtc: string | null;
+  runbookRef: string | null;
+}
+
 @Injectable()
 export class SystemHealthService {
-  // Strictly isolated summary cache — NEVER shared with historyStore, backup service, or business workflows.
-  private summaryCache: {
-    expiresAtMs: number;
-    generatedAtUtc: string;
-    payload: Record<string, unknown>;
+  // Strictly isolated SNAPSHOT cache (NOT precomputed summary response!).
+  // Time-dependent indicators (RPO 6h, validUntil, upload expiry) and open P1 events
+  // are ALWAYS re-evaluated fresh on every getSummary() call.
+  private snapshotCache: CachedSnapshotEntry | null = null;
+  private inFlightSnapshotFetch: {
+    generation: number;
+    promise: Promise<CachedSnapshotEntry>;
   } | null = null;
+  private snapshotGeneration = 0;
+
+  // Preserved last-known-good open P1 events so a history store outage never hides proven P1.
+  private lastKnownOpenP1Events: SystemHealthEventRecord[] = [];
 
   constructor(
     @Inject(SYSTEM_HEALTH_SOURCE_PROVIDER)
@@ -246,11 +222,15 @@ export class SystemHealthService {
     );
   }
 
-  private normalizeSnapshot(raw: unknown): SystemHealthSnapshot | null {
+  private normalizeSnapshot(
+    raw: unknown,
+    evaluationNowMs: number,
+  ): SystemHealthSnapshot | null {
     if (!isPlainObject(raw)) return null;
     const obj = raw;
+
     const normalized: SystemHealthSnapshot = {
-      servicesStatus: safeHealthStatus(obj.servicesStatus),
+      servicesStatus: sanitizeHealthStatus(obj.servicesStatus),
       coreServicesRunning: safeFiniteNumber(obj.coreServicesRunning),
       coreServicesTotal: safeFiniteNumber(obj.coreServicesTotal) ?? 4,
       maintenanceActive: obj.maintenanceActive === true,
@@ -260,14 +240,15 @@ export class SystemHealthService {
       normalized.sources = obj.sources
         .filter(isPlainObject)
         .map((s) => ({
-          sourceId: safeString(s.sourceId, 80) ?? '',
-          measuredAt: s.measuredAt as any,
-          receivedAt: s.receivedAt as any,
-          validUntil: s.validUntil as any,
+          sourceId: sanitizeIdentifier(s.sourceId, '', 80) ?? '',
+          measuredAt: s.measuredAt as string | number | Date | null | undefined,
+          receivedAt: s.receivedAt as string | number | Date | null | undefined,
+          validUntil: s.validUntil as string | number | Date | null | undefined,
           maxAgeMs: safeFiniteNumber(s.maxAgeMs) ?? undefined,
           maxFutureSkewMs: safeFiniteNumber(s.maxFutureSkewMs) ?? undefined,
           maxReceiveSkewMs: safeFiniteNumber(s.maxReceiveSkewMs) ?? undefined,
-          previousAcceptedMeasuredAt: s.previousAcceptedMeasuredAt as any,
+          previousAcceptedMeasuredAt: s.previousAcceptedMeasuredAt as
+            string | number | Date | null | undefined,
         }))
         .filter((s) => s.sourceId.length > 0);
     }
@@ -276,7 +257,8 @@ export class SystemHealthService {
       normalized.oneShotJobs = obj.oneShotJobs
         .filter(isPlainObject)
         .map((j) => ({
-          logicalId: safeString(j.logicalId, 80) ?? 'UNKNOWN',
+          logicalId:
+            sanitizeIdentifier(j.logicalId, 'UNKNOWN', 80) ?? 'UNKNOWN',
           status: (typeof j.status === 'string' &&
           ALLOWED_JOB_STATUSES.has(j.status)
             ? j.status
@@ -299,47 +281,41 @@ export class SystemHealthService {
 
     if (isPlainObject(obj.uploadReadinessEvidence)) {
       normalized.uploadReadinessEvidence = {
-        status: safeHealthStatus(obj.uploadReadinessEvidence.status),
+        status: sanitizeHealthStatus(obj.uploadReadinessEvidence.status),
         writable:
           typeof obj.uploadReadinessEvidence.writable === 'boolean'
             ? obj.uploadReadinessEvidence.writable
             : null,
-        measuredAt: obj.uploadReadinessEvidence.measuredAt as any,
-        validUntil: obj.uploadReadinessEvidence.validUntil as any,
+        measuredAt: obj.uploadReadinessEvidence.measuredAt as
+          string | number | Date | null | undefined,
+        validUntil: obj.uploadReadinessEvidence.validUntil as
+          string | number | Date | null | undefined,
       };
     }
 
     if (isPlainObject(obj.backup)) {
       const b = obj.backup;
+      const maxFutureSkewMs = safeFiniteNumber(b.maxFutureSkewMs) ?? 0;
+      const sanitizedBackups = sanitizeBackupArray(
+        b.backups,
+        evaluationNowMs,
+        maxFutureSkewMs,
+      );
+      const invalidCount = sanitizedBackups.invalidRecordCount;
+      normalized.backupInvalidRecordCount = invalidCount;
       normalized.backup = {
-        backups: Array.isArray(b.backups)
-          ? (b.backups.filter(isPlainObject).map((r) => ({
-              backupId: safeString(r.backupId, 100) ?? '',
-              backupType: r.backupType as any,
-              createdAt: r.createdAt as any,
-              localStatus:
-                r.localStatus === 'VERIFIED' || r.localStatus === 'FAILED'
-                  ? r.localStatus
-                  : 'UNKNOWN',
-              checksumValid:
-                typeof r.checksumValid === 'boolean' ? r.checksumValid : null,
-              hmacValid: typeof r.hmacValid === 'boolean' ? r.hmacValid : null,
-              hmacScope: safeString(r.hmacScope, 120),
-              copyAttemptAt: r.copyAttemptAt as any,
-              copyTransferStatus:
-                r.copyTransferStatus === 'COPIED' ||
-                r.copyTransferStatus === 'ALREADY_VERIFIED' ||
-                r.copyTransferStatus === 'FAILED' ||
-                r.copyTransferStatus === 'PENDING'
-                  ? r.copyTransferStatus
-                  : null,
-            })) as any)
-          : null,
-        evidenceComplete: b.evidenceComplete === true,
+        backups: sanitizedBackups.backups,
+        // Never allow invalid/dropped records to masquerade as complete evidence!
+        evidenceComplete: b.evidenceComplete === true && invalidCount === 0,
         independentCopyProof: isPlainObject(b.independentCopyProof)
           ? {
-              backupId: safeString(b.independentCopyProof.backupId, 100),
-              sourceCreatedAt: b.independentCopyProof.sourceCreatedAt as any,
+              backupId: sanitizeIdentifier(
+                b.independentCopyProof.backupId,
+                null,
+                100,
+              ),
+              sourceCreatedAt: b.independentCopyProof.sourceCreatedAt as
+                string | number | Date | null | undefined,
               itLocationClassification:
                 b.independentCopyProof.itLocationClassification ===
                   'SEPARATE_PHYSICAL_LOCATION' ||
@@ -354,7 +330,8 @@ export class SystemHealthService {
                 b.independentCopyProof.destinationIntegrityStatus === 'PENDING'
                   ? b.independentCopyProof.destinationIntegrityStatus
                   : 'UNKNOWN',
-              verifiedAt: b.independentCopyProof.verifiedAt as any,
+              verifiedAt: b.independentCopyProof.verifiedAt as
+                string | number | Date | null | undefined,
             }
           : null,
         restoreDrill: isPlainObject(b.restoreDrill)
@@ -367,17 +344,18 @@ export class SystemHealthService {
               actualDurationSeconds: safeFiniteNumber(
                 b.restoreDrill.actualDurationSeconds,
               ),
-              testedAt: b.restoreDrill.testedAt as any,
+              testedAt: b.restoreDrill.testedAt as
+                string | number | Date | null | undefined,
             }
           : null,
-        maxFutureSkewMs: safeFiniteNumber(b.maxFutureSkewMs) ?? undefined,
+        maxFutureSkewMs,
       };
     }
 
     if (isPlainObject(obj.release)) {
       normalized.release = {
-        activePointerSha: safeString(obj.release.activePointerSha, 64),
-        releaseManifestSha: safeString(obj.release.releaseManifestSha, 64),
+        activePointerSha: sanitizeGitSha(obj.release.activePointerSha),
+        releaseManifestSha: sanitizeGitSha(obj.release.releaseManifestSha),
         runningDigestMatch:
           obj.release.runningDigestMatch === 'MATCH' ||
           obj.release.runningDigestMatch === 'MISMATCH'
@@ -389,38 +367,388 @@ export class SystemHealthService {
     return normalized;
   }
 
+  /**
+   * Single-flight snapshot fetcher with monotonic generation guard so slow stale
+   * fetches can never overwrite newer cached snapshots and failed/timed-out fetches
+   * always clear `inFlightSnapshotFetch`.
+   */
+  private async getOrFetchSnapshot(
+    evaluationNowMs: number,
+  ): Promise<{ entry: CachedSnapshotEntry; cached: boolean }> {
+    if (
+      this.snapshotCache &&
+      evaluationNowMs >= this.snapshotCache.fetchedAtMs &&
+      evaluationNowMs < this.snapshotCache.expiresAtMs
+    ) {
+      return { entry: this.snapshotCache, cached: true };
+    }
+
+    if (this.inFlightSnapshotFetch) {
+      const entry = await this.inFlightSnapshotFetch.promise;
+      return { entry, cached: true };
+    }
+
+    const generation = ++this.snapshotGeneration;
+    const timeoutMs = this.getSourceTimeoutMs();
+    const ttlMs = this.getCacheTtlMs();
+
+    const fetchPromise = (async (): Promise<CachedSnapshotEntry> => {
+      const snapshotRes = await withTimeout(
+        this.sourceProvider.readSnapshot(),
+        timeoutMs,
+      );
+      const normalized = snapshotRes.ok
+        ? this.normalizeSnapshot(snapshotRes.value, evaluationNowMs)
+        : null;
+      const sourceState: SnapshotSourceState = !snapshotRes.ok
+        ? snapshotRes.reason
+        : normalized === null
+          ? 'INVALID_SNAPSHOT'
+          : 'OK';
+
+      const entry: CachedSnapshotEntry = {
+        generation,
+        fetchedAtMs: evaluationNowMs,
+        expiresAtMs: evaluationNowMs + ttlMs,
+        sourceState,
+        snapshot: normalized,
+      };
+
+      // Guard against an older slow response overwriting a newer generation.
+      if (
+        !this.snapshotCache ||
+        entry.generation >= this.snapshotCache.generation
+      ) {
+        this.snapshotCache = entry;
+      }
+
+      return entry;
+    })();
+
+    this.inFlightSnapshotFetch = { generation, promise: fetchPromise };
+
+    try {
+      const entry = await fetchPromise;
+      return { entry, cached: false };
+    } finally {
+      if (this.inFlightSnapshotFetch?.generation === generation) {
+        this.inFlightSnapshotFetch = null;
+      }
+    }
+  }
+
+  private evaluateCompositeServices(
+    snapshot: SystemHealthSnapshot | null,
+    evaluationNowMs: number,
+  ): CompositeServiceFinding & {
+    uploadStatus: HealthStatus;
+    uploadMeasuredUtc: string | null;
+    uploadValidUntilUtc: string | null;
+    releaseDigestStatus: HealthStatus;
+    releaseReason: string | null;
+  } {
+    let status: HealthStatus = snapshot?.servicesStatus ?? 'UNKNOWN';
+    let topFinding: CompositeServiceFinding = {
+      status,
+      priority:
+        status === 'CRITICAL' ? 'P1' : status === 'WARNING' ? 'P2' : 'NONE',
+      reason:
+        status === 'CRITICAL'
+          ? 'Salah satu layanan utama GMS sedang bermasalah kritis.'
+          : status === 'WARNING'
+            ? 'Salah satu layanan memerlukan perhatian.'
+            : 'Status layanan belum tersedia atau tidak valid.',
+      pic:
+        status === 'CRITICAL'
+          ? 'SRE / IT Infrastructure'
+          : status === 'WARNING'
+            ? 'IT Infrastructure / Dev'
+            : null,
+      firstAction:
+        status === 'CRITICAL' || status === 'WARNING'
+          ? 'Periksa status layanan utama pada tab Layanan.'
+          : 'Periksa ketersediaan sumber status layanan.',
+      sinceUtc: null,
+      runbookRef: null,
+    };
+
+    const promoteFinding = (candidate: CompositeServiceFinding) => {
+      if (
+        STATUS_SEVERITY_RANK[candidate.status] >
+        STATUS_SEVERITY_RANK[topFinding.status]
+      ) {
+        topFinding = candidate;
+      }
+      status = worstHealthStatus(status, candidate.status);
+    };
+
+    // 1. Core services count check (e.g. 3/4 MUST NOT be HEALTHY!)
+    const running = snapshot?.coreServicesRunning ?? null;
+    const total = snapshot?.coreServicesTotal ?? 4;
+    if (running !== null && total > 0) {
+      if (running < 0 || running > total) {
+        promoteFinding({
+          status: 'UNKNOWN',
+          priority: 'NONE',
+          reason: 'Jumlah layanan utama tidak konsisten dengan total layanan.',
+          pic: 'IT Infrastructure',
+          firstAction: 'Periksa validitas laporan jumlah container aktif.',
+          sinceUtc: null,
+          runbookRef: null,
+        });
+      } else if (running === 0 || running < total - 1) {
+        promoteFinding({
+          status: 'CRITICAL',
+          priority: 'P1',
+          reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
+          pic: 'SRE / IT Infrastructure',
+          firstAction: 'Periksa container utama yang berhenti segera.',
+          sinceUtc: null,
+          runbookRef: 'RUNBOOK-SVC-DOWN-01',
+        });
+      } else if (running < total) {
+        promoteFinding({
+          status: 'WARNING',
+          priority: 'P2',
+          reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
+          pic: 'IT Infrastructure',
+          firstAction: 'Periksa layanan utama yang tidak aktif.',
+          sinceUtc: null,
+          runbookRef: 'RUNBOOK-SVC-DOWN-01',
+        });
+      }
+    }
+
+    // 2. One-shot job check (migrator COMPLETED exitCode=0 is normal; FAILED/non-zero exitCode is CRITICAL!)
+    for (const job of snapshot?.oneShotJobs ?? []) {
+      const failed =
+        job.status === 'FAILED' ||
+        (job.exitCode !== null && job.exitCode !== 0);
+      if (failed) {
+        promoteFinding({
+          status: 'CRITICAL',
+          priority: 'P1',
+          reason: `Tugas satu kali ${job.logicalId} gagal (exit code ${job.exitCode ?? 'unknown'}).`,
+          pic: 'DBA / SRE',
+          firstAction:
+            'Periksa hasil tugas migrasi tanpa menjalankan ulang secara paksa di produksi.',
+          sinceUtc: null,
+          runbookRef: 'RUNBOOK-MIGRATOR-01',
+        });
+      } else if (job.status === 'RUNNING') {
+        promoteFinding({
+          status: 'WARNING',
+          priority: 'P2',
+          reason: `Tugas satu kali ${job.logicalId} masih berjalan.`,
+          pic: 'SRE / DBA',
+          firstAction: 'Pantau durasi tugas migrasi hingga selesai.',
+          sinceUtc: null,
+          runbookRef: null,
+        });
+      } else if (job.status === 'UNKNOWN') {
+        promoteFinding({
+          status: 'UNKNOWN',
+          priority: 'NONE',
+          reason: `Status tugas satu kali ${job.logicalId} belum diketahui.`,
+          pic: 'IT Infrastructure',
+          firstAction: 'Periksa bukti status keluar migrator.',
+          sinceUtc: null,
+          runbookRef: null,
+        });
+      }
+    }
+
+    // 3. Upload readiness evidence check (expiry, writable=false, CRITICAL/WARNING)
+    const upload = snapshot?.uploadReadinessEvidence ?? null;
+    let uploadStatus: HealthStatus = 'UNKNOWN';
+    let uploadMeasuredUtc: string | null = null;
+    let uploadValidUntilUtc: string | null = null;
+
+    if (upload) {
+      const measured =
+        upload.measuredAt != null
+          ? parseStrictUtcTimestamp(upload.measuredAt, evaluationNowMs)
+          : null;
+      const validUntil =
+        upload.validUntil != null
+          ? parseStrictUtcTimestamp(upload.validUntil, evaluationNowMs, {
+              allowFuture: true,
+            })
+          : null;
+
+      uploadMeasuredUtc = measured?.ok ? measured.isoUtc : null;
+      uploadValidUntilUtc = validUntil?.ok ? validUntil.isoUtc : null;
+
+      if (upload.status === 'CRITICAL' || upload.writable === false) {
+        uploadStatus = 'CRITICAL';
+        promoteFinding({
+          status: 'CRITICAL',
+          priority: 'P1',
+          reason:
+            'Bukti kesiapan unggah gagal atau direktori tidak dapat ditulis.',
+          pic: 'SRE / IT Infrastructure',
+          firstAction:
+            'Periksa izin tulis penyimpanan unggah dan kapasitas disk.',
+          sinceUtc: uploadMeasuredUtc,
+          runbookRef: 'RUNBOOK-UPLOAD-01',
+        });
+      } else if (validUntil?.ok && evaluationNowMs > validUntil.ms) {
+        uploadStatus = 'STALE';
+        promoteFinding({
+          status: 'STALE',
+          priority: 'NONE',
+          reason: 'Bukti kesiapan unggah telah melewati masa berlaku.',
+          pic: 'IT Infrastructure',
+          firstAction: 'Periksa jadwal pemeriksaan kesiapan unggah.',
+          sinceUtc: null,
+          runbookRef: null,
+        });
+      } else if (
+        upload.writable === null ||
+        !validUntil?.ok ||
+        (upload.measuredAt != null && !measured?.ok)
+      ) {
+        uploadStatus = 'UNKNOWN';
+        promoteFinding({
+          status: 'UNKNOWN',
+          priority: 'NONE',
+          reason: 'Bukti kesiapan unggah tidak lengkap atau tidak valid.',
+          pic: 'IT Infrastructure',
+          firstAction: 'Periksa validitas sumber bukti kesiapan unggah.',
+          sinceUtc: null,
+          runbookRef: null,
+        });
+      } else {
+        uploadStatus = upload.status;
+        if (upload.status === 'WARNING') {
+          promoteFinding({
+            status: 'WARNING',
+            priority: 'P2',
+            reason: 'Bukti kesiapan unggah melaporkan peringatan.',
+            pic: 'IT Infrastructure',
+            firstAction: 'Periksa kondisi penyimpanan unggah.',
+            sinceUtc: uploadMeasuredUtc,
+            runbookRef: null,
+          });
+        }
+      }
+    }
+
+    // 4. Release digest consistency check (MISMATCH => WARNING/P2, never HEALTHY!)
+    const release = snapshot?.release ?? null;
+    let releaseDigestStatus: HealthStatus = 'UNKNOWN';
+    let releaseReason: string | null = null;
+    if (release) {
+      const pointerAndManifestMismatch =
+        release.activePointerSha !== null &&
+        release.releaseManifestSha !== null &&
+        release.activePointerSha !== release.releaseManifestSha;
+
+      if (
+        release.runningDigestMatch === 'MISMATCH' ||
+        pointerAndManifestMismatch
+      ) {
+        releaseDigestStatus = 'WARNING';
+        releaseReason =
+          'Digest image berjalan atau penunjuk rilis tidak sesuai manifest rilis.';
+      } else if (release.runningDigestMatch === 'MATCH') {
+        releaseDigestStatus = 'HEALTHY';
+      }
+    }
+
+    return {
+      ...topFinding,
+      status,
+      uploadStatus,
+      uploadMeasuredUtc,
+      uploadValidUntilUtc,
+      releaseDigestStatus,
+      releaseReason,
+    };
+  }
+
+  private async readOpenEventsSafely(evaluationNowMs: number): Promise<{
+    historyState: HistoryStoreState;
+    events: SystemHealthEventRecord[];
+  }> {
+    const timeoutMs = this.getSourceTimeoutMs();
+    const res = await withTimeout(
+      this.historyStore.getOpenEvents(evaluationNowMs),
+      timeoutMs,
+    );
+
+    if (!res.ok) {
+      return {
+        historyState: res.reason,
+        events: [...this.lastKnownOpenP1Events],
+      };
+    }
+
+    if (!Array.isArray(res.value)) {
+      return {
+        historyState: 'INVALID_DATA',
+        events: [...this.lastKnownOpenP1Events],
+      };
+    }
+
+    let corruptCount = 0;
+    const validEvents: SystemHealthEventRecord[] = [];
+    for (const rawItem of res.value) {
+      const normalized = validateAndNormalizeEventRecord(
+        rawItem,
+        evaluationNowMs,
+      );
+      if (!normalized) {
+        corruptCount += 1;
+      } else {
+        validEvents.push(normalized);
+      }
+    }
+
+    if (corruptCount > 0) {
+      // Preserve last known P1 if corrupt items prevented reading the full open set.
+      const merged = [...validEvents];
+      for (const prevP1 of this.lastKnownOpenP1Events) {
+        if (!merged.some((e) => e.fingerprint === prevP1.fingerprint)) {
+          merged.push(prevP1);
+        }
+      }
+      return {
+        historyState: 'INVALID_DATA',
+        events: merged,
+      };
+    }
+
+    this.lastKnownOpenP1Events = validEvents.filter(
+      (e) => e.state === 'OPEN' && e.priority === 'P1',
+    );
+    return {
+      historyState: 'OK',
+      events: validEvents,
+    };
+  }
+
   async getSummary() {
     this.assertEnabled();
     const evaluationNowMs = this.clock();
 
-    if (this.summaryCache && evaluationNowMs < this.summaryCache.expiresAtMs) {
-      return {
-        ...this.summaryCache.payload,
-        meta: {
-          ...(this.summaryCache.payload.meta as Record<string, unknown>),
-          cached: true,
-        },
-      };
-    }
-
-    const timeoutMs = this.getSourceTimeoutMs();
-    const [snapshotRes, openEventsRes] = await Promise.all([
-      withTimeout(this.sourceProvider.readSnapshot(), timeoutMs),
-      withTimeout(this.historyStore.getOpenEvents(evaluationNowMs), timeoutMs),
+    // Parallel: single-flight cached snapshot + ALWAYS fresh open events read!
+    const [snapshotFetch, openEventsFetch] = await Promise.all([
+      this.getOrFetchSnapshot(evaluationNowMs),
+      this.readOpenEventsSafely(evaluationNowMs),
     ]);
 
-    const snapshotError = !snapshotRes.ok ? snapshotRes.reason : null;
-    const snapshot = snapshotRes.ok
-      ? this.normalizeSnapshot(snapshotRes.value)
-      : null;
+    const { entry: cacheEntry, cached } = snapshotFetch;
+    const { historyState, events: openEvents } = openEventsFetch;
+    const snapshot = cacheEntry.snapshot;
+    const snapshotState = cacheEntry.sourceState;
 
     const evaluatedSources: SourceFreshnessResult[] = (
       snapshot?.sources ?? []
     ).map((src) => evaluateSourceFreshness(src, evaluationNowMs));
 
-    const openEvents = openEventsRes.ok ? openEventsRes.value : [];
-    const sanitizedOpenEvents = openEvents.map((e) =>
-      sanitizeEventRecord(e, evaluationNowMs),
+    const presentedOpenEvents = openEvents.map((e) =>
+      presentEventForApi(e, evaluationNowMs),
     );
 
     const backupResult = evaluateBackupMonitoring(
@@ -430,56 +758,201 @@ export class SystemHealthService {
       },
       evaluationNowMs,
     );
+    const totalInvalidBackupRecords =
+      (snapshot?.backupInvalidRecordCount ?? 0) +
+      backupResult.rejectedRecordCount;
 
     const trafficResult = evaluateTrafficLatency(
       snapshot?.traffic ?? { businessRequestCount: null },
     );
 
+    const serviceCheck = this.evaluateCompositeServices(
+      snapshot,
+      evaluationNowMs,
+    );
+
+    // Combine release digest mismatch event strictly for overall calculation without fabricating fake runbook.
+    const extraOpenEvents: Array<{
+      priority: PriorityLevel;
+      reason: string;
+      pic?: string | null;
+      firstAction?: string | null;
+      sinceUtc?: string | null;
+      runbookRef?: string | null;
+    }> = [];
+
+    if (
+      serviceCheck.releaseDigestStatus === 'WARNING' &&
+      serviceCheck.releaseReason
+    ) {
+      extraOpenEvents.push({
+        priority: 'P2',
+        reason: serviceCheck.releaseReason,
+        pic: 'SRE / IT Infrastructure',
+        firstAction:
+          'Cocokkan digest image aktif terhadap release manifest resmi.',
+        sinceUtc: null,
+        runbookRef: 'RUNBOOK-RELEASE-01',
+      });
+    }
+
     const overall = evaluateOverallSystemHealth(
       {
-        servicesStatus: snapshot?.servicesStatus ?? 'UNKNOWN',
+        servicesStatus: serviceCheck.status,
         backup: backupResult,
         sources: evaluatedSources,
         criticalSourceIds: [...SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES],
-        openEvents: sanitizedOpenEvents.map((e) => ({
-          priority: e.priority,
-          reason: e.reason,
-          pic: e.pic,
-          firstAction: e.firstAction,
-        })),
+        openEvents: [
+          ...presentedOpenEvents.map((e) => ({
+            priority: e.priority,
+            reason: e.reason,
+            pic: e.pic,
+            firstAction: e.firstAction,
+          })),
+          ...extraOpenEvents,
+        ],
         maintenanceActive: snapshot?.maintenanceActive === true,
       },
       evaluationNowMs,
     );
 
-    const uploadEvidence = snapshot?.uploadReadinessEvidence;
-    const uploadMeasured = uploadEvidence?.measuredAt
-      ? parseStrictUtcTimestamp(uploadEvidence.measuredAt, evaluationNowMs)
-      : null;
-    const uploadValidUntil = uploadEvidence?.validUntil
-      ? parseStrictUtcTimestamp(uploadEvidence.validUntil, evaluationNowMs, {
-          allowFuture: true,
-        })
-      : null;
+    // Enforce: history store failure OR invalid backup records can NEVER allow overall HEALTHY!
+    let finalOverallStatus = overall.overallStatus;
+    let finalPriority = overall.priority;
+    let finalReason = overall.reason;
+    let finalPic = overall.pic;
+    let finalFirstAction = overall.firstAction;
 
-    const generatedAtUtc = overall.evaluationNowUtc;
-    const topEvent = sanitizedOpenEvents[0] ?? null;
+    if (
+      finalOverallStatus === 'HEALTHY' &&
+      (historyState !== 'OK' || totalInvalidBackupRecords > 0)
+    ) {
+      finalOverallStatus = 'UNKNOWN';
+      finalPriority = 'NONE';
+      finalPic = 'IT Infrastructure';
+      finalReason =
+        historyState !== 'OK'
+          ? 'Penyimpanan riwayat kejadian gagal dibaca atau tidak valid.'
+          : 'Terdapat metadata backup yang tidak valid pada snapshot.';
+      finalFirstAction = 'Periksa integritas dan ketersediaan sumber data.';
+    }
 
-    const payload = {
+    // Build topImpact STRICTLY from the exact winning issue (never borrow unrelated runbook/sinceUtc!).
+    let topImpact: {
+      priority: PriorityLevel;
+      summary: string;
+      sinceUtc: string | null;
+      pic: string | null;
+      firstAction: string | null;
+      runbookRef: string | null;
+    } | null = null;
+
+    const p1OpenEvent = presentedOpenEvents.find((e) => e.priority === 'P1');
+    const p2OpenEvent = presentedOpenEvents.find((e) => e.priority === 'P2');
+
+    if (serviceCheck.status === 'CRITICAL') {
+      topImpact = {
+        priority: 'P1',
+        summary: serviceCheck.reason,
+        sinceUtc: serviceCheck.sinceUtc,
+        pic: serviceCheck.pic,
+        firstAction: serviceCheck.firstAction,
+        runbookRef: serviceCheck.runbookRef,
+      };
+    } else if (backupResult.overallStatus === 'CRITICAL') {
+      topImpact = {
+        priority: 'P1',
+        summary: backupResult.reason,
+        sinceUtc:
+          backupResult.integrity.latestFailureAtUtc ??
+          backupResult.backupFailure.failedAtUtc ??
+          null,
+        pic: backupResult.pic,
+        firstAction: backupResult.firstAction,
+        runbookRef: 'RUNBOOK-BKP-01',
+      };
+    } else if (p1OpenEvent) {
+      topImpact = {
+        priority: 'P1',
+        summary: p1OpenEvent.reason,
+        sinceUtc: p1OpenEvent.incidentStartedAtUtc,
+        pic: p1OpenEvent.pic,
+        firstAction: p1OpenEvent.firstAction,
+        runbookRef: p1OpenEvent.runbookRef,
+      };
+    } else if (backupResult.overallStatus === 'WARNING') {
+      topImpact = {
+        priority: 'P2',
+        summary: backupResult.reason,
+        sinceUtc:
+          backupResult.backupFailure.failedAtUtc ??
+          backupResult.automaticSchedule.latestValidAtUtc ??
+          null,
+        pic: backupResult.pic,
+        firstAction: backupResult.firstAction,
+        runbookRef: backupResult.automaticSchedule.isOverdue
+          ? 'RUNBOOK-BKP-AUTO-01'
+          : null,
+      };
+    } else if (p2OpenEvent) {
+      topImpact = {
+        priority: 'P2',
+        summary: p2OpenEvent.reason,
+        sinceUtc: p2OpenEvent.incidentStartedAtUtc,
+        pic: p2OpenEvent.pic,
+        firstAction: p2OpenEvent.firstAction,
+        runbookRef: p2OpenEvent.runbookRef,
+      };
+    } else if (serviceCheck.releaseDigestStatus === 'WARNING') {
+      topImpact = {
+        priority: 'P2',
+        summary: extraOpenEvents[0].reason,
+        sinceUtc: null,
+        pic: extraOpenEvents[0].pic ?? null,
+        firstAction: extraOpenEvents[0].firstAction ?? null,
+        runbookRef: extraOpenEvents[0].runbookRef ?? null,
+      };
+    } else if (serviceCheck.status === 'WARNING') {
+      topImpact = {
+        priority: 'P2',
+        summary: serviceCheck.reason,
+        sinceUtc: serviceCheck.sinceUtc,
+        pic: serviceCheck.pic,
+        firstAction: serviceCheck.firstAction,
+        runbookRef: serviceCheck.runbookRef,
+      };
+    } else if (finalOverallStatus !== 'HEALTHY') {
+      topImpact = {
+        priority: finalPriority,
+        summary: finalReason,
+        sinceUtc: null,
+        pic: finalPic,
+        firstAction: finalFirstAction,
+        runbookRef: null,
+      };
+    }
+
+    const combinedSourceQuality =
+      snapshotState !== 'OK' || historyState !== 'OK'
+        ? overall.dimensions.sourceQuality === 'UNKNOWN'
+          ? 'UNKNOWN'
+          : 'PARTIAL'
+        : overall.dimensions.sourceQuality;
+
+    return {
       success: true,
       meta: {
         schemaVersion: '1.0.0',
-        generatedAtUtc,
-        cached: false,
+        generatedAtUtc: overall.evaluationNowUtc,
+        cached,
+        snapshotFetchedAtUtc: new Date(cacheEntry.fetchedAtMs).toISOString(),
         readOnly: true,
-        sourceState:
-          snapshotError !== null
-            ? snapshotError
-            : snapshot === null
-              ? 'INVALID_SNAPSHOT'
-              : 'OK',
+        sourceState: snapshotState,
+        historyState,
         dataQuality: {
-          overall: overall.dimensions.sourceQuality,
+          overall: combinedSourceQuality,
+          snapshotProvider: snapshotState,
+          historyStore: historyState,
           missingCriticalSourceIds: overall.missingCriticalSourceIds,
           sources: evaluatedSources.map((s) => ({
             sourceId: s.sourceId,
@@ -493,23 +966,13 @@ export class SystemHealthService {
         },
       },
       data: {
-        overallStatus: overall.overallStatus,
-        overallReason: overall.reason,
-        priority: overall.priority,
-        topImpact:
-          overall.priority !== 'NONE'
-            ? {
-                priority: overall.priority,
-                summary: overall.reason,
-                sinceUtc: topEvent?.incidentStartedAtUtc ?? null,
-                pic: overall.pic,
-                firstAction: overall.firstAction,
-                runbookRef: topEvent?.runbookRef ?? null,
-              }
-            : null,
+        overallStatus: finalOverallStatus,
+        overallReason: finalReason,
+        priority: finalPriority,
+        topImpact,
         dimensions: {
           services: {
-            status: overall.dimensions.services,
+            status: serviceCheck.status,
             coreServicesRunning: {
               value: snapshot?.coreServicesRunning ?? null,
               total: snapshot?.coreServicesTotal ?? 4,
@@ -525,12 +988,10 @@ export class SystemHealthService {
               probeRequestCount: trafficResult.probeRequestCount,
             },
             uploadReadinessEvidence: {
-              status: uploadEvidence?.status ?? 'UNKNOWN',
-              writable: uploadEvidence?.writable ?? null,
-              measuredAtUtc: uploadMeasured?.ok ? uploadMeasured.isoUtc : null,
-              validUntilUtc: uploadValidUntil?.ok
-                ? uploadValidUntil.isoUtc
-                : null,
+              status: serviceCheck.uploadStatus,
+              writable: snapshot?.uploadReadinessEvidence?.writable ?? null,
+              measuredAtUtc: serviceCheck.uploadMeasuredUtc,
+              validUntilUtc: serviceCheck.uploadValidUntilUtc,
             },
             maintenanceActive: overall.maintenanceActive,
           },
@@ -545,27 +1006,19 @@ export class SystemHealthService {
             independentCopy: backupResult.independentCopy,
             rtoGovernance: backupResult.rtoGovernance,
             selectionWindowNote: backupResult.selectionWindowNote,
-            rejectedRecordCount: backupResult.rejectedRecordCount,
+            rejectedRecordCount: totalInvalidBackupRecords,
           },
           releaseIdentity: {
             activePointerSha: snapshot?.release?.activePointerSha ?? null,
             releaseManifestSha: snapshot?.release?.releaseManifestSha ?? null,
             runningDigestMatch:
               snapshot?.release?.runningDigestMatch ?? 'UNKNOWN',
+            status: serviceCheck.releaseDigestStatus,
             backupManifestVersionIgnored: true,
           },
         },
       },
     };
-
-    // Only cache summary response inside isolated memory slot.
-    this.summaryCache = {
-      expiresAtMs: evaluationNowMs + this.getCacheTtlMs(),
-      generatedAtUtc,
-      payload,
-    };
-
-    return payload;
   }
 
   async getTrends(query: SystemHealthTrendsQueryDto) {
@@ -574,13 +1027,16 @@ export class SystemHealthService {
     const range = query.range ?? '24h';
     const timeoutMs = this.getSourceTimeoutMs();
 
-    // Reads directly from separate history store (never from summary cache).
     const res = await withTimeout(
       this.historyStore.getTrends(range, evaluationNowMs),
       timeoutMs,
     );
 
-    if (!res.ok) {
+    if (
+      !res.ok ||
+      !isPlainObject(res.value) ||
+      !Array.isArray(res.value.series)
+    ) {
       return {
         success: true,
         meta: {
@@ -589,7 +1045,7 @@ export class SystemHealthService {
           requestedRange: range,
           availableFromUtc: null,
           availableToUtc: null,
-          sourceState: res.reason,
+          sourceState: !res.ok ? res.reason : 'INVALID_DATA',
           probeTrafficExcluded: true,
           readOnly: true,
         },
@@ -597,21 +1053,51 @@ export class SystemHealthService {
       };
     }
 
+    let corruptCount = 0;
+    const sanitizedSeries: SystemHealthTrendSeriesRecord[] = [];
+    let minMs: number | null = null;
+    let maxMs: number | null = null;
+
+    for (const rawEntry of res.value.series) {
+      const normalized = validateAndNormalizeTrendSeries(
+        rawEntry,
+        evaluationNowMs,
+      );
+      corruptCount += normalized.corruptPointCount;
+      if (!normalized.series) continue;
+      sanitizedSeries.push(normalized.series);
+      for (const pt of normalized.series.points) {
+        const parsed = parseStrictUtcTimestamp(
+          pt.measuredAtUtc,
+          evaluationNowMs,
+        );
+        if (parsed.ok) {
+          if (minMs === null || parsed.ms < minMs) minMs = parsed.ms;
+          if (maxMs === null || parsed.ms > maxMs) maxMs = parsed.ms;
+        }
+      }
+    }
+
+    const storeState = res.value.integrityState ?? 'OK';
+    const finalSourceState: HistoryStoreState =
+      corruptCount > 0 ? 'INVALID_DATA' : storeState;
+
     return {
       success: true,
       meta: {
         schemaVersion: '1.0.0',
         generatedAtUtc: new Date(evaluationNowMs).toISOString(),
         requestedRange: range,
-        availableFromUtc: res.value.availableFromUtc,
-        availableToUtc: res.value.availableToUtc,
-        retentionDays: res.value.retentionDays,
-        sourceState: 'OK',
+        availableFromUtc: minMs !== null ? new Date(minMs).toISOString() : null,
+        availableToUtc: maxMs !== null ? new Date(maxMs).toISOString() : null,
+        retentionDays: safeFiniteNumber(res.value.retentionDays) ?? 90,
+        sourceState: finalSourceState,
+        capacityInfo: res.value.capacityInfo ?? null,
         probeTrafficExcluded: true,
         readOnly: true,
       },
       data: {
-        series: sanitizeTrendSeries(res.value.series),
+        series: sanitizedSeries,
       },
     };
   }
@@ -624,7 +1110,6 @@ export class SystemHealthService {
     const status = query.status ?? 'ALL';
     const timeoutMs = this.getSourceTimeoutMs();
 
-    // Reads directly from separate history store (never from summary cache).
     const res = await withTimeout(
       this.historyStore.getEvents(
         { page, limit, status, priority: query.priority },
@@ -633,7 +1118,11 @@ export class SystemHealthService {
       timeoutMs,
     );
 
-    if (!res.ok) {
+    if (
+      !res.ok ||
+      !isPlainObject(res.value) ||
+      !Array.isArray(res.value.items)
+    ) {
       return {
         success: true,
         meta: {
@@ -646,7 +1135,7 @@ export class SystemHealthService {
             totalItems: 0,
             totalPages: 0,
           },
-          sourceState: res.reason,
+          sourceState: !res.ok ? res.reason : 'INVALID_DATA',
           readOnly: true,
           actionsDeferred: ['ACKNOWLEDGE', 'RESOLVE'],
         },
@@ -654,8 +1143,26 @@ export class SystemHealthService {
       };
     }
 
-    const totalPages =
-      res.value.totalItems === 0 ? 0 : Math.ceil(res.value.totalItems / limit);
+    let corruptCount = 0;
+    const validItems: SystemHealthEventRecord[] = [];
+    for (const rawItem of res.value.items) {
+      const normalized = validateAndNormalizeEventRecord(
+        rawItem,
+        evaluationNowMs,
+      );
+      if (!normalized) {
+        corruptCount += 1;
+      } else {
+        validItems.push(normalized);
+      }
+    }
+
+    const totalItems =
+      safeFiniteNumber(res.value.totalItems) ?? validItems.length;
+    const totalPages = totalItems === 0 ? 0 : Math.ceil(totalItems / limit);
+    const storeState = res.value.integrityState ?? 'OK';
+    const finalSourceState: HistoryStoreState =
+      corruptCount > 0 ? 'INVALID_DATA' : storeState;
 
     return {
       success: true,
@@ -666,19 +1173,22 @@ export class SystemHealthService {
           page,
           limit,
           maxLimit: 100,
-          totalItems: res.value.totalItems,
+          totalItems,
           totalPages,
         },
-        retentionDays: res.value.retentionDays,
-        sourceState: 'OK',
+        retentionDays: safeFiniteNumber(res.value.retentionDays) ?? 90,
+        sourceState: finalSourceState,
+        capacityInfo: res.value.capacityInfo ?? null,
         readOnly: true,
         actionsDeferred: ['ACKNOWLEDGE', 'RESOLVE'],
       },
       data: {
-        items: res.value.items.map((item) =>
-          sanitizeEventRecord(item, evaluationNowMs),
+        items: validItems.map((item) =>
+          presentEventForApi(item, evaluationNowMs),
         ),
       },
     };
   }
 }
+
+export { sanitizeControlledText, sanitizePic, sanitizeRunbookRef };
