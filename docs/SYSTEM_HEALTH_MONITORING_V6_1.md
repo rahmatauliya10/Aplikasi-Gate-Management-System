@@ -1,6 +1,6 @@
 # System Health Monitoring & Backup Visibility (GMS v6.1.0 — In Review)
 
-Dokumen ini menjelaskan arsitektur publik-safe untuk fitur pemantauan kesehatan sistem dan penyempurnaan tampilan status backup pada branch pengembangan `v6.1.0` (PR-1 s.d. PR-3).
+Dokumen ini menjelaskan arsitektur publik-safe untuk fitur pemantauan kesehatan sistem dan penyempurnaan tampilan status backup pada branch pengembangan `v6.1.0` (PR-1 s.d. PR-4).
 
 > **Status:** Pengembangan / Review Independen (`PRODUCTION = NO-GO`). Feature flag `SYSTEM_HEALTH_ENABLED` tetap `false` secara default. Tidak ada perubahan skema database, migrasi, scheduler backup, maupun konfigurasi production.
 
@@ -42,3 +42,20 @@ Status `FAILED`, `PENDING`, `NONE`, `UNKNOWN`, dan `STALE` tidak pernah ditampil
 - **Unduh Snapshot vs Bundle Riwayat:** `Export JSON (Terkini)` mengunduh snapshot saat ini (`POST /settings/database/backup`), sedangkan `Unduh Bundle Riwayat` menggunakan `GET /settings/database/download-bundle/:backupId` hanya untuk baris `VERIFIED` dengan format ID valid `BKP-YYYY-MM-DDTHH-mm-ss-...Z`.
 - **Batas Restore JSON:** Formulir restore di UI hanya menerima file resmi GMS berformat `.json` maksimal **10 MB** (selaras batas parser backend). File binary `.dump` dan restore production ditangani operator berwenang melalui prosedur resmi.
 - **Sanitasi Riwayat:** Item riwayat yang korup, tanpa `backupId`, bertimestamp tidak valid, atau duplikat ditolak sebelum dirender dan jumlahnya dilaporkan sebagai peringatan data parsial.
+
+## 5. Dashboard Kesehatan Sistem ADMIN (PR-4)
+
+- **Feature Flag Frontend:** `VITE_SYSTEM_HEALTH_ENABLED` (default: `false`). Bila bernilai selain `'true'`, menu sidebar `Kesehatan Sistem` disembunyikan dan navigasi langsung ke `/system-health` diarahkan ke `not-found` (*fail-closed*).
+- **Kontrol Akses & Sumber Data:** Halaman `/system-health` (`SystemHealthDashboard.vue`) hanya tersedia bagi peran `ADMIN` dan hanya membaca endpoint *read-only* `GET /api/admin/system-health/{summary,trends,events}`. Dashboard tidak mengakses Docker, tidak memindai filesystem, tidak memicu backup/restore, dan tidak menyimpan data monitoring pada `localStorage` atau `sessionStorage`.
+- **Struktur Lima Tab:**
+  1. `Ringkasan` — status keseluruhan, pembaruan terakhir WIB, kualitas data monitoring, masalah paling berdampak (`P1`/`P2`/`INFO`, waktu mulai, PIC, tindakan pertama, referensi runbook), ringkasan layanan/perlindungan data/rilis, dan grafik tren SVG (`1 jam`, `6 jam`, `24 jam`, `7 hari`).
+  2. `Layanan` — status layanan sesuai kontrak backend (`migrator` `COMPLETED` dengan `exitCode === 0` dinilai normal).
+  3. `Backup & DR` — memakai ulang utilitas `backupStatus.js` PR-3 secara *read-only* tanpa tombol restore otomatis.
+  4. `Kejadian` — daftar insiden dengan filter status/prioritas, pagination, serta durasi deteksi dan respons.
+  5. `Rilis` — identitas versi/commit/digest hanya jika dilaporkan oleh backend.
+- **Polling & Ketahanan Kesalahan:** Pembaruan otomatis `summary` berjalan setiap 60 detik hanya saat komponen aktif, tab browser terlihat, pengguna tetap `ADMIN`, dan fitur aktif. Polling berhenti otomatis pada logout, perubahan identitas/role, *unmount*, atau respons `401`/`403`/`404`. Request memakai `AbortController` + *stale-response guard* dan menangani `429` serta timeout.
+- **Keterbatasan Saat Ini:**
+  - Rincian per-layanan Backend, Frontend, PostgreSQL, dan Nginx belum tersedia pada kontrak backend sehingga ditampilkan `Belum diketahui`.
+  - Versi aplikasi statis tidak dipakai sebagai bukti versi berjalan; data rilis tampil sesuai ketersediaan backend.
+  - Aksi `ACKNOWLEDGE` dan `RESOLVE` belum tersedia karena API backend masih bersifat *read-only*.
+  - Pengaturan tema aplikasi saat ini menggunakan `darkMode: 'media'` default Tailwind CSS dengan gaya header/latar utama aplikasi yang terang pada `PageHeader.vue` dan `MainLayout.vue`.

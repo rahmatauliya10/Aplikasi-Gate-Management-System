@@ -82,6 +82,12 @@ export const routes = [
             meta: { requiresAuth: true, roles: ["ADMIN", "SECURITY", "WAREHOUSE", "QC"] }
         },
         {
+            path: '/system-health',
+            name: 'system-health',
+            component: () => import('../views/SystemHealthDashboard.vue'),
+            meta: { requiresAuth: true, roles: ["ADMIN"], requiresSystemHealthFlag: true }
+        },
+        {
             path: '/settings',
             name: 'settings',
             component: Settings,
@@ -163,6 +169,12 @@ router.beforeEach(async (to, from, next) => {
 
 
     
+    // Check feature flag for read-only system health dashboard (default false)
+    if (to.meta.requiresSystemHealthFlag && import.meta.env.VITE_SYSTEM_HEALTH_ENABLED !== 'true') {
+      next({ name: 'not-found' });
+      return;
+    }
+
     // Check role access
     if (to.meta.roles && !hasRoleAccess(user?.role, to.meta.roles)) {
       next('/unauthorized');

@@ -174,6 +174,12 @@
               <div v-if="sidebarOpen && $route.path === '/history'" class="ml-auto w-1.5 h-1.5 rounded-full bg-[#A0006D]"></div>
             </router-link>
 
+            <router-link v-if="showSystemHealthMenu" to="/system-health" class="nav-link" :class="$route.path === '/system-health' ? 'nav-active' : 'nav-inactive'" :title="!sidebarOpen ? 'Kesehatan Sistem' : ''">
+              <span class="nav-icon material-icons-outlined">monitor_heart</span>
+              <transition name="fade-slide"><span v-if="sidebarOpen" class="nav-text">Kesehatan Sistem</span></transition>
+              <div v-if="sidebarOpen && $route.path === '/system-health'" class="ml-auto w-1.5 h-1.5 rounded-full bg-[#A0006D]"></div>
+            </router-link>
+
             <router-link v-if="hasAccess(['ADMIN'])" to="/settings" class="nav-link" :class="$route.path === '/settings' ? 'nav-active' : 'nav-inactive'" :title="!sidebarOpen ? 'Settings' : ''">
               <span class="nav-icon material-icons-outlined">settings_suggest</span>
               <transition name="fade-slide"><span v-if="sidebarOpen" class="nav-text">System Config</span></transition>
@@ -219,7 +225,8 @@
 </template>
 
 <script setup>
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { isSystemHealthFeatureEnabled } from '../utils/systemHealth'
 import { useNotificationStore } from '../stores/notificationStore'
 import { useAuthStore } from '../stores/authStore'
 import ProfileDropdown from '../components/ProfileDropdown.vue'
@@ -250,6 +257,10 @@ const updateClock = () => {
   const options = { weekday: 'long', year: 'numeric', month: 'short', day: 'numeric' }
   currentDate.value = now.toLocaleDateString('en-GB', { ...options, timeZone: PLANT_TIME_ZONE })
 }
+
+const showSystemHealthMenu = computed(() =>
+  isSystemHealthFeatureEnabled() && hasAccess(['ADMIN']),
+)
 
 const hasAccess = (roles, warehouseCode = null) => {
   const user = authStore.user

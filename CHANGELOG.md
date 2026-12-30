@@ -6,7 +6,7 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
-## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3 Implemented)*
+## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3 Finalized, PR-4 Implemented)*
 
 Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN` di balik feature flag `SYSTEM_HEALTH_ENABLED=false` (default nonaktif), tanpa perubahan skema database/migrasi, workflow bisnis, scheduler backup, maupun konfigurasi production:
 
@@ -48,7 +48,17 @@ Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN
     4. Pencegahan restore ganda sinkron (`isRestoreInFlight`), penguncian pasca-sukses (`isRestoreCompleted`) sampai reload, pembersihan langsung kredensial/checklist/file, penguncian ganti file saat restore berjalan, dan verifikasi kontrak `success: true` backend.
     5. Validasi kontrak struktural bundle riwayat `.gmsbackup` sebelum download (`metadata.system`, `bundleType`, `backupId`, `manifest`, `dumpBase64` tidak kosong, `signature`, batas memori aman 25 MB, tanpa mengklaim verifikasi HMAC di frontend).
     6. Validasi ukuran UTF-8 payload aktual JSON restore (termasuk `backupData` & `adminPassword`) terhadap batas 10 MB backend sebelum submit.
-- **Catatan status:** PR-3 telah difinalisasi; PR-4 sedang diimplementasikan di branch yang sama (`SYSTEM_HEALTH_ENABLED=false`, produksi tetap **NO-GO**).
+- **PR-4 — Read-Only ADMIN System Health Dashboard (`frontend/src/views/SystemHealthDashboard.vue`, `frontend/src/utils/systemHealth.js`, `frontend/src/services/systemHealthService.js`, `frontend/src/router/index.js`, `frontend/src/layouts/MainLayout.vue`, `frontend/.env.example`):**
+  - Menambahkan route `/system-health` dan menu sidebar `Kesehatan Sistem` khusus `ADMIN` di balik feature flag frontend `VITE_SYSTEM_HEALTH_ENABLED=false` (default nonaktif, *fail-closed* ke `not-found` bila nonaktif), terpisah dari flag backend `SYSTEM_HEALTH_ENABLED=false`.
+  - Menyajikan lima tab *read-only* menggunakan endpoint `GET /api/admin/system-health/{summary,trends,events}`:
+    1. **Ringkasan:** status keseluruhan, waktu pembaruan WIB, kualitas data monitoring, `topImpact` (prioritas `P1`/`P2`/`INFO`, sejak kapan, PIC, tindakan pertama, referensi runbook), ringkasan layanan/perlindungan data/rilis, serta grafik tren SVG (`1 jam`, `6 jam`, `24 jam`, `7 hari`) tanpa data fiktif saat riwayat kosong atau tanpa trafik.
+    2. **Layanan:** status layanan dari kontrak backend (`migrator` `COMPLETED` dengan `exitCode === 0` dinilai normal; rincian per-layanan Backend/Frontend/PostgreSQL/Nginx ditandai `Belum diketahui` tanpa pembacaan Docker langsung).
+    3. **Backup & DR:** menggunakan kembali helper `backupStatus.js` PR-3 untuk memisahkan target RPO 6 jam, jadwal otomatis vs backup manual, keterlambatan jadwal, titik pemulihan lokal sah, status lokal/NAS, integritas checksum/HMAC, bukti salinan fisik independen, hasil uji pemulihan, durasi aktual, serta usulan RTO 30 menit menunggu persetujuan IT.
+    4. **Kejadian:** daftar insiden dengan filter status/prioritas, pagination, waktu mulai/deteksi pertama, durasi deteksi & respons, PIC, tindakan pertama, dan referensi runbook (tanpa tombol aktif `ACKNOWLEDGE`/`RESOLVE` selama backend masih *read-only*).
+    5. **Rilis:** identitas rilis hanya dari pengukuran backend (tanpa versi aplikasi statis palsu).
+  - Menerapkan *auto-refresh* terkendali 60 detik khusus `summary` yang berhenti saat tab browser tidak aktif, komponen *unmount*, logout, pergantian identitas/role, atau respons `401`/`403`/`404`; menangani `429` dan timeout; menggunakan `AbortController` + *stale-response guard*; serta tidak menyimpan data monitoring ke `localStorage`/`sessionStorage`.
+  - Menambahkan 11 unit/integration test Vitest/Vue Test Utils (`frontend/src/__tests__/system-health-dashboard.spec.js`).
+- **Catatan status:** PR-3 telah difinalisasi dan PR-4 telah diimplementasikan pada branch pengembangan (`SYSTEM_HEALTH_ENABLED=false`, `VITE_SYSTEM_HEALTH_ENABLED=false`); menunggu independent review Beeru sebelum tahap berikutnya (produksi tetap **NO-GO**).
 
 ---
 
