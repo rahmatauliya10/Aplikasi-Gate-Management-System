@@ -151,6 +151,9 @@
                       </span>
                     </div>
                     <p class="text-xs opacity-90 mt-1">{{ view.overallReason }}</p>
+                    <p v-if="view.sourceConflictNote && view.sourceConflictNote !== view.overallReason" data-testid="source-conflict-note" class="text-[11px] font-semibold mt-1 opacity-95">
+                      {{ view.sourceConflictNote }}
+                    </p>
                   </div>
                 </div>
 
@@ -371,11 +374,22 @@
                 class="px-3.5 py-2.5 rounded-xl border border-amber-200 dark:border-amber-800 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 text-xs flex items-start gap-2"
               >
                 <span class="material-icons text-base text-amber-600 dark:text-amber-400 shrink-0 mt-0.5">warning</span>
-                <span v-if="historyLoadError">{{ historyLoadError.message }}</span>
-                <span v-else-if="historyMeta.isCorruptPayload">Format data riwayat backup tidak valid atau rusak.</span>
-                <span v-else>
-                  Data riwayat parsial: {{ historyMeta.rejectedCount }} entri rusak atau duplikat ditolak.
-                </span>
+                <div class="flex-1 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <span v-if="historyLoadError">{{ historyLoadError.message }}</span>
+                  <span v-else-if="historyMeta.isCorruptPayload">Format data riwayat backup tidak valid atau rusak.</span>
+                  <span v-else>
+                    Data riwayat parsial: {{ historyMeta.rejectedCount }} entri rusak atau duplikat ditolak.
+                  </span>
+                  <button
+                    v-if="historyLoadError"
+                    type="button"
+                    data-testid="retry-history-btn"
+                    @click="loadData"
+                    class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold shrink-0 w-fit"
+                  >
+                    Coba Lagi
+                  </button>
+                </div>
               </div>
 
               <!-- Official Backup History Table -->
@@ -512,7 +526,7 @@
               ]"
               @click="openFilePicker"
             >
-              <input ref="fileInput" type="file" accept=".json" class="hidden" @change="handleFileSelect" />
+              <input ref="fileInput" type="file" accept=".json" class="hidden" :disabled="isRestoring || isRestoreCompleted" @change="handleFileSelect" />
 
               <div v-if="!selectedFile" class="space-y-2">
                 <div class="w-12 h-12 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 flex items-center justify-center mx-auto">
@@ -535,7 +549,7 @@
                     </div>
                   </div>
                 </div>
-                <button type="button" @click.stop="removeSelectedFile" class="text-xs font-semibold text-rose-600 hover:text-rose-800 p-2 shrink-0">
+                <button type="button" :disabled="isRestoring || isRestoreCompleted" @click.stop="removeSelectedFile" class="text-xs font-semibold text-rose-600 hover:text-rose-800 p-2 shrink-0 disabled:text-slate-400 disabled:cursor-not-allowed">
                   Ganti File
                 </button>
               </div>
@@ -618,7 +632,7 @@
                 >
                   <span v-if="isRestoring" class="material-icons text-base animate-spin">refresh</span>
                   <span v-else class="material-icons text-base">restore</span>
-                  {{ isRestoring ? 'Memulihkan Database...' : 'Jalankan Restore Database' }}
+                  {{ isRestoreCompleted ? 'Restore Selesai, Memuat Ulang...' : isRestoring ? 'Memulihkan Database...' : 'Jalankan Restore Database' }}
                 </button>
               </div>
             </div>
@@ -646,10 +660,12 @@ import { getActivePinia } from 'pinia'
 import settingsService from '../services/settingsService'
 import { useAuthStore } from '../stores/authStore'
 import {
+  MAX_BUNDLE_VALIDATION_BYTES,
   MAX_RESTORE_JSON_FILE_BYTES,
   buildManualBackupFeedback,
   canDownloadHistoryBundle,
   createEmptyBackupStatus,
+  estimateUtf8ByteLength,
   formatBackupBytes,
   formatBackupRecordCount,
   formatBackupTimestampWib,
@@ -661,6 +677,7 @@ import {
   resolveBackupDashboardView,
   sanitizeBackupHistory,
   sanitizeDownloadFilename,
+  validateBackupBundlePayload,
 } from '../utils/backupStatus'
 
 const props = defineProps({
@@ -679,6 +696,7 @@ const activeTab = ref('dashboard')
 const isLoading = ref(false)
 const isActionLoading = ref(false)
 const isRestoring = ref(false)
+const isRestoreCompleted = ref(false)
 const isReadingFile = ref(false)
 const isDragging = ref(false)
 const selectedFile = ref(null)
@@ -712,6 +730,7 @@ let sessionGeneration = 0
 let fileReadGeneration = 0
 let activeFileReader = null
 let restoreReloadTimer = null
+let isRestoreInFlight = false
 
 // Fail-closed: absence of authStore NEVER grants monitoring or destructive action permission.
 const isAuthorizedAdminSession = () => {
@@ -719,9 +738,11 @@ const isAuthorizedAdminSession = () => {
   return Boolean(authStore.isAuthenticated && authStore.isAdmin && authStore.token)
 }
 
+// Track user identity + role (NOT rotating access token) so silent token refresh
+// for the same ADMIN user does not abort active reads or hang loading states.
 const currentSessionKey = () => {
   if (!authStore) return ''
-  return `${authStore.user?.id ?? ''}:${authStore.user?.role ?? ''}:${authStore.token ?? ''}`
+  return `${authStore.user?.id ?? ''}:${authStore.user?.role ?? ''}`
 }
 
 const isStillCurrentContext = (expectedSessionGen, expectedSessionKey) =>
@@ -733,6 +754,7 @@ const isStillCurrentContext = (expectedSessionGen, expectedSessionKey) =>
 const canSubmitRestore = computed(() =>
   Boolean(
     !isRestoring.value
+    && !isRestoreCompleted.value
     && !isReadingFile.value
     && selectedFile.value
     && parsedFileRef.value === selectedFile.value
@@ -809,6 +831,8 @@ const resetState = () => {
   isLoading.value = false
   isActionLoading.value = false
   isRestoring.value = false
+  isRestoreCompleted.value = false
+  isRestoreInFlight = false
   isDragging.value = false
   systemStatus.value = createEmptyBackupStatus()
   backupHistory.value = []
@@ -829,6 +853,7 @@ const closeModal = () => {
 }
 
 const openFilePicker = () => {
+  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) return
   if (fileInput.value) fileInput.value.click()
 }
 
@@ -915,10 +940,8 @@ const loadData = async () => {
       isCorruptPayload: sanitized.isCorruptPayload,
     }
   } else {
+    // Keep history error strictly separate so a valid status response (e.g. CRITICAL) is never masked.
     historyLoadError.value = mapApiError(historyRes.reason, 'backup')
-    if (!statusFailed) {
-      statusFailed = historyLoadError.value
-    }
   }
 
   if (monitoringRes.status === 'fulfilled') {
@@ -1041,13 +1064,41 @@ const handleDownloadHistoryBundle = async (item) => {
   try {
     const response = await settingsService.downloadBackupBundle(item.backupId)
     if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+
+    const rawData = response?.data
+    let bundleText = ''
+    if (rawData instanceof Blob) {
+      if (rawData.size > MAX_BUNDLE_VALIDATION_BYTES) {
+        statusMessage.value = {
+          type: 'error',
+          text: 'Ukuran bundle riwayat melebihi batas validasi aman browser (25 MB). Gunakan prosedur operator berwenang.',
+        }
+        return
+      }
+      bundleText = await rawData.text()
+      if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    } else if (typeof rawData === 'string') {
+      bundleText = rawData
+    } else if (rawData && typeof rawData === 'object') {
+      bundleText = JSON.stringify(rawData)
+    }
+
+    const validation = validateBackupBundlePayload(bundleText, item.backupId)
+    if (!validation.valid) {
+      statusMessage.value = {
+        type: 'error',
+        text: validation.reason,
+      }
+      return
+    }
+
     const fallbackName = `GMS_DR_Bundle_${item.backupId}.gmsbackup`
     const filename = extractDispositionFilename(response?.headers, fallbackName)
-    triggerBlobDownload(response.data, filename, 'application/json')
+    triggerBlobDownload(bundleText, filename, 'application/json')
 
     statusMessage.value = {
       type: 'success',
-      text: `Bundle riwayat DR untuk ${item.backupId} (.gmsbackup) berhasil diunduh. Berkas ini untuk prosedur pemulihan operator berwenang, bukan formulir restore JSON.`,
+      text: `Bundle riwayat DR untuk ${item.backupId} (.gmsbackup) lolos validasi struktur dasar dan berhasil diunduh. Verifikasi kriptografis HMAC tetap wajib dilakukan di sisi server/operator berwenang.`,
     }
   } catch (error) {
     if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
@@ -1076,10 +1127,12 @@ const handleFileDrop = (e) => {
 }
 
 const removeSelectedFile = () => {
+  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) return
   clearSensitiveRestoreState()
 }
 
 const processFile = (file) => {
+  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) return
   // Koreksi 05: Immediately clear ALL prior file metadata, checklists, password, and confirm text.
   clearSensitiveRestoreState()
   statusMessage.value = { type: '', text: '' }
@@ -1170,6 +1223,10 @@ const processFile = (file) => {
 }
 
 const handleRestoreDatabase = async () => {
+  // Prevent double-execution synchronously before any await or timer completion.
+  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) {
+    return
+  }
   // Defense-in-depth validation (never rely on disabled button alone).
   if (!isAuthorizedAdminSession()) {
     statusMessage.value = {
@@ -1219,8 +1276,33 @@ const handleRestoreDatabase = async () => {
     return
   }
 
+  // Validate actual UTF-8 request body size including backupData and adminPassword (never logged).
+  let serializedByteLength = 0
+  try {
+    serializedByteLength = estimateUtf8ByteLength(
+      JSON.stringify({
+        backupData: parsedFullBackup.value,
+        adminPassword: adminPasswordConfirm.value,
+      }),
+    )
+  } catch {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Payload restore tidak dapat diserialisasi dengan aman.',
+    }
+    return
+  }
+  if (serializedByteLength > MAX_RESTORE_JSON_FILE_BYTES) {
+    statusMessage.value = {
+      type: 'error',
+      text: 'Ukuran total permintaan restore (termasuk metadata dan konfirmasi) melebihi batas maksimum 10 MB backend.',
+    }
+    return
+  }
+
   const reqSessionGen = sessionGeneration
   const reqSessionKey = currentSessionKey()
+  isRestoreInFlight = true
   isRestoring.value = true
   statusMessage.value = { type: '', text: '' }
 
@@ -1231,9 +1313,20 @@ const handleRestoreDatabase = async () => {
     )
     if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
 
+    if (!res || res.success !== true || !res.data || typeof res.data !== 'object') {
+      statusMessage.value = {
+        type: 'error',
+        text: 'Respons restore dari server tidak sesuai kontrak keberhasilan. Periksa status server sebelum mencoba lagi.',
+      }
+      return
+    }
+
+    // Lock restore controls until reload and clear all sensitive inputs immediately.
+    isRestoreCompleted.value = true
+    clearSensitiveRestoreState()
     statusMessage.value = {
       type: 'success',
-      text: `Restore berhasil. ${typeof res?.data?.totalRecordsRestored === 'number' ? res.data.totalRecordsRestored + ' ' : ''}record dipulihkan.`,
+      text: `Restore berhasil. ${typeof res.data.totalRecordsRestored === 'number' ? res.data.totalRecordsRestored + ' ' : ''}record dipulihkan. Halaman akan dimuat ulang.`,
     }
 
     clearRestoreReloadTimer()
@@ -1252,7 +1345,8 @@ const handleRestoreDatabase = async () => {
         : 'Gagal melakukan restore database. Periksa password, validitas file, atau kebijakan lingkungan server.',
     }
   } finally {
-    if (reqSessionGen === sessionGeneration) {
+    isRestoreInFlight = false
+    if (reqSessionGen === sessionGeneration && !isRestoreCompleted.value) {
       isRestoring.value = false
     }
   }
@@ -1275,6 +1369,7 @@ if (authStore) {
       if (!isAuth || !token || role !== 'ADMIN' || changedIdentityOrRole) {
         resetState()
       }
+      // Normal silent token refresh for the same authenticated ADMIN user preserves active state & FileReader.
     },
   )
 }

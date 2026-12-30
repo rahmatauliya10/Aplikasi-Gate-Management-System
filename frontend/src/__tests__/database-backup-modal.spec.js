@@ -6,8 +6,11 @@ import DatabaseBackupModal from '../components/DatabaseBackupModal.vue'
 import settingsService from '../services/settingsService'
 import { useAuthStore } from '../stores/authStore'
 import {
+  MAX_BUNDLE_VALIDATION_BYTES,
   MAX_RESTORE_JSON_FILE_BYTES,
+  areIndependentCopyChecksComplete,
   buildManualBackupFeedback,
+  estimateUtf8ByteLength,
   canDownloadHistoryBundle,
   createEmptyBackupStatus,
   formatBackupAgeFromMs,
@@ -26,6 +29,7 @@ import {
   resolveBackupDashboardView,
   sanitizeBackupHistory,
   sanitizeDownloadFilename,
+  validateBackupBundlePayload,
 } from '../utils/backupStatus'
 
 vi.mock('../services/settingsService', () => ({
@@ -536,7 +540,19 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
     })
     settingsService.getSystemHealthSummary.mockResolvedValueOnce(makeMonitoringSummary())
     settingsService.downloadBackupBundle.mockResolvedValueOnce({
-      data: '{"bundle":true}',
+      data: JSON.stringify({
+        metadata: {
+          system: 'GMS_GATE_MANAGEMENT_SYSTEM',
+          bundleType: 'PORTABLE_DISASTER_RECOVERY',
+          backupId: VALID_BUNDLE_ID,
+        },
+        manifest: {
+          backupId: VALID_BUNDLE_ID,
+          localStatus: 'VERIFIED',
+        },
+        dumpBase64: 'ZHVtcC1kYXRh',
+        signature: 'hmac-placeholder',
+      }),
       headers: { 'content-disposition': `attachment; filename="GMS_DR_Bundle_${VALID_BUNDLE_ID}.gmsbackup"` },
     })
 
@@ -728,7 +744,7 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
     wrapper.vm.safetyTextConfirm = 'RESTORE'
 
     const restorePromise = wrapper.vm.handleRestoreDatabase()
-    resolveRestore({ data: { totalRecordsRestored: 5 } })
+    resolveRestore({ success: true, data: { totalRecordsRestored: 5 } })
     await restorePromise
     await flushPromises()
 
@@ -786,5 +802,198 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
 
     expect(wrapper.find('[data-testid="card-storage"]').text()).toContain('19% terpakai')
     expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('HEALTHY')
+  })
+
+  it('Tahap A #1: resolves cross-source conflicts (monitoring HEALTHY vs legacy CRITICAL, failed restore drill, incomplete matchedChecks)', () => {
+    // Monitoring HEALTHY vs legacy CRITICAL -> MUST preserve CRITICAL with conflict note
+    const conflictCrit = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({ status: 'CRITICAL' }),
+      monitoringDataProtection: makeMonitoringSummary().data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+    })
+    expect(conflictCrit.overallCode).toBe('CRITICAL')
+    expect(conflictCrit.sourceConflictNote).toContain('Konflik')
+
+    // Valid latest restore drill FAILED -> at least WARNING (never HEALTHY)
+    const drillFail = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus({ lastRestoreTestStatus: 'FAILED', lastRestoreTestDate: '2026-12-29T10:00:00.000Z' }),
+      monitoringDataProtection: makeMonitoringSummary({
+        rtoGovernance: { actualRestoreDuration: { status: 'FAILED', value: 200, testedAtUtc: '2026-12-29T10:00:00.000Z' } },
+      }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+    })
+    expect(drillFail.overallCode).toBe('WARNING')
+    expect(drillFail.restoreDrillMeta.code).toBe('FAILED')
+
+    // Independent copy PROVEN with one false matchedCheck -> card NOT green & overall NOT HEALTHY
+    const partialCopy = {
+      status: 'PROVEN',
+      matchedChecks: {
+        itLocationSeparate: true,
+        backupIdMatch: true,
+        sourceTimestampMatch: false,
+        destinationIntegrityVerified: true,
+        verificationTimeValid: true,
+      },
+    }
+    expect(areIndependentCopyChecksComplete(partialCopy)).toBe(false)
+    const badIndepView = resolveBackupDashboardView({
+      legacyStatus: makeLegacyStatus(),
+      monitoringDataProtection: makeMonitoringSummary({ independentCopy: partialCopy }).data.dimensions.dataProtection,
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+    })
+    expect(badIndepView.independentCopyMeta.tone).not.toBe('emerald')
+    expect(badIndepView.independentCopyMeta.label).toBe('Belum terbukti')
+    expect(badIndepView.overallCode).not.toBe('HEALTHY')
+  })
+
+  it('Tahap A #2: keeps status CRITICAL when getBackupStatus succeeds, getBackupHistory fails, and monitoring returns 404', async () => {
+    settingsService.getBackupStatus.mockResolvedValueOnce({
+      data: makeLegacyStatus({ status: 'CRITICAL', lastBackupAgeHours: null, lastBackupTimestamp: null }),
+    })
+    settingsService.getBackupHistory.mockRejectedValueOnce({ response: { status: 500 } })
+    settingsService.getSystemHealthSummary.mockRejectedValueOnce({ response: { status: 404 } })
+
+    const { wrapper } = mountModal()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('CRITICAL')
+    expect(wrapper.find('[data-testid="backup-load-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="history-warning-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="retry-history-btn"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('Riwayat backup gagal dimuat.')
+  })
+
+  it('Tahap A #3: silent token refresh for the same ADMIN keeps loading & FileReader alive without hanging', async () => {
+    let resolveStatus
+    settingsService.getBackupStatus.mockImplementationOnce(() => new Promise((r) => { resolveStatus = r }))
+    settingsService.getBackupHistory.mockResolvedValueOnce({ data: [makeHistoryItem()] })
+    settingsService.getSystemHealthSummary.mockResolvedValueOnce(makeMonitoringSummary())
+
+    const { wrapper, authStore } = mountModal()
+    await nextTick()
+    expect(wrapper.find('[data-testid="backup-loading-state"]').exists()).toBe(true)
+
+    // Silent JWT refresh for exact same ADMIN user
+    authStore.token = 'refreshed-admin-token-v2'
+    await nextTick()
+
+    resolveStatus({ data: makeLegacyStatus() })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="backup-loading-state"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="overall-status-badge"]').text()).toContain('HEALTHY')
+  })
+
+  it('Tahap A #4 & #6: prevents double restore (double click & direct call), locks post-success until reload, checks backend contract & UTF-8 payload size', async () => {
+    vi.useFakeTimers()
+    let resolveRestore
+    settingsService.getBackupStatus.mockResolvedValue({ data: makeLegacyStatus() })
+    settingsService.getBackupHistory.mockResolvedValue({ data: [makeHistoryItem()] })
+    settingsService.getSystemHealthSummary.mockResolvedValue(makeMonitoringSummary())
+    settingsService.restoreDatabase.mockImplementationOnce(() => new Promise((r) => { resolveRestore = r }))
+
+    const { wrapper } = mountModal()
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('Pemulihan Data')).trigger('click')
+
+    const validFile = { name: 'restore.json', size: 1024 }
+    wrapper.vm.selectedFile = validFile
+    wrapper.vm.parsedFileRef = validFile
+    wrapper.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 10 }
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { items: [] } }
+    wrapper.vm.checklist1 = true
+    wrapper.vm.checklist2 = true
+    wrapper.vm.adminPasswordConfirm = 'admin-pass'
+    wrapper.vm.safetyTextConfirm = 'RESTORE'
+    await nextTick()
+
+    // Trigger double click + direct handler call concurrently
+    const btn = wrapper.find('[data-testid="run-restore-btn"]')
+    await btn.trigger('click')
+    const p2 = wrapper.vm.handleRestoreDatabase()
+    await p2
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+
+    // File replacement blocked while restoring
+    wrapper.vm.processFile({ name: 'other.json', size: 512 })
+    expect(wrapper.vm.selectedFile.name).toBe('restore.json')
+
+    // Backend returns HTTP 200 with valid success: true contract
+    resolveRestore({ success: true, data: { totalRecordsRestored: 10 } })
+    await flushPromises()
+
+    // Still locked after success before 2s timer finishes, and sensitive state cleared immediately
+    expect(wrapper.vm.isRestoreCompleted).toBe(true)
+    expect(wrapper.vm.adminPasswordConfirm).toBe('')
+    expect(wrapper.vm.checklist1).toBe(false)
+    expect(wrapper.vm.selectedFile).toBeNull()
+    await wrapper.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+
+    // Reopen modal for invalid backend contract & >10MB UTF-8 payload check
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('Pemulihan Data')).trigger('click')
+
+    // Payload >10MB UTF-8 rejected before calling restoreDatabase
+    const bigString = 'x'.repeat(MAX_RESTORE_JSON_FILE_BYTES + 100)
+    expect(estimateUtf8ByteLength('€')).toBe(3)
+    wrapper.vm.selectedFile = validFile
+    wrapper.vm.parsedFileRef = validFile
+    wrapper.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 1 }
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { blob: bigString } }
+    wrapper.vm.checklist1 = true
+    wrapper.vm.checklist2 = true
+    wrapper.vm.adminPasswordConfirm = 'admin-pass'
+    wrapper.vm.safetyTextConfirm = 'RESTORE'
+    await wrapper.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('10 MB')
+
+    // Non-success backend HTTP 200 contract treated as failure (retryable)
+    settingsService.restoreDatabase.mockResolvedValueOnce({ success: false })
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { ok: true } }
+    await wrapper.vm.handleRestoreDatabase()
+    expect(wrapper.vm.isRestoreCompleted).toBe(false)
+    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('kontrak keberhasilan')
+  })
+
+  it('Tahap A #5: validates downloaded bundle contract strictly and rejects empty dump / bad id / missing signature / oversized payload', async () => {
+    const validObj = {
+      metadata: { system: 'GMS_GATE_MANAGEMENT_SYSTEM', bundleType: 'PORTABLE_DISASTER_RECOVERY', backupId: VALID_BUNDLE_ID },
+      manifest: { backupId: VALID_BUNDLE_ID, localStatus: 'VERIFIED' },
+      dumpBase64: 'ZHVtcA==',
+      signature: 'sig',
+    }
+    expect(validateBackupBundlePayload(JSON.stringify(validObj), VALID_BUNDLE_ID).valid).toBe(true)
+    expect(validateBackupBundlePayload(JSON.stringify({ ...validObj, dumpBase64: '' }), VALID_BUNDLE_ID).valid).toBe(false)
+    expect(validateBackupBundlePayload(JSON.stringify({ ...validObj, signature: '' }), VALID_BUNDLE_ID).valid).toBe(false)
+    expect(validateBackupBundlePayload(JSON.stringify({ ...validObj, metadata: { ...validObj.metadata, backupId: 'OTHER' } }), VALID_BUNDLE_ID).valid).toBe(false)
+    expect(validateBackupBundlePayload(JSON.stringify({ ...validObj, metadata: { ...validObj.metadata, bundleType: 'WRONG' } }), VALID_BUNDLE_ID).valid).toBe(false)
+    expect(validateBackupBundlePayload('not-json', VALID_BUNDLE_ID).valid).toBe(false)
+    expect(validateBackupBundlePayload('a'.repeat(MAX_BUNDLE_VALIDATION_BYTES + 1), VALID_BUNDLE_ID).valid).toBe(false)
+
+    // In modal: empty dumpBase64 MUST NOT trigger download or success message
+    settingsService.getBackupStatus.mockResolvedValueOnce({ data: makeLegacyStatus() })
+    settingsService.getBackupHistory.mockResolvedValueOnce({ data: [makeHistoryItem({ backupId: VALID_BUNDLE_ID, localStatus: 'VERIFIED' })] })
+    settingsService.getSystemHealthSummary.mockResolvedValueOnce(makeMonitoringSummary())
+    settingsService.downloadBackupBundle.mockResolvedValueOnce({
+      data: JSON.stringify({ ...validObj, dumpBase64: '' }),
+    })
+
+    const origCreate = window.URL.createObjectURL
+    window.URL.createObjectURL = vi.fn(() => 'blob:should-not-happen')
+    try {
+      const { wrapper } = mountModal()
+      await flushPromises()
+      await wrapper.find('[data-testid="download-history-bundle-btn"]').trigger('click')
+      await flushPromises()
+      expect(window.URL.createObjectURL).not.toHaveBeenCalled()
+      expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('kosong')
+    } finally {
+      window.URL.createObjectURL = origCreate
+    }
   })
 })

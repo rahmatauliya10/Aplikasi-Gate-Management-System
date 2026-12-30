@@ -41,7 +41,14 @@ Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN
     10. Mempertahankan visibilitas kegagalan uji pemulihan legacy bila monitoring `UNKNOWN` atau bertentangan.
     11. Validasi & sanitasi payload riwayat backup korup/duplikat/negatif dengan peringatan data parsial.
     12. Menyelaraskan alur restore UI ke format `.json` saja dengan batas 10 MB sesuai backend Express (`app.config.ts`) sebelum `FileReader` dimulai, serta menghilangkan label internal `PR-1`/`PR-2` dari UI pengguna.
-- **Catatan status:** Belum di-merge ke `master`; produksi tetap **NO-GO**. Menunggu *independent review* Beeru atas koreksi PR-3 sebelum memulai PR-4.
+  - Finalisasi PR-3 (6 kondisi tambahan):
+    1. Konsistensi status antarsumber: konflik `HEALTHY` monitoring vs `CRITICAL` legacy mempertahankan `CRITICAL` beserta catatan konflik; uji pemulihan gagal menetapkan minimal `WARNING`; klaim salinan independen `PROVEN` tanpa seluruh `matchedChecks` `true` diturunkan ke `Belum terbukti`.
+    2. Pemisahan error `getBackupStatus()` dan `getBackupHistory()` agar kegagalan riwayat tidak menutupi status `CRITICAL` yang berhasil dimuat (dengan tombol *Coba Lagi* terpisah).
+    3. Kunci sesi berbasis identitas & role pengguna (bukan token JWT berotasi) agar *silent token refresh* untuk `ADMIN` yang sama tidak membatalkan read atau menggantung loading/`FileReader`.
+    4. Pencegahan restore ganda sinkron (`isRestoreInFlight`), penguncian pasca-sukses (`isRestoreCompleted`) sampai reload, pembersihan langsung kredensial/checklist/file, penguncian ganti file saat restore berjalan, dan verifikasi kontrak `success: true` backend.
+    5. Validasi kontrak struktural bundle riwayat `.gmsbackup` sebelum download (`metadata.system`, `bundleType`, `backupId`, `manifest`, `dumpBase64` tidak kosong, `signature`, batas memori aman 25 MB, tanpa mengklaim verifikasi HMAC di frontend).
+    6. Validasi ukuran UTF-8 payload aktual JSON restore (termasuk `backupData` & `adminPassword`) terhadap batas 10 MB backend sebelum submit.
+- **Catatan status:** PR-3 telah difinalisasi; PR-4 sedang diimplementasikan di branch yang sama (`SYSTEM_HEALTH_ENABLED=false`, produksi tetap **NO-GO**).
 
 ---
 

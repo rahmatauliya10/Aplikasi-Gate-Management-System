@@ -6,6 +6,80 @@ export const OFFICIAL_RPO_MS = OFFICIAL_RPO_HOURS * 60 * 60 * 1000
 export const MAX_RESTORE_JSON_FILE_BYTES = 10 * 1024 * 1024
 // Aligned with backend exportPortableBackupBundle(backupId) contract.
 export const BUNDLE_BACKUP_ID_RE = /^BKP-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-\d+Z$/
+// Upper bound for safe in-browser JSON bundle validation (prevents browser OOM on large bundles).
+export const MAX_BUNDLE_VALIDATION_BYTES = 25 * 1024 * 1024
+
+export function estimateUtf8ByteLength(text) {
+  if (typeof text !== 'string') return 0
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength
+  }
+  return text.length * 3
+}
+
+export function areIndependentCopyChecksComplete(independentCopy) {
+  if (!isPlainObject(independentCopy)) return false
+  if (sanitizeDisplayStatus(independentCopy.status) !== 'PROVEN') return false
+  const checks = independentCopy.matchedChecks
+  return Boolean(
+    isPlainObject(checks)
+      && checks.itLocationSeparate === true
+      && checks.backupIdMatch === true
+      && checks.sourceTimestampMatch === true
+      && checks.destinationIntegrityVerified === true
+      && checks.verificationTimeValid === true,
+  )
+}
+
+/**
+ * Validates basic structural contract of a downloaded .gmsbackup bundle before saving.
+ * Never claims cryptographic HMAC verification from the frontend.
+ */
+export function validateBackupBundlePayload(rawText, expectedBackupId) {
+  if (typeof rawText !== 'string' || !rawText.trim()) {
+    return { valid: false, reason: 'Isi bundle riwayat kosong atau tidak dapat dibaca.' }
+  }
+  if (estimateUtf8ByteLength(rawText) > MAX_BUNDLE_VALIDATION_BYTES) {
+    return {
+      valid: false,
+      reason: 'Ukuran bundle riwayat melebihi batas validasi aman browser (25 MB). Gunakan prosedur operator berwenang.',
+    }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(rawText)
+  } catch {
+    return { valid: false, reason: 'Format bundle riwayat bukan JSON yang valid.' }
+  }
+  if (!isPlainObject(parsed)) {
+    return { valid: false, reason: 'Struktur bundle riwayat tidak valid.' }
+  }
+  const meta = parsed.metadata
+  const manifest = parsed.manifest
+  if (!isPlainObject(meta) || meta.system !== 'GMS_GATE_MANAGEMENT_SYSTEM') {
+    return { valid: false, reason: 'Metadata sistem bundle riwayat tidak sesuai GMS.' }
+  }
+  if (meta.bundleType !== 'PORTABLE_DISASTER_RECOVERY') {
+    return { valid: false, reason: 'Tipe bundle riwayat tidak sesuai kontrak pemulihan GMS.' }
+  }
+  if (!expectedBackupId || meta.backupId !== expectedBackupId) {
+    return { valid: false, reason: 'ID backup pada metadata bundle tidak sesuai baris yang dipilih.' }
+  }
+  if (
+    !isPlainObject(manifest)
+    || manifest.backupId !== expectedBackupId
+    || sanitizeDisplayStatus(manifest.localStatus) !== 'VERIFIED'
+  ) {
+    return { valid: false, reason: 'Manifest di dalam bundle tidak tersedia atau tidak konsisten dengan baris yang dipilih.' }
+  }
+  if (typeof parsed.dumpBase64 !== 'string' || parsed.dumpBase64.trim().length === 0) {
+    return { valid: false, reason: 'Artefak dump di dalam bundle kosong atau tidak tersedia di server.' }
+  }
+  if (typeof parsed.signature !== 'string' || parsed.signature.trim().length === 0) {
+    return { valid: false, reason: 'Signature bundle tidak tersedia (verifikasi HMAC wajib di sisi server/operator).' }
+  }
+  return { valid: true, reason: null }
+}
 
 const ALLOWED_DATA_QUALITY = new Set(['HEALTHY', 'PARTIAL', 'STALE', 'UNKNOWN'])
 const MANUAL_BACKUP_TYPES = new Set(['MANUAL_EXPLICIT', 'MANUAL_PRE_UPDATE'])
@@ -769,9 +843,22 @@ export function resolveBackupDashboardView({
     : ''
   const rawMonStatus = hasMonitoring ? sanitizeDisplayStatus(monitoringDataProtection.status) : 'UNKNOWN'
 
+  const restoreDrill = resolveRestoreDrillView(monitoringDataProtection, legacyStatus)
+  const rawIndependentCopy = hasMonitoring && isPlainObject(monitoringDataProtection.independentCopy)
+    ? monitoringDataProtection.independentCopy
+    : null
+  const rawIndependentStatus = sanitizeDisplayStatus(rawIndependentCopy?.status ?? 'UNKNOWN')
+  const independentChecksValid = areIndependentCopyChecksComplete(rawIndependentCopy)
+  const effectiveIndependentStatus =
+    rawIndependentStatus === 'PROVEN' && !independentChecksValid
+      ? 'NOT_PROVEN'
+      : rawIndependentStatus
+  const independentIncompleteConflict = rawIndependentStatus === 'PROVEN' && !independentChecksValid
+
   let overallCode = 'UNKNOWN'
   let overallReason = 'Bukti status perlindungan data belum tersedia.'
   let sourceLabel = 'Belum ada bukti'
+  let sourceConflictNote = ''
 
   if (loadError && !hasMonitoring) {
     overallCode = 'UNKNOWN'
@@ -783,8 +870,22 @@ export function resolveBackupDashboardView({
       // Preserve proven CRITICAL/P1 regardless of monitoring data quality degradation.
       overallCode = 'CRITICAL'
       overallReason = 'Ditemukan masalah kritis pada backup atau integritas data. Periksa bukti terbaru tanpa auto-restore.'
+    } else if (hasLegacy && rawLegacyStatus === 'CRITICAL' && rawMonStatus === 'HEALTHY') {
+      // Cross-source conflict: never display green HEALTHY when legacy API confirms CRITICAL.
+      overallCode = 'CRITICAL'
+      sourceLabel = 'Konflik Sumber (Monitoring & Legacy)'
+      sourceConflictNote = 'Konflik bukti sumber: monitoring melaporkan sehat sementara API backup legacy melaporkan CRITICAL. Kegagalan terkonfirmasi tetap dipertahankan.'
+      overallReason = sourceConflictNote
     } else if (rawMonStatus === 'HEALTHY') {
-      if (hasSufficientHealthyProof(monitoringDataProtection, dataQuality)) {
+      if (restoreDrill.status === 'FAILED') {
+        overallCode = 'WARNING'
+        sourceConflictNote = 'Pengujian pemulihan terakhir yang sah berstatus Gagal, sehingga status perlindungan minimal Perlu perhatian.'
+        overallReason = sourceConflictNote
+      } else if (independentIncompleteConflict) {
+        overallCode = 'WARNING'
+        sourceConflictNote = 'Klaim salinan independen tidak lengkap (salah satu pemeriksaan bukti bernilai false atau hilang).'
+        overallReason = sourceConflictNote
+      } else if (hasSufficientHealthyProof(monitoringDataProtection, dataQuality)) {
         overallCode = 'HEALTHY'
         overallReason = 'Backup otomatis dalam target 6 jam, integritas terverifikasi, salinan independen terbukti, dan kualitas data monitoring sehat.'
       } else if (dataQuality.provided && dataQuality.overall === 'STALE') {
@@ -832,6 +933,9 @@ export function resolveBackupDashboardView({
     } else if (rawLegacyStatus === 'DEGRADED') {
       overallCode = 'WARNING'
       overallReason = 'Salinan NAS belum terverifikasi atau terjadi penurunan status perlindungan.'
+    } else if (restoreDrill.status === 'FAILED') {
+      overallCode = 'WARNING'
+      overallReason = 'Pengujian pemulihan terakhir gagal dan memerlukan peninjauan IT.'
     } else if (rawLegacyStatus === 'PROTECTED') {
       overallCode = 'WARNING'
       overallReason = 'Backup lokal dan NAS tercatat oleh API legacy, namun bukti integritas dan salinan independen belum tersedia dari monitoring.'
@@ -1001,15 +1105,14 @@ export function resolveBackupDashboardView({
       }
 
   const storageKnown = hasLegacy && legacyStatus.storageStatus === 'KNOWN'
-  const restoreDrill = resolveRestoreDrillView(monitoringDataProtection, legacyStatus)
-
   const integrityStatus = sanitizeDisplayStatus(integrity?.status ?? 'UNKNOWN')
-  const independentStatus = sanitizeDisplayStatus(independentCopy?.status ?? 'UNKNOWN')
+  const independentStatus = effectiveIndependentStatus
 
   return {
     overallMeta: getStatusMeta(overallCode),
     overallCode,
     overallReason,
+    sourceConflictNote,
     sourceLabel,
     monitoringState,
     monitoringOverallCode: monitoringOverallStatus
@@ -1056,11 +1159,13 @@ export function resolveBackupDashboardView({
         : 'Bukti verifikasi checksum/HMAC belum tersedia.',
     hmacScopeNote: integrity?.hmacScopeNote ?? null,
     independentCopyMeta: getStatusMeta(independentStatus),
-    independentCopyNote: independentStatus === 'PROVEN'
-      ? 'Lokasi fisik terpisah, ID backup, waktu sumber, dan integritas tujuan cocok.'
-      : independentStatus === 'FAILED'
-        ? 'Pemeriksaan integritas salinan di tujuan gagal.'
-        : 'Salinan NAS tidak otomatis dianggap salinan fisik independen.',
+    independentCopyNote: independentIncompleteConflict
+      ? 'Bukti salinan independen tidak lengkap atau ada pemeriksaan yang belum cocok; tidak dapat diklaim terbukti.'
+      : independentStatus === 'PROVEN'
+        ? 'Lokasi fisik terpisah, ID backup, waktu sumber, dan integritas tujuan cocok.'
+        : independentStatus === 'FAILED'
+          ? 'Pemeriksaan integritas salinan di tujuan gagal.'
+          : 'Salinan NAS tidak otomatis dianggap salinan fisik independen.',
     restoreDrillMeta: restoreDrill.meta,
     restoreDrillDate: restoreDrill.dateText,
     restoreDrillDurationText: restoreDrill.durationText,
