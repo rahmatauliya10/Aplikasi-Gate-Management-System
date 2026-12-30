@@ -9,12 +9,15 @@ import { PrismaModule } from '../prisma/prisma.module';
 import { SystemHealthController } from './system-health.controller';
 import { SystemHealthService } from './system-health.service';
 import { DefaultSystemHealthSourceProvider } from './system-health-source.provider';
+import { AppTelemetryCollector } from './collectors/app-telemetry.collector';
+import { CompositeSystemHealthSourceProvider } from './collectors/composite-source.provider';
 import { InMemorySystemHealthHistoryStore } from './system-health-history.store';
 import { FileSystemHealthHistoryStore } from './system-health-file-history.store';
 import {
   SYSTEM_HEALTH_CLOCK,
   SYSTEM_HEALTH_HISTORY_STORE,
   SYSTEM_HEALTH_SOURCE_PROVIDER,
+  type SystemHealthHistoryStore,
 } from './system-health.types';
 
 function setNoStoreHeaders(
@@ -33,11 +36,11 @@ function setNoStoreHeaders(
   providers: [
     SystemHealthService,
     DefaultSystemHealthSourceProvider,
-    InMemorySystemHealthHistoryStore,
     {
-      provide: SYSTEM_HEALTH_SOURCE_PROVIDER,
-      useExisting: DefaultSystemHealthSourceProvider,
+      provide: AppTelemetryCollector,
+      useFactory: () => new AppTelemetryCollector(),
     },
+    InMemorySystemHealthHistoryStore,
     {
       provide: SYSTEM_HEALTH_HISTORY_STORE,
       useFactory: (inMemory: InMemorySystemHealthHistoryStore) => {
@@ -50,11 +53,38 @@ function setNoStoreHeaders(
       inject: [InMemorySystemHealthHistoryStore],
     },
     {
+      provide: CompositeSystemHealthSourceProvider,
+      useFactory: (
+        telemetry: AppTelemetryCollector,
+        historyStore: SystemHealthHistoryStore,
+      ) =>
+        new CompositeSystemHealthSourceProvider({
+          enabled: process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true',
+          telemetry,
+          historyStore,
+        }),
+      inject: [AppTelemetryCollector, SYSTEM_HEALTH_HISTORY_STORE],
+    },
+    {
+      provide: SYSTEM_HEALTH_SOURCE_PROVIDER,
+      useFactory: (
+        defaultProvider: DefaultSystemHealthSourceProvider,
+        compositeProvider: CompositeSystemHealthSourceProvider,
+      ) =>
+        process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true'
+          ? compositeProvider
+          : defaultProvider,
+      inject: [
+        DefaultSystemHealthSourceProvider,
+        CompositeSystemHealthSourceProvider,
+      ],
+    },
+    {
       provide: SYSTEM_HEALTH_CLOCK,
       useValue: () => Date.now(),
     },
   ],
-  exports: [SystemHealthService],
+  exports: [SystemHealthService, AppTelemetryCollector],
 })
 export class SystemHealthModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {

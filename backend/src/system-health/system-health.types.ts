@@ -139,6 +139,15 @@ export interface SystemHealthHistoryStore {
   getIntegrityState?(): HistoryStoreState;
   getLastReadCorruptCount?(): number;
   loadFromDisk?(evaluationNowMs: number): HistoryStoreState;
+  recordEvent?(
+    rawEvent: SystemHealthEventRecord,
+    evaluationNowMs: number,
+  ): SystemHealthEventRecord | null;
+  recordTrendPoint?(
+    seriesMeta: Omit<SystemHealthTrendSeriesRecord, 'points'>,
+    point: SystemHealthTrendPointRecord,
+    evaluationNowMs: number,
+  ): void;
   getOpenEvents(evaluationNowMs: number): Promise<SystemHealthEventRecord[]>;
   getEvents(
     query: {

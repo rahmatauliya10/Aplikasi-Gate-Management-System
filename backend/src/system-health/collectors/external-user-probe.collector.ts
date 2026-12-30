@@ -1,0 +1,246 @@
+import type {
+  HealthStatus,
+  SourceFreshnessInput,
+} from '../system-health-indicators.util';
+
+export const EXTERNAL_USER_PROBE_SOURCE_ID = 'external-user-probe';
+export const DEFAULT_PROBE_TIMEOUT_MS = 3_000;
+export const MAX_PROBE_TIMEOUT_MS = 5_000;
+export const DEFAULT_PROBE_MAX_RESPONSE_BYTES = 16_384;
+export const DEFAULT_PROBE_MAX_AGE_MS = 180_000;
+
+export type ProbeObserverPerspective =
+  'EXTERNAL_INDEPENDENT' | 'LOCAL_SAME_HOST' | 'UNCONFIGURED';
+
+export interface ProbeFetchResponse {
+  ok: boolean;
+  status: number;
+  text(): Promise<string>;
+  headers?: { get(name: string): string | null };
+}
+
+export type ProbeFetchFn = (
+  url: string,
+  init: { method: 'GET'; signal: AbortSignal; redirect: 'error' },
+) => Promise<ProbeFetchResponse>;
+
+export interface ExternalUserProbeConfig {
+  targetUrl?: string | null;
+  allowedTargets?: string[];
+  observerPerspective?: ProbeObserverPerspective;
+  timeoutMs?: number;
+  maxResponseBytes?: number;
+  maxAgeMs?: number;
+  fetchFn?: ProbeFetchFn;
+  clock?: () => number;
+}
+
+export interface ExternalUserProbeResult {
+  source: SourceFreshnessInput;
+  status: HealthStatus;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  observerPerspective: ProbeObserverPerspective;
+  reason: string;
+}
+
+export function isAllowedProbeUrl(
+  rawUrl: string | null | undefined,
+  allowedTargets: string[],
+): string | null {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return null;
+  if (/[\0\r\n\t]/.test(rawUrl)) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+  const normalizedTarget = parsed.toString();
+  const allowedSet = new Set(
+    allowedTargets
+      .map((u) => {
+        try {
+          return new URL(u.trim()).toString();
+        } catch {
+          return '';
+        }
+      })
+      .filter(Boolean),
+  );
+  return allowedSet.has(normalizedTarget) ? normalizedTarget : null;
+}
+
+/**
+ * Read-only availability probe from the user perspective.
+ *
+ * Security & honesty invariants:
+ * - Strict URL allowlist, no credentials, no redirects, bounded timeout & response size.
+ * - Zero login attempts or business transactions.
+ * - Local/same-host probes are NEVER reported as independent external availability evidence.
+ */
+export class ExternalUserProbeCollector {
+  private readonly targetUrl: string | null;
+  private readonly allowedTargets: string[];
+  private readonly observerPerspective: ProbeObserverPerspective;
+  private readonly timeoutMs: number;
+  private readonly maxResponseBytes: number;
+  private readonly maxAgeMs: number;
+  private readonly fetchFn: ProbeFetchFn;
+  private readonly clock: () => number;
+
+  constructor(config: ExternalUserProbeConfig = {}) {
+    this.allowedTargets = Array.isArray(config.allowedTargets)
+      ? config.allowedTargets
+      : [];
+    this.targetUrl = isAllowedProbeUrl(config.targetUrl, this.allowedTargets);
+    this.observerPerspective = config.observerPerspective ?? 'UNCONFIGURED';
+    this.timeoutMs =
+      typeof config.timeoutMs === 'number' && config.timeoutMs >= 100
+        ? Math.min(MAX_PROBE_TIMEOUT_MS, Math.floor(config.timeoutMs))
+        : DEFAULT_PROBE_TIMEOUT_MS;
+    this.maxResponseBytes =
+      typeof config.maxResponseBytes === 'number' &&
+      config.maxResponseBytes >= 256
+        ? Math.min(65_536, Math.floor(config.maxResponseBytes))
+        : DEFAULT_PROBE_MAX_RESPONSE_BYTES;
+    this.maxAgeMs =
+      typeof config.maxAgeMs === 'number' && config.maxAgeMs >= 10_000
+        ? Math.floor(config.maxAgeMs)
+        : DEFAULT_PROBE_MAX_AGE_MS;
+    this.fetchFn = config.fetchFn ?? ((url, init) => fetch(url, init));
+    this.clock = config.clock ?? (() => Date.now());
+  }
+
+  async runProbe(): Promise<ExternalUserProbeResult> {
+    const nowMs = this.clock();
+    const nowIso = new Date(nowMs).toISOString();
+
+    if (this.observerPerspective !== 'EXTERNAL_INDEPENDENT') {
+      return {
+        source: {
+          sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+          measuredAt: null,
+          receivedAt: nowIso,
+          validUntil: null,
+          maxAgeMs: this.maxAgeMs,
+        },
+        status: 'UNKNOWN',
+        httpStatus: null,
+        latencyMs: null,
+        observerPerspective: this.observerPerspective,
+        reason:
+          this.observerPerspective === 'LOCAL_SAME_HOST'
+            ? 'Probe lokal tidak dianggap bukti akses eksternal pengguna independen.'
+            : 'Titik pengamatan eksternal independen belum dikonfigurasi.',
+      };
+    }
+
+    if (!this.targetUrl) {
+      return {
+        source: {
+          sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+          measuredAt: null,
+          receivedAt: nowIso,
+          validUntil: null,
+          maxAgeMs: this.maxAgeMs,
+        },
+        status: 'UNKNOWN',
+        httpStatus: null,
+        latencyMs: null,
+        observerPerspective: this.observerPerspective,
+        reason: 'Target probe tidak tersedia atau tidak berada pada allowlist.',
+      };
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+    const startMs = this.clock();
+
+    try {
+      const response = await this.fetchFn(this.targetUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        redirect: 'error',
+      });
+      const contentLenHeader = response.headers?.get('content-length');
+      if (contentLenHeader) {
+        const parsedLen = Number(contentLenHeader);
+        if (Number.isFinite(parsedLen) && parsedLen > this.maxResponseBytes) {
+          throw new Error('PROBE_RESPONSE_TOO_LARGE');
+        }
+      }
+      const bodyText = await response.text();
+      if (Buffer.byteLength(bodyText, 'utf8') > this.maxResponseBytes) {
+        throw new Error('PROBE_RESPONSE_TOO_LARGE');
+      }
+
+      const endMs = this.clock();
+      const endIso = new Date(endMs).toISOString();
+      const latencyMs = Math.max(0, endMs - startMs);
+      const validUntilIso = new Date(endMs + this.maxAgeMs).toISOString();
+
+      if (response.ok && response.status >= 200 && response.status < 300) {
+        return {
+          source: {
+            sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+            measuredAt: endIso,
+            receivedAt: endIso,
+            validUntil: validUntilIso,
+            maxAgeMs: this.maxAgeMs,
+          },
+          status: 'HEALTHY',
+          httpStatus: response.status,
+          latencyMs,
+          observerPerspective: this.observerPerspective,
+          reason: 'Endpoint publik merespons normal.',
+        };
+      }
+
+      return {
+        source: {
+          sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+          measuredAt: endIso,
+          receivedAt: endIso,
+          validUntil: validUntilIso,
+          maxAgeMs: this.maxAgeMs,
+        },
+        status: 'CRITICAL',
+        httpStatus: response.status,
+        latencyMs,
+        observerPerspective: this.observerPerspective,
+        reason: `Endpoint publik mengembalikan HTTP ${response.status}.`,
+      };
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : '';
+      const isAbort =
+        controller.signal.aborted ||
+        (err instanceof Error && err.name === 'AbortError');
+      const isTooLarge = errMsg === 'PROBE_RESPONSE_TOO_LARGE';
+      const endMs = this.clock();
+      const endIso = new Date(endMs).toISOString();
+      return {
+        source: {
+          sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+          measuredAt: endIso,
+          receivedAt: endIso,
+          validUntil: new Date(endMs + this.maxAgeMs).toISOString(),
+          maxAgeMs: this.maxAgeMs,
+        },
+        status: isTooLarge ? 'UNKNOWN' : 'CRITICAL',
+        httpStatus: null,
+        latencyMs: null,
+        observerPerspective: this.observerPerspective,
+        reason: isTooLarge
+          ? 'Respons probe melebihi batas ukuran aman.'
+          : isAbort
+            ? 'Probe eksternal melewati batas waktu.'
+            : 'Probe eksternal gagal menjangkau target.',
+      };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+}

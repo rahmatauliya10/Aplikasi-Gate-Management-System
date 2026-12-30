@@ -1,6 +1,6 @@
 # System Health Monitoring & Backup Visibility (GMS v6.1.0 — In Review)
 
-Dokumen ini menjelaskan arsitektur publik-safe untuk fitur pemantauan kesehatan sistem dan penyempurnaan tampilan status backup pada branch pengembangan `v6.1.0` (PR-1 s.d. PR-4).
+Dokumen ini menjelaskan arsitektur publik-safe untuk fitur pemantauan kesehatan sistem dan penyempurnaan tampilan status backup pada branch pengembangan `v6.1.0` (PR-1 s.d. PR-5).
 
 > **Status:** Pengembangan / Review Independen (`PRODUCTION = NO-GO`). Feature flag `SYSTEM_HEALTH_ENABLED` tetap `false` secara default. Tidak ada perubahan skema database, migrasi, scheduler backup, maupun konfigurasi production.
 
@@ -62,3 +62,40 @@ Status `FAILED`, `PENDING`, `NONE`, `UNKNOWN`, dan `STALE` tidak pernah ditampil
   - Versi aplikasi statis tidak dipakai sebagai bukti versi berjalan; data rilis tampil sesuai ketersediaan backend.
   - Aksi `ACKNOWLEDGE` dan `RESOLVE` belum tersedia karena API backend masih bersifat *read-only*.
   - Pengaturan tema aplikasi saat ini menggunakan `darkMode: 'media'` default Tailwind CSS dengan gaya header/latar utama aplikasi yang terang pada `PageHeader.vue` dan `MainLayout.vue`.
+
+## 6. Collector Monitoring Terisolasi (PR-5)
+
+### Aliran Data & Feature Flags
+```text
+app-telemetry (memori, tanpa PII)     ─┐
+windows-host-collector (file atomik)  ─┼─> CompositeSystemHealthSourceProvider (collectOnce background)
+external-user-probe (allowlist GET)   ─┘        │
+                                                ├─> Snapshot immutable di memori ─> GET /api/admin/system-health/* ─> Dashboard PR-4
+                                                └─> History Store terpisah (90 hari, deduplikasi OPEN P1)
+```
+
+Seluruh feature flag **wajib tetap `false` secara default** hingga review independen dan persetujuan operator selesai:
+- `SYSTEM_HEALTH_ENABLED=false` (API backend)
+- `SYSTEM_HEALTH_COLLECTOR_ENABLED=false` (collector & evaluator background)
+- `VITE_SYSTEM_HEALTH_ENABLED=false` (menu & halaman frontend)
+
+### Konfigurasi Tanpa Secret, Interval & Batas Freshness
+- `SYSTEM_HEALTH_SNAPSHOT_DIR`: direktori khusus monitoring untuk membaca snapshot file (tanpa symlink/traversal; batas ukuran 512 KB).
+- `SYSTEM_HEALTH_SNAPSHOT_FILE`: nama file snapshot (default `windows-host-snapshot.json`).
+- `SYSTEM_HEALTH_HISTORY_DIR`: direktori khusus history store terpisah di luar database PostgreSQL bisnis.
+- **Interval & Freshness:**
+  - `app-telemetry`: jendela 60 detik, `maxSamples = 500`, `maxAgeMs = 120000` ms.
+  - `windows-host-collector`: `maxAgeMs = 180000` ms (timestamp UTC ISO-8601 milidetik `yyyy-MM-ddTHH:mm:ss.fffZ`).
+  - `external-user-probe`: `timeoutMs = 3000` (maks 5000 ms), `maxResponseBytes = 16384`, `maxAgeMs = 180000` ms.
+  - Siklus evaluator background: 60 detik (`timer.unref()`, dibersihkan saat `onModuleDestroy()`).
+- **Dampak Performa:** Pengukuran `app-telemetry` hanya memakai ring buffer numerik terbatas di memori; request GET dashboard tidak memindai filesystem, tidak menjalankan perintah OS, tidak menyentuh Docker socket, dan tidak menulis riwayat.
+
+### Panduan Aktivasi & Penonaktifan (Tahap Mendatang / Setelah Persetujuan)
+- **Aktivasi terisolasi/terkendali:** Jalankan `scripts/collect-gms-host-snapshot.ps1` secara *read-only* (mode fixture untuk uji coba: `-FixturePath <file> -DryRun`), pastikan direktori snapshot dan history terpisah dengan izin minimum, lalu set `SYSTEM_HEALTH_ENABLED=true`, `SYSTEM_HEALTH_COLLECTOR_ENABLED=true`, dan `VITE_SYSTEM_HEALTH_ENABLED=true` hanya setelah seluruh gate persetujuan lulus.
+- **Penonaktifan segera:** Set `SYSTEM_HEALTH_COLLECTOR_ENABLED=false` (dan bila perlu `SYSTEM_HEALTH_ENABLED=false`, `VITE_SYSTEM_HEALTH_ENABLED=false`). Backend kembali otomatis ke `DefaultSystemHealthSourceProvider` (`UNKNOWN`) tanpa timer aktif dan tanpa menyentuh transaksi maupun scheduler backup.
+
+### Batasan Sumber & Arti Status
+- Kebutuhan izin minimum host collector: akses *read-only* pada allowlist 5 container GMS (`gate-system-backend`, `gate-system-frontend`, `gate-system-nginx`, `gate-system-postgres`, `gate-system-migrator`); dilarang mengakses Pacific, `.env`, secret, compose, ACL, atau menjalankan prune/restart.
+- Keberadaan hash checksum atau string signature saja tidak dianggap terverifikasi (`checksumValid`/`hmacValid` memerlukan boolean eksplisit dari verifier berwenang).
+- Salinan NAS tidak otomatis dianggap lokasi fisik independen (`NOT_PROVEN` bila belum dikonfirmasi IT).
+- Probe lokal (`LOCAL_SAME_HOST`) tidak dianggap bukti akses eksternal pengguna (`UNKNOWN`).

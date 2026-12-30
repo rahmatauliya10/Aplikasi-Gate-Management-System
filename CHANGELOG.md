@@ -6,7 +6,7 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
-## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3 Finalized, PR-4 Hardened)*
+## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3/PR-4 Finalized, PR-5 Implemented)*
 
 Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN` di balik feature flag `SYSTEM_HEALTH_ENABLED=false` (default nonaktif), tanpa perubahan skema database/migrasi, workflow bisnis, scheduler backup, maupun konfigurasi production:
 
@@ -68,7 +68,18 @@ Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN
     7. Perbaikan urutan evaluasi migrator: `FAILED` atau `exitCode !== 0` selalu `CRITICAL` (mendahului `RUNNING` -> `WARNING`, `COMPLETED` + `0` -> `HEALTHY`).
     8. Kunci operasi restore lintas tutup/buka ulang/*remount* modal menggunakan `reactive()` lock di memori (mencegah restore ganda saat *in-flight* maupun *completed-pending-reload*, tetap *retryable* pada kegagalan kontrak, dan menampilkan peringatan verifikasi saat timeout).
   - Penyempurnaan visual lokal komponen dashboard: kontras banner dark mode solid, timestamp `tabular-nums`, label awal/akhir/min/maks + tooltip SVG pada grafik tren, serta tombol rentang grafik rapi pada tablet tanpa mengubah tema global.
-- **Catatan status:** PR-3 dan hardening akhir PR-4 telah selesai pada branch pengembangan (`SYSTEM_HEALTH_ENABLED=false`, `VITE_SYSTEM_HEALTH_ENABLED=false`); menunggu independent review Beeru sebelum implementasi collector monitoring aktual (produksi tetap **NO-GO**).
+- **PR-4 Final Corrections (`frontend/src/services/api.js`, `settingsService.js`, `DatabaseBackupModal.vue`, `systemHealth.js`, `SystemHealthDashboard.vue`):**
+  - Mencegah *automatic 401 refresh + replay* pada POST non-idempoten `/settings/database/trigger`, `/settings/database/restore`, dan `/settings/database/backup` (termasuk saat request berada di belakang *refresh* aktif) melalui `skipAuthRetry: true` dan guard URL defense-in-depth, tanpa mengubah perilaku GET monitoring, login, maupun workflow transaksi existing.
+  - Memperbaiki konsistensi konflik `P2` vs `HEALTHY` pada `normalizeSummaryPayload()`.
+  - Memisahkan identitas query pada `trends` dan `events` agar data lama milik filter/halaman/rentang berbeda tidak pernah ditampilkan di bawah label baru saat gagal/timeout.
+  - Menegakkan masa tunggu `Retry-After` (HTTP `429`) secara seragam pada polling, refresh manual, *Coba Lagi*, pergantian tab, perubahan filter, dan pagination dengan tampilan hitung mundur.
+- **PR-5 — Isolated Read-Only Monitoring Collectors (`backend/src/system-health/collectors/`, `scripts/collect-gms-host-snapshot.ps1`):**
+  - Menambahkan arsitektur tiga sumber di balik feature flag `SYSTEM_HEALTH_COLLECTOR_ENABLED=false` (default nonaktif; `SYSTEM_HEALTH_ENABLED=false` dan `VITE_SYSTEM_HEALTH_ENABLED=false` tetap default):
+    1. `app-telemetry` (`app-telemetry.collector.ts`): pengukuran latensi P95 bisnis ringan di memori (ring buffer terbatas 500 sampel, jendela 60 detik, tanpa PII/body/token/identitas/transaksi), memisahkan trafik probe/monitoring/sintetis, mempertahankan `0` asli dan melaporkan `NO_TRAFFIC`/`p95Ms: null` tanpa trafik bisnis.
+    2. `windows-host-collector` (`file-snapshot.reader.ts` & `scripts/collect-gms-host-snapshot.ps1`): collector Windows *read-only* terpisah (allowlist container GMS saja, tanpa menyentuh Pacific/`.env`/ACL/Scheduled Task/compose/prune), pembacaan file terbatas (512 KB, anti-symlink/traversal via `secure-path.util.ts`), penulisan atomik, format UTC milidetik ketat, serta pelestarian bukti valid terakhir.
+    3. `external-user-probe` (`external-user-probe.collector.ts`): adapter probe HTTP *read-only* dengan allowlist URL ketat, timeout & batas ukuran respons, tanpa kredensial/transaksi, serta membedakan `LOCAL_SAME_HOST` (`UNKNOWN`) dari `EXTERNAL_INDEPENDENT`.
+  - `CompositeSystemHealthSourceProvider` menjalankan pengumpulan di luar request GET (GET hanya membaca snapshot immutable di memori), mencatat tren (`recordTrendPoint`) dan insiden terdeduplikasi (`recordEvent`) pada history store terpisah, mempertahankan insiden `OPEN P1` saat sumber hilang, dan membersihkan timer saat shutdown.
+- **Catatan status:** PR-3, PR-4 final, dan PR-5 telah diimplementasikan pada branch pengembangan dengan seluruh feature flag default `false`; menunggu independent review Beeru sebelum aktivasi collector di lingkungan aktual (produksi tetap **NO-GO**).
 
 ---
 

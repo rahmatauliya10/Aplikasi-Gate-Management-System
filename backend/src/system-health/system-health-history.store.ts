@@ -15,6 +15,7 @@ import {
   type SystemHealthEventRecord,
   type SystemHealthHistoryCapacityInfo,
   type SystemHealthHistoryStore,
+  type SystemHealthTrendPointRecord,
   type SystemHealthTrendSeriesRecord,
 } from './system-health.types';
 import type {
@@ -245,6 +246,30 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
   seedEventsForIsolatedUse(records: SystemHealthEventRecord[]): void {
     this.events = Array.isArray(records) ? [...records] : [];
     this.lastOpenEventsCorruptCount = 0;
+  }
+
+  recordTrendPoint(
+    seriesMeta: Omit<SystemHealthTrendSeriesRecord, 'points'>,
+    point: SystemHealthTrendPointRecord,
+    evaluationNowMs: number,
+  ): void {
+    if (!seriesMeta || typeof seriesMeta.logicalId !== 'string') return;
+    const cutoffMs = evaluationNowMs - this.retentionDays * MS_PER_DAY;
+    const existing = this.seriesMap.get(seriesMeta.logicalId);
+    const nextPoints = existing ? [...existing.points, point] : [point];
+    const bounded = nextPoints
+      .filter((pt) => {
+        const parsed = parseStrictUtcTimestamp(
+          pt.measuredAtUtc,
+          evaluationNowMs,
+        );
+        return parsed.ok && parsed.ms >= cutoffMs;
+      })
+      .slice(-SYSTEM_HEALTH_MAX_TREND_POINTS_PER_SERIES);
+    this.seriesMap.set(seriesMeta.logicalId, {
+      ...seriesMeta,
+      points: bounded,
+    });
   }
 
   seedSeriesForIsolatedUse(series: SystemHealthTrendSeriesRecord[]): void {
