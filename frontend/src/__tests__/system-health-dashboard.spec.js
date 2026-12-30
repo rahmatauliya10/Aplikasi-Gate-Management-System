@@ -922,4 +922,41 @@ describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () =>
     expect(rows.coreRows[1].detail).toContain('tanpa health check')
     expect(rows.latency.sampleNote).toContain('500 sampel')
   })
+
+  it('promotes destination integrity FAILED to CRITICAL even when monitoring status conflicts', () => {
+    const res = normalizeSummaryPayload({
+      success: true,
+      meta: {
+        generatedAtUtc: '2026-12-29T12:20:00.000Z',
+        sourceState: 'OK',
+        historyState: 'OK',
+        dataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0, missingCriticalSourceIds: [] },
+      },
+      data: {
+        overallStatus: 'HEALTHY',
+        overallReason: 'Sehat',
+        priority: 'NONE',
+        dimensions: {
+          services: { status: 'HEALTHY', coreServicesRunning: { value: 4, total: 4 } },
+          dataProtection: {
+            status: 'WARNING',
+            independentCopy: {
+              status: 'FAILED',
+              matchedChecks: {
+                itLocationSeparate: true,
+                backupIdMatch: true,
+                sourceTimestampMatch: true,
+                destinationIntegrityVerified: false,
+                verificationTimeValid: true,
+              },
+            },
+          },
+          releaseIdentity: { status: 'HEALTHY' },
+        },
+      },
+    })
+    expect(res.ok).toBe(true)
+    expect(res.value.overallStatus).toBe('CRITICAL')
+    expect(res.value.backupView.overallCode).toBe('CRITICAL')
+  })
 })

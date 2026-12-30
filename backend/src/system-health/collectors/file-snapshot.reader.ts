@@ -21,6 +21,7 @@ import {
   sanitizeIdentifier,
 } from '../system-health-sanitizer.util';
 import type {
+  ServicesObservationState,
   SystemHealthServiceDetailInput,
   SystemHealthStorageInput,
 } from '../system-health.types';
@@ -95,6 +96,7 @@ export interface ParsedHostSnapshot {
   sequence: number | null;
   canonicalHash: string;
   servicesStatus: HealthStatus;
+  servicesObservationState?: ServicesObservationState;
   coreServicesRunning: number | null;
   coreServicesHealthy: number | null;
   coreServicesTotal: number | null;
@@ -555,6 +557,28 @@ export class FileSnapshotReader {
       rawBackup.backups,
       this.maxBackupRecords,
     );
+    const upstreamRejected =
+      typeof rawBackup.rejectedRecordCount === 'number' &&
+      Number.isInteger(rawBackup.rejectedRecordCount) &&
+      rawBackup.rejectedRecordCount > 0
+        ? rawBackup.rejectedRecordCount
+        : typeof parsed.backupInvalidRecordCount === 'number' &&
+            Number.isInteger(parsed.backupInvalidRecordCount) &&
+            parsed.backupInvalidRecordCount > 0
+          ? parsed.backupInvalidRecordCount
+          : 0;
+    const totalBackupInvalidCount = invalidCount + upstreamRejected;
+    const rawObsState =
+      typeof parsed.servicesObservationState === 'string'
+        ? parsed.servicesObservationState.trim().toUpperCase()
+        : '';
+    const servicesObservationState: ServicesObservationState | undefined =
+      rawObsState === 'OBSERVED' ||
+      rawObsState === 'PARTIAL' ||
+      rawObsState === 'FAILED' ||
+      rawObsState === 'UNKNOWN'
+        ? rawObsState
+        : undefined;
 
     const rawUpload = isPlainObject(parsed.uploadReadinessEvidence)
       ? parsed.uploadReadinessEvidence
@@ -592,6 +616,7 @@ export class FileSnapshotReader {
       sequence: seq,
       canonicalHash,
       servicesStatus: sanitizeHealthStatus(parsed.servicesStatus),
+      servicesObservationState,
       coreServicesRunning: toFiniteNonNeg(parsed.coreServicesRunning),
       coreServicesHealthy: toFiniteNonNeg(parsed.coreServicesHealthy),
       coreServicesTotal: toFiniteNonNeg(parsed.coreServicesTotal),
@@ -618,13 +643,13 @@ export class FileSnapshotReader {
       backup: {
         backups: backupRecords,
         evidenceComplete:
-          rawBackup.evidenceComplete === true && invalidCount === 0,
+          rawBackup.evidenceComplete === true && totalBackupInvalidCount === 0,
         independentCopyProof: sanitizeIndependentProof(
           rawBackup.independentCopyProof,
         ),
         restoreDrill: sanitizeRestoreDrill(rawBackup.restoreDrill),
       },
-      backupInvalidRecordCount: invalidCount,
+      backupInvalidRecordCount: totalBackupInvalidCount,
       release: rawRelease
         ? {
             activePointerSha: sanitizeGitSha(rawRelease.activePointerSha),

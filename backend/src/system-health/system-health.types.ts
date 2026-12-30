@@ -78,9 +78,13 @@ export interface SystemHealthStorageInput {
   freeBytes: number | null;
 }
 
+export type ServicesObservationState =
+  'OBSERVED' | 'PARTIAL' | 'FAILED' | 'UNKNOWN';
+
 export interface SystemHealthSnapshot {
   sources?: SourceFreshnessInput[];
   servicesStatus?: HealthStatus;
+  servicesObservationState?: ServicesObservationState;
   coreServicesRunning?: number | null;
   coreServicesHealthy?: number | null;
   coreServicesTotal?: number | null;

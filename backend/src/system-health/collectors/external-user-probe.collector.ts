@@ -247,8 +247,56 @@ export class ExternalUserProbeCollector {
         signal: controller.signal,
         redirect: 'error',
       });
+      const receivedHttpStatus = response.status;
+      const isCriticalGatewayHttp =
+        receivedHttpStatus === 502 ||
+        receivedHttpStatus === 503 ||
+        receivedHttpStatus === 504;
 
-      await readResponseBounded(response, this.maxResponseBytes, controller);
+      try {
+        await readResponseBounded(response, this.maxResponseBytes, controller);
+      } catch (readErr) {
+        const readMsg = readErr instanceof Error ? readErr.message : '';
+        if (readMsg === 'PROBE_RESPONSE_TOO_LARGE') {
+          const endMs = this.clock();
+          const endIso = new Date(endMs).toISOString();
+          const latencyMs = Math.max(0, endMs - startMs);
+          const validUntilIso = new Date(endMs + this.maxAgeMs).toISOString();
+          if (isCriticalGatewayHttp) {
+            return {
+              source: {
+                sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+                measuredAt: endIso,
+                receivedAt: endIso,
+                validUntil: validUntilIso,
+                maxAgeMs: this.maxAgeMs,
+              },
+              status: 'CRITICAL',
+              httpStatus: receivedHttpStatus,
+              latencyMs,
+              observerPerspective: this.observerPerspective,
+              failureCode: `HTTP_${receivedHttpStatus}_OVERSIZED`,
+              reason: `Endpoint publik mengembalikan HTTP ${receivedHttpStatus} (pembacaan respons dihentikan karena melebihi batas ukuran).`,
+            };
+          }
+          return {
+            source: {
+              sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
+              measuredAt: endIso,
+              receivedAt: endIso,
+              validUntil: validUntilIso,
+              maxAgeMs: this.maxAgeMs,
+            },
+            status: 'UNKNOWN',
+            httpStatus: receivedHttpStatus,
+            latencyMs,
+            observerPerspective: this.observerPerspective,
+            failureCode: 'RESPONSE_TOO_LARGE',
+            reason: 'Respons probe melebihi batas ukuran aman.',
+          };
+        }
+        throw readErr;
+      }
 
       const endMs = this.clock();
       const endIso = new Date(endMs).toISOString();

@@ -66,11 +66,14 @@ $AllowedCoreContainers = @(
     @{ id = "gate-system-postgres"; name = "PostgreSQL" }
 )
 $AllowedMigratorContainer = "gate-system-migrator"
+$AllowedBackupTypes = @("AUTOMATIC_6HR", "MANUAL_EXPLICIT", "MANUAL_PRE_UPDATE", "AUTO_PRE_RESTORE")
+$AllowedLocalStatuses = @("VERIFIED", "FAILED", "UNKNOWN")
 
 function Get-GmsOptionalProp {
     param($Obj, [string]$Name, $Default = $null)
-    if ($null -ne $Obj -and $Obj.PSObject.Properties.Name -contains $Name) {
-        return $Obj.$Name
+    if ($null -ne $Obj) {
+        $prop = $Obj.PSObject.Properties[$Name]
+        if ($null -ne $prop) { return $prop.Value }
     }
     return $Default
 }
@@ -78,14 +81,28 @@ function Get-GmsOptionalProp {
 function Read-GmsBoundedJson {
     param([string]$FilePath, [int]$MaxBytes)
     if (-not $FilePath -or -not (Test-Path -LiteralPath $FilePath -PathType Leaf)) {
-        return $null
+        return @{ ok = $false; reason = "MISSING"; data = $null }
     }
-    $item = Get-Item -LiteralPath $FilePath -ErrorAction Stop
-    if ($item.Length -le 0 -or $item.Length -gt $MaxBytes) {
-        return $null
+    try {
+        $item = Get-Item -LiteralPath $FilePath -ErrorAction Stop
+        if ($item.Length -le 0) {
+            return @{ ok = $false; reason = "EMPTY"; data = $null }
+        }
+        if ($item.Length -gt $MaxBytes) {
+            return @{ ok = $false; reason = "OVERSIZED"; data = $null }
+        }
+        $raw = [System.IO.File]::ReadAllText($item.FullName, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($raw)) {
+            return @{ ok = $false; reason = "EMPTY"; data = $null }
+        }
+        $parsed = $raw | ConvertFrom-Json -ErrorAction Stop
+        if ($null -eq $parsed) {
+            return @{ ok = $false; reason = "INVALID_JSON"; data = $null }
+        }
+        return @{ ok = $true; reason = $null; data = $parsed }
+    } catch {
+        return @{ ok = $false; reason = "CORRUPT_JSON"; data = $null }
     }
-    $raw = [System.IO.File]::ReadAllText($item.FullName, [System.Text.Encoding]::UTF8)
-    return ($raw | ConvertFrom-Json)
 }
 
 function Resolve-GmsContainerHealth {
@@ -95,30 +112,30 @@ function Resolve-GmsContainerHealth {
 
     if ($st -eq "running") {
         if ($hl -eq "healthy") {
-            return @{ state = "RUNNING"; health = "HEALTHY"; status = "HEALTHY" }
+            return @{ state = "RUNNING"; health = "HEALTHY"; status = "HEALTHY"; observed = $true }
         }
         if ($hl -eq "unhealthy") {
-            return @{ state = "RUNNING"; health = "UNHEALTHY"; status = "CRITICAL" }
+            return @{ state = "RUNNING"; health = "UNHEALTHY"; status = "CRITICAL"; observed = $true }
         }
         if ($hl -eq "starting") {
-            return @{ state = "RUNNING"; health = "STARTING"; status = "WARNING" }
+            return @{ state = "RUNNING"; health = "STARTING"; status = "WARNING"; observed = $true }
         }
         # Running without health check MUST NOT claim verified healthy!
-        return @{ state = "RUNNING"; health = "NONE"; status = "UNKNOWN" }
+        return @{ state = "RUNNING"; health = "NONE"; status = "UNKNOWN"; observed = $true }
     }
     if ($st -eq "exited") {
-        return @{ state = "EXITED"; health = "NONE"; status = "CRITICAL" }
+        return @{ state = "EXITED"; health = "NONE"; status = "CRITICAL"; observed = $true }
     }
     if ($st -eq "restarting") {
-        return @{ state = "RESTARTING"; health = "NONE"; status = "CRITICAL" }
+        return @{ state = "RESTARTING"; health = "NONE"; status = "CRITICAL"; observed = $true }
     }
     if ($st -eq "not_found") {
-        return @{ state = "NOT_FOUND"; health = "UNKNOWN"; status = "UNKNOWN" }
+        return @{ state = "NOT_FOUND"; health = "UNKNOWN"; status = "UNKNOWN"; observed = $false }
     }
     if ($st -eq "error") {
-        return @{ state = "ERROR"; health = "UNKNOWN"; status = "UNKNOWN" }
+        return @{ state = "ERROR"; health = "UNKNOWN"; status = "UNKNOWN"; observed = $false }
     }
-    return @{ state = "UNKNOWN"; health = "UNKNOWN"; status = "UNKNOWN" }
+    return @{ state = "UNKNOWN"; health = "UNKNOWN"; status = "UNKNOWN"; observed = $false }
 }
 
 function Read-GmsStorageEvidence {
@@ -147,68 +164,105 @@ function Read-GmsBackupEvidence {
     param([string]$BackupDir, [string]$RestorePath, [int]$MaxFiles, [int]$MaxBytes)
     $backups = New-Object System.Collections.ArrayList
     $evidenceComplete = $false
+    $hasIncomplete = $false
+    $rejectedRecordCount = 0
+    $scanSucceeded = $false
     $restoreDrill = $null
 
-    if ($BackupDir -and (Test-Path -LiteralPath $BackupDir -PathType Container)) {
-        try {
-            $files = @(Get-ChildItem -LiteralPath $BackupDir -Filter "*_manifest.json" -File -ErrorAction Stop |
-                Sort-Object -Property LastWriteTimeUtc -Descending |
-                Select-Object -First $MaxFiles)
-            foreach ($f in $files) {
-                $m = Read-GmsBoundedJson -FilePath $f.FullName -MaxBytes $MaxBytes
-                if ($null -eq $m) { continue }
-                $id = Get-GmsOptionalProp $m "backupId" $null
-                $type = Get-GmsOptionalProp $m "backupType" $null
-                $created = Get-GmsOptionalProp $m "createdAt" $null
-                $localSt = Get-GmsOptionalProp $m "localStatus" "UNKNOWN"
-                $offsiteSt = Get-GmsOptionalProp $m "offsiteStatus" $null
-                if (-not $id -or -not $type -or -not $created) { continue }
-                # Never mark checksumValid/hmacValid true from hash/signature strings alone!
-                $checksumValid = Get-GmsOptionalProp $m "checksumValid" $null
-                $hmacValid = Get-GmsOptionalProp $m "hmacValid" $null
-                $copyStatus = switch ([string]$offsiteSt) {
-                    "VERIFIED" { "COPIED" }
-                    "FAILED"   { "FAILED" }
-                    "PENDING"  { "PENDING" }
-                    default    { $null }
+    if ($BackupDir) {
+        if (-not (Test-Path -LiteralPath $BackupDir -PathType Container)) {
+            $hasIncomplete = $true
+        } else {
+            try {
+                $allFiles = @(Get-ChildItem -LiteralPath $BackupDir -Filter "*_manifest.json" -File -ErrorAction Stop |
+                    Sort-Object -Property LastWriteTimeUtc -Descending)
+                if ($allFiles.Count -gt $MaxFiles) {
+                    $rejectedRecordCount += ($allFiles.Count - $MaxFiles)
+                    $hasIncomplete = $true
                 }
-                [void]$backups.Add(@{
-                    backupId           = [string]$id
-                    backupType         = [string]$type
-                    createdAt          = [string]$created
-                    localStatus        = [string]$localSt
-                    checksumValid      = if ($checksumValid -is [bool]) { $checksumValid } else { $null }
-                    hmacValid          = if ($hmacValid -is [bool]) { $hmacValid } else { $null }
-                    copyTransferStatus = $copyStatus
-                })
+                $files = @($allFiles | Select-Object -First $MaxFiles)
+                foreach ($f in $files) {
+                    $readRes = Read-GmsBoundedJson -FilePath $f.FullName -MaxBytes $MaxBytes
+                    if (-not $readRes.ok -or -not ($readRes.data -is [PSCustomObject])) {
+                        $rejectedRecordCount++
+                        $hasIncomplete = $true
+                        continue
+                    }
+                    $m = $readRes.data
+                    $id = [string](Get-GmsOptionalProp $m "backupId" "")
+                    $type = [string](Get-GmsOptionalProp $m "backupType" "")
+                    $created = [string](Get-GmsOptionalProp $m "createdAt" "")
+                    $localStRaw = [string](Get-GmsOptionalProp $m "localStatus" "")
+                    $offsiteSt = Get-GmsOptionalProp $m "offsiteStatus" $null
+                    if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($type) -or [string]::IsNullOrWhiteSpace($created)) {
+                        $rejectedRecordCount++
+                        $hasIncomplete = $true
+                        continue
+                    }
+                    $typeUpper = $type.Trim().ToUpperInvariant()
+                    if ($AllowedBackupTypes -notcontains $typeUpper) {
+                        $rejectedRecordCount++
+                        $hasIncomplete = $true
+                        continue
+                    }
+                    $localStUpper = if ([string]::IsNullOrWhiteSpace($localStRaw)) { "UNKNOWN" } else { $localStRaw.Trim().ToUpperInvariant() }
+                    if ($AllowedLocalStatuses -notcontains $localStUpper) {
+                        $rejectedRecordCount++
+                        $hasIncomplete = $true
+                        continue
+                    }
+                    # Never mark checksumValid/hmacValid true from hash/signature strings alone!
+                    $checksumValid = Get-GmsOptionalProp $m "checksumValid" $null
+                    $hmacValid = Get-GmsOptionalProp $m "hmacValid" $null
+                    $copyStatus = switch ([string]$offsiteSt) {
+                        "VERIFIED" { "COPIED" }
+                        "FAILED"   { "FAILED" }
+                        "PENDING"  { "PENDING" }
+                        default    { $null }
+                    }
+                    [void]$backups.Add(@{
+                        backupId           = $id.Trim()
+                        backupType         = $typeUpper
+                        createdAt          = $created.Trim()
+                        localStatus        = $localStUpper
+                        checksumValid      = if ($checksumValid -is [bool]) { $checksumValid } else { $null }
+                        hmacValid          = if ($hmacValid -is [bool]) { $hmacValid } else { $null }
+                        copyTransferStatus = $copyStatus
+                    })
+                }
+                $scanSucceeded = $true
+                $evidenceComplete = (-not $hasIncomplete -and $rejectedRecordCount -eq 0)
+            } catch {
+                $hasIncomplete = $true
+                $evidenceComplete = $false
             }
-            $evidenceComplete = $true
-        } catch {
-            $evidenceComplete = $false
         }
     }
 
     if ($RestorePath) {
-        try {
-            $r = Read-GmsBoundedJson -FilePath $RestorePath -MaxBytes $MaxBytes
-            if ($null -ne $r) {
-                $rSt = [string](Get-GmsOptionalProp $r "status" "UNKNOWN")
-                $rDate = Get-GmsOptionalProp $r "lastTestDate" $null
-                $rDur = Get-GmsOptionalProp $r "actualDurationSeconds" $null
-                $restoreDrill = @{
-                    status                = if ($rSt -eq "PASSED" -or $rSt -eq "FAILED") { $rSt } else { "UNKNOWN" }
-                    actualDurationSeconds = $rDur
-                    testedAt              = $rDate
-                }
+        $readR = Read-GmsBoundedJson -FilePath $RestorePath -MaxBytes $MaxBytes
+        if ($readR.ok -and ($readR.data -is [PSCustomObject])) {
+            $r = $readR.data
+            $rSt = [string](Get-GmsOptionalProp $r "status" "UNKNOWN")
+            $rDate = Get-GmsOptionalProp $r "lastTestDate" $null
+            $rDur = Get-GmsOptionalProp $r "actualDurationSeconds" $null
+            $restoreDrill = @{
+                status                = if ($rSt -eq "PASSED" -or $rSt -eq "FAILED") { $rSt } else { "UNKNOWN" }
+                actualDurationSeconds = $rDur
+                testedAt              = $rDate
             }
-        } catch {}
+        } else {
+            $hasIncomplete = $true
+            $evidenceComplete = $false
+        }
     }
 
     $finalBackups = $null
-    if ($evidenceComplete) { $finalBackups = $backups }
+    if ($scanSucceeded) { $finalBackups = $backups }
     return @{
         backups              = $finalBackups
         evidenceComplete     = $evidenceComplete
+        rejectedRecordCount  = $rejectedRecordCount
         independentCopyProof = $null # Requires explicit IT confirmation outside NAS
         restoreDrill         = $restoreDrill
     }
@@ -219,20 +273,20 @@ function Read-GmsReleaseEvidence {
     $pointerSha = $null
     $manifestSha = $null
     $shaRe = '^[a-fA-F0-9]{40}$'
-    try {
-        $ptr = Read-GmsBoundedJson -FilePath $PointerPath -MaxBytes $MaxBytes
-        if ($null -ne $ptr) {
-            $cand = [string](Get-GmsOptionalProp $ptr "gitSha" (Get-GmsOptionalProp $ptr "activePointerSha" ""))
+    if ($PointerPath) {
+        $ptrRes = Read-GmsBoundedJson -FilePath $PointerPath -MaxBytes $MaxBytes
+        if ($ptrRes.ok -and ($ptrRes.data -is [PSCustomObject])) {
+            $cand = [string](Get-GmsOptionalProp $ptrRes.data "gitSha" (Get-GmsOptionalProp $ptrRes.data "activePointerSha" ""))
             if ($cand -match $shaRe) { $pointerSha = $cand.ToLowerInvariant() }
         }
-    } catch {}
-    try {
-        $man = Read-GmsBoundedJson -FilePath $ManifestPath -MaxBytes $MaxBytes
-        if ($null -ne $man) {
-            $cand = [string](Get-GmsOptionalProp $man "gitSha" (Get-GmsOptionalProp $man "sourceCommit" ""))
+    }
+    if ($ManifestPath) {
+        $manRes = Read-GmsBoundedJson -FilePath $ManifestPath -MaxBytes $MaxBytes
+        if ($manRes.ok -and ($manRes.data -is [PSCustomObject])) {
+            $cand = [string](Get-GmsOptionalProp $manRes.data "gitSha" (Get-GmsOptionalProp $manRes.data "sourceCommit" ""))
             if ($cand -match $shaRe) { $manifestSha = $cand.ToLowerInvariant() }
         }
-    } catch {}
+    }
     if (-not $pointerSha -and -not $manifestSha) { return $null }
     return @{
         activePointerSha   = $pointerSha
@@ -261,9 +315,13 @@ $nowUtc = [DateTimeOffset]::UtcNow
 $validUntilUtc = $nowUtc.AddMilliseconds([Math]::Max(30000, $MaxAgeMs))
 
 if ($FixturePath) {
-    $fixture = Read-GmsBoundedJson -FilePath $FixturePath -MaxBytes $MaxArtifactBytes
-    if ($null -eq $fixture) { throw "FixturePath missing or exceeds MaxArtifactBytes." }
+    $fixtureRes = Read-GmsBoundedJson -FilePath $FixturePath -MaxBytes $MaxArtifactBytes
+    if (-not $fixtureRes.ok -or -not ($fixtureRes.data -is [PSCustomObject])) {
+        throw "FixturePath invalid, missing, corrupt, or exceeds MaxArtifactBytes."
+    }
+    $fixture = $fixtureRes.data
     $rawSvc = Get-GmsOptionalProp $fixture "servicesStatus" $null
+    $rawObs = Get-GmsOptionalProp $fixture "servicesObservationState" "OBSERVED"
     $rawJobs = Get-GmsOptionalProp $fixture "oneShotJobs" $null
     $rawDetails = Get-GmsOptionalProp $fixture "serviceDetails" $null
     $rawBackup = Get-GmsOptionalProp $fixture "backup" $null
@@ -272,72 +330,87 @@ if ($FixturePath) {
     $detailList = New-Object System.Collections.ArrayList
     if ($null -ne $rawDetails) { foreach ($d in @($rawDetails)) { [void]$detailList.Add($d) } }
     $snapshot = @{
-        schemaVersion           = "1.0.0"
-        sourceId                = "windows-host-collector"
-        measuredAt              = $nowUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        validUntil              = $validUntilUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        maxAgeMs                = $MaxAgeMs
-        sequence                = $Sequence
-        servicesStatus          = if ($rawSvc) { [string]$rawSvc } else { "UNKNOWN" }
-        coreServicesRunning     = Get-GmsOptionalProp $fixture "coreServicesRunning" $null
-        coreServicesHealthy     = Get-GmsOptionalProp $fixture "coreServicesHealthy" $null
-        coreServicesTotal       = $AllowedCoreContainers.Count
-        serviceDetails          = $detailList
-        oneShotJobs             = $jobList
-        uploadReadinessEvidence = Get-GmsOptionalProp $fixture "uploadReadinessEvidence" $null
-        storage                 = Get-GmsOptionalProp $fixture "storage" $null
-        backup                  = if ($rawBackup) { $rawBackup } else { @{ backups = $null; evidenceComplete = $false; independentCopyProof = $null; restoreDrill = $null } }
-        release                 = Get-GmsOptionalProp $fixture "release" $null
+        schemaVersion            = "1.0.0"
+        sourceId                 = "windows-host-collector"
+        measuredAt               = $nowUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        validUntil               = $validUntilUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        maxAgeMs                 = $MaxAgeMs
+        sequence                 = $Sequence
+        servicesStatus           = if ($rawSvc) { [string]$rawSvc } else { "UNKNOWN" }
+        servicesObservationState = [string]$rawObs
+        coreServicesRunning      = Get-GmsOptionalProp $fixture "coreServicesRunning" $null
+        coreServicesHealthy      = Get-GmsOptionalProp $fixture "coreServicesHealthy" $null
+        coreServicesTotal        = $AllowedCoreContainers.Count
+        serviceDetails           = $detailList
+        oneShotJobs              = $jobList
+        uploadReadinessEvidence  = Get-GmsOptionalProp $fixture "uploadReadinessEvidence" $null
+        storage                  = Get-GmsOptionalProp $fixture "storage" $null
+        backup                   = if ($rawBackup) { $rawBackup } else { @{ backups = $null; evidenceComplete = $false; rejectedRecordCount = 0; independentCopyProof = $null; restoreDrill = $null } }
+        backupInvalidRecordCount = Get-GmsOptionalProp $fixture "backupInvalidRecordCount" 0
+        release                  = Get-GmsOptionalProp $fixture "release" $null
     }
 } else {
+    # Finding 09: Strict mock Docker isolation — NEVER fall back to live docker inspect when -MockDockerJsonPath is passed!
+    $useMockDocker = $PSBoundParameters.ContainsKey("MockDockerJsonPath") -or (-not [string]::IsNullOrWhiteSpace($MockDockerJsonPath))
     $mockDocker = $null
-    if ($MockDockerJsonPath) {
-        $mockDocker = Read-GmsBoundedJson -FilePath $MockDockerJsonPath -MaxBytes $MaxArtifactBytes
+    if ($useMockDocker) {
+        $mockRes = Read-GmsBoundedJson -FilePath $MockDockerJsonPath -MaxBytes $MaxArtifactBytes
+        if (-not $mockRes.ok -or -not ($mockRes.data -is [PSCustomObject])) {
+            throw "MockDockerJsonPath invalid, missing, corrupt, or exceeds MaxArtifactBytes ($($mockRes.reason)). Refusing to fall back to live docker inspect."
+        }
+        $mockDocker = $mockRes.data
     }
 
     $runningCount = 0
     $healthyCount = 0
     $criticalCount = 0
     $warningCount = 0
-    $unknownCount = 0
+    $observedCount = 0
     $detailList = New-Object System.Collections.ArrayList
 
     foreach ($entry in $AllowedCoreContainers) {
         $ctr = $entry.id
-        $rawState = "not_found"
-        $rawHealth = "none"
+        $rawState = "error"
+        $rawHealth = "unknown"
         $exitCode = $null
 
-        if ($null -ne $mockDocker) {
+        if ($useMockDocker) {
             $mCtr = Get-GmsOptionalProp $mockDocker $ctr $null
             if ($null -ne $mCtr) {
                 $rawState = [string](Get-GmsOptionalProp $mCtr "state" "unknown")
                 $rawHealth = [string](Get-GmsOptionalProp $mCtr "health" "none")
                 $exitCode = Get-GmsOptionalProp $mCtr "exitCode" $null
+            } else {
+                $rawState = "not_found"
+                $rawHealth = "unknown"
             }
         } else {
             try {
-                $insp = (& docker inspect --format "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}NONE{{end}}|{{.State.ExitCode}}" $ctr 2>$null)
+                $insp = (& docker inspect --format "{{.State.Status}}|{{if .State.Health}}{{.State.Health.Status}}{{else}}NONE{{end}}|{{.State.ExitCode}}" $ctr 2>&1)
                 if ($LASTEXITCODE -eq 0 -and $insp) {
-                    $parts = $insp.Trim().Split("|")
+                    $inspLine = [string]($insp | Select-Object -First 1)
+                    $parts = $inspLine.Trim().Split("|")
                     $rawState = $parts[0]
                     if ($parts.Length -ge 2) { $rawHealth = $parts[1] }
                     $parsedExit = 0
                     if ($parts.Length -ge 3 -and [int]::TryParse($parts[2], [ref]$parsedExit)) { $exitCode = $parsedExit }
                 } else {
-                    $rawState = "not_found"
+                    $errText = [string]($insp -join " ")
+                    $rawState = if ($errText -match "No such object|no such container") { "not_found" } else { "error" }
+                    $rawHealth = "unknown"
                 }
             } catch {
                 $rawState = "error"
+                $rawHealth = "unknown"
             }
         }
 
         $eval = Resolve-GmsContainerHealth -RawState $rawState -RawHealth $rawHealth -ExitCode $exitCode
+        if ($eval.observed) { $observedCount++ }
         if ($eval.state -eq "RUNNING") { $runningCount++ }
         if ($eval.status -eq "HEALTHY") { $healthyCount++ }
         elseif ($eval.status -eq "CRITICAL") { $criticalCount++ }
         elseif ($eval.status -eq "WARNING") { $warningCount++ }
-        else { $unknownCount++ }
 
         [void]$detailList.Add(@{
             logicalId = $ctr
@@ -349,27 +422,44 @@ if ($FixturePath) {
         })
     }
 
+    # Finding 04: distinguish Docker observation failure from actual stopped containers!
+    $servicesObservationState = if ($observedCount -eq $AllowedCoreContainers.Count) {
+        "OBSERVED"
+    } elseif ($observedCount -eq 0) {
+        "FAILED"
+    } else {
+        "PARTIAL"
+    }
+
     $jobList = New-Object System.Collections.ArrayList
-    $migState = "not_found"
+    $migState = "error"
     $migExit = $null
-    if ($null -ne $mockDocker) {
+    if ($useMockDocker) {
         $mMig = Get-GmsOptionalProp $mockDocker $AllowedMigratorContainer $null
         if ($null -ne $mMig) {
             $migState = [string](Get-GmsOptionalProp $mMig "state" "unknown")
             $migExit = Get-GmsOptionalProp $mMig "exitCode" $null
+        } else {
+            $migState = "not_found"
         }
     } else {
         try {
-            $migOut = (& docker inspect --format "{{.State.Status}}|{{.State.ExitCode}}" $AllowedMigratorContainer 2>$null)
+            $migOut = (& docker inspect --format "{{.State.Status}}|{{.State.ExitCode}}" $AllowedMigratorContainer 2>&1)
             if ($LASTEXITCODE -eq 0 -and $migOut) {
-                $parts = $migOut.Trim().Split("|")
+                $migLine = [string]($migOut | Select-Object -First 1)
+                $parts = $migLine.Trim().Split("|")
                 $migState = $parts[0]
                 $parsedExit = 0
                 if ($parts.Length -ge 2 -and [int]::TryParse($parts[1], [ref]$parsedExit)) { $migExit = $parsedExit }
+            } else {
+                $errText = [string]($migOut -join " ")
+                $migState = if ($errText -match "No such object|no such container") { "not_found" } else { "error" }
             }
-        } catch {}
+        } catch {
+            $migState = "error"
+        }
     }
-    if ($migState -ne "not_found") {
+    if ($migState -ne "not_found" -and $migState -ne "error") {
         $mStLower = $migState.ToLowerInvariant()
         $mappedMig = if ($null -ne $migExit -and $migExit -ne 0) {
             "FAILED"
@@ -390,46 +480,53 @@ if ($FixturePath) {
 
     $svcStatus = if ($criticalCount -gt 0) {
         "CRITICAL"
+    } elseif ($servicesObservationState -eq "FAILED") {
+        "UNKNOWN"
     } elseif ($warningCount -gt 0) {
         "WARNING"
-    } elseif ($healthyCount -eq $AllowedCoreContainers.Count) {
+    } elseif ($servicesObservationState -eq "OBSERVED" -and $healthyCount -eq $AllowedCoreContainers.Count) {
         "HEALTHY"
     } else {
         "UNKNOWN"
     }
 
+    $reportedRunning = if ($servicesObservationState -eq "FAILED") { $null } else { $runningCount }
+    $reportedHealthy = if ($servicesObservationState -eq "FAILED") { $null } else { $healthyCount }
+
     $uploadEv = $null
     if ($UploadEvidencePath) {
-        try {
-            $u = Read-GmsBoundedJson -FilePath $UploadEvidencePath -MaxBytes $MaxArtifactBytes
-            if ($null -ne $u) {
-                $uploadEv = @{
-                    status     = [string](Get-GmsOptionalProp $u "status" "UNKNOWN")
-                    writable   = Get-GmsOptionalProp $u "writable" $null
-                    measuredAt = Get-GmsOptionalProp $u "measuredAt" $null
-                    validUntil = Get-GmsOptionalProp $u "validUntil" $null
-                }
+        $uRes = Read-GmsBoundedJson -FilePath $UploadEvidencePath -MaxBytes $MaxArtifactBytes
+        if ($uRes.ok -and ($uRes.data -is [PSCustomObject])) {
+            $u = $uRes.data
+            $uploadEv = @{
+                status     = [string](Get-GmsOptionalProp $u "status" "UNKNOWN")
+                writable   = Get-GmsOptionalProp $u "writable" $null
+                measuredAt = Get-GmsOptionalProp $u "measuredAt" $null
+                validUntil = Get-GmsOptionalProp $u "validUntil" $null
             }
-        } catch {}
+        }
     }
 
+    $backupEv = Read-GmsBackupEvidence -BackupDir $LocalBackupDir -RestorePath $RestoreHistoryPath -MaxFiles $MaxBackupManifests -MaxBytes $MaxArtifactBytes
     $snapshot = @{
-        schemaVersion           = "1.0.0"
-        sourceId                = "windows-host-collector"
-        measuredAt              = $nowUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        validUntil              = $validUntilUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
-        maxAgeMs                = $MaxAgeMs
-        sequence                = $Sequence
-        servicesStatus          = $svcStatus
-        coreServicesRunning     = $runningCount
-        coreServicesHealthy     = $healthyCount
-        coreServicesTotal       = $AllowedCoreContainers.Count
-        serviceDetails          = $detailList
-        oneShotJobs             = $jobList
-        uploadReadinessEvidence = $uploadEv
-        storage                 = Read-GmsStorageEvidence -TargetPath $StoragePath
-        backup                  = Read-GmsBackupEvidence -BackupDir $LocalBackupDir -RestorePath $RestoreHistoryPath -MaxFiles $MaxBackupManifests -MaxBytes $MaxArtifactBytes
-        release                 = Read-GmsReleaseEvidence -PointerPath $ReleasePointerPath -ManifestPath $ReleaseManifestPath -MaxBytes $MaxArtifactBytes
+        schemaVersion            = "1.0.0"
+        sourceId                 = "windows-host-collector"
+        measuredAt               = $nowUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        validUntil               = $validUntilUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ")
+        maxAgeMs                 = $MaxAgeMs
+        sequence                 = $Sequence
+        servicesStatus           = $svcStatus
+        servicesObservationState = $servicesObservationState
+        coreServicesRunning      = $reportedRunning
+        coreServicesHealthy      = $reportedHealthy
+        coreServicesTotal        = $AllowedCoreContainers.Count
+        serviceDetails           = $detailList
+        oneShotJobs              = $jobList
+        uploadReadinessEvidence  = $uploadEv
+        storage                  = Read-GmsStorageEvidence -TargetPath $StoragePath
+        backup                   = $backupEv
+        backupInvalidRecordCount = $backupEv.rejectedRecordCount
+        release                  = Read-GmsReleaseEvidence -PointerPath $ReleasePointerPath -ManifestPath $ReleaseManifestPath -MaxBytes $MaxArtifactBytes
     }
 }
 

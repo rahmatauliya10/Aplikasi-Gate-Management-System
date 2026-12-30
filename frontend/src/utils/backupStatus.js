@@ -866,8 +866,8 @@ export function resolveBackupDashboardView({
     sourceLabel = 'Gagal memuat'
   } else if (hasMonitoring) {
     sourceLabel = 'Sistem Monitoring'
-    if (rawMonStatus === 'CRITICAL') {
-      // Preserve proven CRITICAL/P1 regardless of monitoring data quality degradation.
+    if (rawMonStatus === 'CRITICAL' || effectiveIndependentStatus === 'FAILED') {
+      // Preserve proven CRITICAL/P1 (including destination integrity FAILED) regardless of data quality degradation.
       overallCode = 'CRITICAL'
       overallReason = 'Ditemukan masalah kritis pada backup atau integritas data. Periksa bukti terbaru tanpa auto-restore.'
     } else if (hasLegacy && rawLegacyStatus === 'CRITICAL' && rawMonStatus === 'HEALTHY') {

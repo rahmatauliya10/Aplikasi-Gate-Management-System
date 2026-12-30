@@ -17,7 +17,10 @@ import {
   type SourceFreshnessResult,
 } from './system-health-indicators.util';
 import { PRIORITY_RANK } from './system-health-history.store';
-import { evaluateExternalProbeStatus } from './collectors/monitoring-findings.util';
+import {
+  evaluateCoreServicesAssessment,
+  evaluateExternalProbeStatus,
+} from './collectors/monitoring-findings.util';
 import {
   ALLOWED_JOB_STATUSES,
   isPlainObject,
@@ -39,7 +42,6 @@ import {
   SYSTEM_HEALTH_DEFAULT_CACHE_TTL_MS,
   SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES,
   SYSTEM_HEALTH_DEFAULT_SOURCE_TIMEOUT_MS,
-  SYSTEM_HEALTH_EXPECTED_CORE_SERVICES,
   SYSTEM_HEALTH_HISTORY_STORE,
   SYSTEM_HEALTH_SOURCE_PROVIDER,
   type HistoryStoreState,
@@ -263,8 +265,21 @@ export class SystemHealthService implements OnModuleInit {
     if (!isPlainObject(raw)) return null;
     const obj = raw;
 
+    const rawObsState =
+      typeof obj.servicesObservationState === 'string'
+        ? obj.servicesObservationState.trim().toUpperCase()
+        : '';
+    const servicesObservationState =
+      rawObsState === 'OBSERVED' ||
+      rawObsState === 'PARTIAL' ||
+      rawObsState === 'FAILED' ||
+      rawObsState === 'UNKNOWN'
+        ? rawObsState
+        : undefined;
+
     const normalized: SystemHealthSnapshot = {
       servicesStatus: sanitizeHealthStatus(obj.servicesStatus),
+      servicesObservationState,
       coreServicesRunning: safeFiniteNumber(obj.coreServicesRunning),
       coreServicesHealthy: safeFiniteNumber(obj.coreServicesHealthy),
       coreServicesTotal: safeFiniteNumber(obj.coreServicesTotal),
@@ -414,7 +429,15 @@ export class SystemHealthService implements OnModuleInit {
         evaluationNowMs,
         maxFutureSkewMs,
       );
-      const invalidCount = sanitizedBackups.invalidRecordCount;
+      const upstreamInvalid = safeFiniteNumber(obj.backupInvalidRecordCount);
+      const upstreamInvalidInt =
+        upstreamInvalid !== null &&
+        Number.isInteger(upstreamInvalid) &&
+        upstreamInvalid > 0
+          ? upstreamInvalid
+          : 0;
+      const invalidCount =
+        sanitizedBackups.invalidRecordCount + upstreamInvalidInt;
       normalized.backupInvalidRecordCount = invalidCount;
       normalized.backup = {
         backups: sanitizedBackups.backups,
@@ -554,36 +577,50 @@ export class SystemHealthService implements OnModuleInit {
     snapshot: SystemHealthSnapshot | null,
     evaluationNowMs: number,
   ): CompositeServiceFinding & {
+    observationDegraded: boolean;
     uploadStatus: HealthStatus;
     uploadMeasuredUtc: string | null;
     uploadValidUntilUtc: string | null;
     releaseDigestStatus: HealthStatus;
     releaseReason: string | null;
   } {
-    let status: HealthStatus = snapshot?.servicesStatus ?? 'UNKNOWN';
-    let topFinding: CompositeServiceFinding = {
-      status,
-      priority:
-        status === 'CRITICAL' ? 'P1' : status === 'WARNING' ? 'P2' : 'NONE',
-      reason:
-        status === 'CRITICAL'
-          ? 'Salah satu layanan utama GMS sedang bermasalah kritis.'
-          : status === 'WARNING'
-            ? 'Salah satu layanan memerlukan perhatian.'
-            : 'Status layanan belum tersedia atau tidak valid.',
-      pic:
-        status === 'CRITICAL'
-          ? 'SRE / IT Infrastructure'
-          : status === 'WARNING'
-            ? 'IT Infrastructure / Dev'
-            : null,
-      firstAction:
-        status === 'CRITICAL' || status === 'WARNING'
-          ? 'Periksa status layanan utama pada tab Layanan.'
-          : 'Periksa ketersediaan sumber status layanan.',
-      sinceUtc: null,
-      runbookRef: null,
-    };
+    const coreAssessment = evaluateCoreServicesAssessment(snapshot);
+    let status: HealthStatus = coreAssessment.status;
+    const primaryCoreP1 = coreAssessment.findings.find(
+      (f) => f.priority === 'P1',
+    );
+    const primaryCoreP2 = coreAssessment.findings.find(
+      (f) => f.priority === 'P2',
+    );
+    const primaryCore = primaryCoreP1 ?? primaryCoreP2 ?? null;
+    let topFinding: CompositeServiceFinding = primaryCore
+      ? {
+          status: primaryCore.priority === 'P1' ? 'CRITICAL' : 'WARNING',
+          priority: primaryCore.priority,
+          reason: primaryCore.reason,
+          pic: primaryCore.pic,
+          firstAction: primaryCore.firstAction,
+          sinceUtc: primaryCore.incidentStartedAtUtc,
+          runbookRef: primaryCore.runbookRef,
+        }
+      : {
+          status,
+          priority:
+            status === 'CRITICAL' ? 'P1' : status === 'WARNING' ? 'P2' : 'NONE',
+          reason:
+            status === 'HEALTHY'
+              ? 'Seluruh layanan utama terverifikasi sehat.'
+              : status === 'STALE'
+                ? 'Status layanan utama telah melewati masa berlaku.'
+                : 'Status layanan utama belum tersedia atau gagal diamati.',
+          pic: status === 'HEALTHY' ? null : 'IT Infrastructure',
+          firstAction:
+            status === 'HEALTHY'
+              ? null
+              : 'Periksa ketersediaan observasi layanan dan healthcheck container.',
+          sinceUtc: null,
+          runbookRef: null,
+        };
 
     const promoteFinding = (candidate: CompositeServiceFinding) => {
       if (
@@ -594,51 +631,6 @@ export class SystemHealthService implements OnModuleInit {
       }
       status = worstHealthStatus(status, candidate.status);
     };
-
-    // 1. Core services count check: MUST be integers with total === 4 (GMS architecture).
-    // 0/0, 3/3, 4.5/4.5, null, negative, or running > total MUST NEVER be HEALTHY!
-    const running = snapshot?.coreServicesRunning ?? null;
-    const total = snapshot?.coreServicesTotal ?? null;
-    if (
-      running === null ||
-      total === null ||
-      !Number.isInteger(running) ||
-      !Number.isInteger(total) ||
-      total !== SYSTEM_HEALTH_EXPECTED_CORE_SERVICES ||
-      running < 0 ||
-      running > total
-    ) {
-      promoteFinding({
-        status: 'UNKNOWN',
-        priority: 'NONE',
-        reason:
-          'Jumlah layanan utama tidak valid atau tidak sesuai arsitektur empat layanan GMS.',
-        pic: 'IT Infrastructure',
-        firstAction: 'Periksa validitas laporan jumlah container aktif.',
-        sinceUtc: null,
-        runbookRef: null,
-      });
-    } else if (running === 0 || running < total - 1) {
-      promoteFinding({
-        status: 'CRITICAL',
-        priority: 'P1',
-        reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
-        pic: 'SRE / IT Infrastructure',
-        firstAction: 'Periksa container utama yang berhenti segera.',
-        sinceUtc: null,
-        runbookRef: 'RUNBOOK-SVC-DOWN-01',
-      });
-    } else if (running < total) {
-      promoteFinding({
-        status: 'WARNING',
-        priority: 'P2',
-        reason: `Hanya ${running} dari ${total} layanan utama yang berjalan.`,
-        pic: 'IT Infrastructure',
-        firstAction: 'Periksa layanan utama yang tidak aktif.',
-        sinceUtc: null,
-        runbookRef: 'RUNBOOK-SVC-DOWN-01',
-      });
-    }
 
     // 2. One-shot job check: COMPLETED is normal ONLY when exitCode === 0 (integer).
     for (const job of snapshot?.oneShotJobs ?? []) {
@@ -822,6 +814,7 @@ export class SystemHealthService implements OnModuleInit {
     return {
       ...topFinding,
       status,
+      observationDegraded: coreAssessment.observationDegraded,
       uploadStatus,
       uploadMeasuredUtc,
       uploadValidUntilUtc,
@@ -1105,25 +1098,68 @@ export class SystemHealthService implements OnModuleInit {
     const p1OpenEvent = presentedOpenEvents.find((e) => e.priority === 'P1');
     const p2OpenEvent = presentedOpenEvents.find((e) => e.priority === 'P2');
 
+    const findOpenP1ByLogicalId = (logicalId: string) =>
+      presentedOpenEvents.find(
+        (e) => e.priority === 'P1' && e.logicalId === logicalId,
+      );
+
     if (serviceCheck.status === 'CRITICAL') {
+      const matchingCoreP1 =
+        presentedOpenEvents.find(
+          (e) =>
+            e.priority === 'P1' &&
+            (e.fingerprint.startsWith('fp:core-service') ||
+              e.fingerprint.startsWith('fp:migrator:') ||
+              e.fingerprint === 'fp:upload-readiness:failed'),
+        ) ?? null;
       topImpact = {
         priority: 'P1',
         summary: serviceCheck.reason,
-        sinceUtc: serviceCheck.sinceUtc,
+        sinceUtc: matchingCoreP1?.incidentStartedAtUtc ?? serviceCheck.sinceUtc,
         pic: serviceCheck.pic,
         firstAction: serviceCheck.firstAction,
         runbookRef: serviceCheck.runbookRef,
       };
     } else if (backupResult.overallStatus === 'CRITICAL') {
+      let backupCritSinceUtc: string | null = null;
+      if (backupResult.integrity.status === 'FAILED') {
+        backupCritSinceUtc =
+          findOpenP1ByLogicalId('backup-integrity')?.incidentStartedAtUtc ??
+          backupResult.integrity.latestFailureAtUtc;
+      } else if (backupResult.independentCopy.status === 'FAILED') {
+        const proofVerified =
+          snapshot?.backup?.independentCopyProof?.verifiedAt != null
+            ? parseStrictUtcTimestamp(
+                snapshot.backup.independentCopyProof.verifiedAt,
+                evaluationNowMs,
+              )
+            : null;
+        backupCritSinceUtc =
+          findOpenP1ByLogicalId('backup-independent-integrity')
+            ?.incidentStartedAtUtc ??
+          (proofVerified?.ok ? proofVerified.isoUtc : null);
+      } else if (
+        !backupResult.latestValidLocalPoint.withinRpoWindow &&
+        backupResult.latestValidLocalPoint.sourceCreatedAtUtc
+      ) {
+        const parsedLocal = parseStrictUtcTimestamp(
+          backupResult.latestValidLocalPoint.sourceCreatedAtUtc,
+          evaluationNowMs,
+        );
+        backupCritSinceUtc =
+          findOpenP1ByLogicalId('backup-local-rpo')?.incidentStartedAtUtc ??
+          (parsedLocal.ok
+            ? new Date(parsedLocal.ms + RPO_POLICY_MS).toISOString()
+            : null);
+      } else if (backupResult.backupFailure.failureVisible) {
+        backupCritSinceUtc =
+          findOpenP1ByLogicalId('backup-execution')?.incidentStartedAtUtc ??
+          backupResult.backupFailure.failedAtUtc;
+      }
       topImpact = {
         priority: 'P1',
         summary: backupResult.reason,
-        sinceUtc:
-          backupResult.integrity.status === 'FAILED'
-            ? backupResult.integrity.latestFailureAtUtc
-            : backupResult.backupFailure.failureVisible
-              ? backupResult.backupFailure.failedAtUtc
-              : null,
+        sinceUtc: backupCritSinceUtc,
         pic: backupResult.pic,
         firstAction: backupResult.firstAction,
         runbookRef: 'RUNBOOK-BKP-01',
@@ -1132,7 +1168,9 @@ export class SystemHealthService implements OnModuleInit {
       topImpact = {
         priority: 'P1',
         summary: externalProbeResult.reason,
-        sinceUtc: externalProbeResult.measuredAtUtc,
+        sinceUtc:
+          findOpenP1ByLogicalId('external-user-probe')?.incidentStartedAtUtc ??
+          externalProbeResult.measuredAtUtc,
         pic: 'SRE / Network',
         firstAction:
           'Periksa gateway eksternal, Nginx, dan konektivitas pengguna.',
@@ -1221,7 +1259,8 @@ export class SystemHealthService implements OnModuleInit {
       snapshotState !== 'OK' ||
       hasHistoryDataQualityIssue ||
       hasBackupDataQualityIssue ||
-      hasCollectorErrors
+      hasCollectorErrors ||
+      serviceCheck.observationDegraded
         ? overall.dimensions.sourceQuality === 'UNKNOWN'
           ? 'UNKNOWN'
           : 'PARTIAL'
@@ -1264,6 +1303,9 @@ export class SystemHealthService implements OnModuleInit {
         dimensions: {
           services: {
             status: serviceCheck.status,
+            servicesObservationState:
+              snapshot?.servicesObservationState ??
+              (serviceCheck.observationDegraded ? 'UNKNOWN' : 'OBSERVED'),
             coreServicesRunning: {
               value: snapshot?.coreServicesRunning ?? null,
               total: snapshot?.coreServicesTotal ?? 4,

@@ -4,7 +4,10 @@ import {
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
-import type { SourceFreshnessInput } from '../system-health-indicators.util';
+import {
+  evaluateSourceFreshness,
+  type SourceFreshnessInput,
+} from '../system-health-indicators.util';
 import type {
   SystemHealthHistoryStore,
   SystemHealthSnapshot,
@@ -219,6 +222,7 @@ export class CompositeSystemHealthSourceProvider
     snapshot: SystemHealthSnapshot,
     nowMs: number,
     expectedGen: number,
+    includeHostFindings: boolean,
   ): string[] {
     const errors: string[] = [];
     const store = this.historyStore;
@@ -277,7 +281,9 @@ export class CompositeSystemHealthSourceProvider
         return errors;
       }
 
-      const findings = buildOperationalFindings(snapshot, backupEval, nowMs);
+      const findings = buildOperationalFindings(snapshot, backupEval, nowMs, {
+        includeHostFindings,
+      });
       for (const finding of findings) {
         if (this.stoppedExplicitly || expectedGen !== this.lifecycleGen) break;
         try {
@@ -334,18 +340,22 @@ export class CompositeSystemHealthSourceProvider
 
       // 2. windows-host-collector (separates latest read state from preserved snapshot freshness!)
       let hostSnap: ParsedHostSnapshot | null = null;
+      let hostReadSucceeded = false;
+      let hostSourceInput: SourceFreshnessInput | null = null;
       if (this.hostReader) {
         try {
           const readRes = this.hostReader.read(nowMs);
           if (readRes.ok) {
+            hostReadSucceeded = true;
             hostSnap = readRes.snapshot;
-            sources.push({
+            hostSourceInput = {
               sourceId: 'windows-host-collector',
               measuredAt: hostSnap.measuredAtUtc,
               receivedAt: nowIso,
               validUntil: hostSnap.validUntilUtc,
               maxAgeMs: hostSnap.maxAgeMs ?? DEFAULT_HOST_MAX_AGE_MS,
-            });
+            };
+            sources.push(hostSourceInput);
           } else {
             collectorErrors.push(`HOST_SNAPSHOT_${readRes.reason}`);
             hostSnap = readRes.previousSnapshot;
@@ -438,9 +448,19 @@ export class CompositeSystemHealthSourceProvider
         return this.currentSnapshot;
       }
 
+      // Finding 06: use actual completion timestamp AFTER external probe finishes
+      // so detectedAtUtc never precedes probe measurement or incident start!
+      const postProbeNowMs = Math.max(nowMs, this.clock());
+      const hostFreshAtEval =
+        hostReadSucceeded &&
+        hostSourceInput !== null &&
+        evaluateSourceFreshness(hostSourceInput, postProbeNowMs).status ===
+          'HEALTHY';
+
       const candidateSnapshot: SystemHealthSnapshot = {
         sources: Object.freeze(sources) as SourceFreshnessInput[],
         servicesStatus: hostSnap?.servicesStatus ?? 'UNKNOWN',
+        servicesObservationState: hostSnap?.servicesObservationState,
         coreServicesRunning: hostSnap?.coreServicesRunning ?? null,
         coreServicesHealthy: hostSnap?.coreServicesHealthy ?? null,
         coreServicesTotal: hostSnap?.coreServicesTotal ?? 4,
@@ -464,8 +484,9 @@ export class CompositeSystemHealthSourceProvider
 
       const historyErrors = this.recordEvaluatedIncidentsAndTrends(
         candidateSnapshot,
-        nowMs,
+        postProbeNowMs,
         gen,
+        hostFreshAtEval,
       );
       if (this.stoppedExplicitly || gen !== this.lifecycleGen) {
         return this.currentSnapshot;
