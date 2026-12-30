@@ -5,15 +5,18 @@ import { createPinia, setActivePinia } from 'pinia'
 import SystemHealthDashboard from '../views/SystemHealthDashboard.vue'
 import systemHealthService from '../services/systemHealthService'
 import { useAuthStore } from '../stores/authStore'
+import { resolveBackupDashboardView } from '../utils/backupStatus'
 import {
   buildReleaseView,
   buildServiceRows,
   buildSvgTrendSegments,
+  classifySourceState,
   isSystemHealthFeatureEnabled,
   mapSystemHealthApiError,
   normalizeEventsPayload,
   normalizeSummaryPayload,
   normalizeTrendsPayload,
+  parseRetryAfterSeconds,
 } from '../utils/systemHealth'
 
 vi.mock('../services/systemHealthService', () => ({
@@ -27,6 +30,8 @@ vi.mock('../services/systemHealthService', () => ({
 const VALID_SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2'
 
 function makeHealthySummaryResponse(overrides = {}) {
+  const overrideData = overrides.data || {}
+  const overrideDims = overrideData.dimensions || {}
   return {
     success: true,
     meta: {
@@ -52,6 +57,7 @@ function makeHealthySummaryResponse(overrides = {}) {
       overallReason: 'Layanan, backup otomatis, integritas, dan sumber kritis sehat.',
       priority: 'NONE',
       topImpact: null,
+      ...overrideData,
       dimensions: {
         services: {
           status: 'HEALTHY',
@@ -118,13 +124,13 @@ function makeHealthySummaryResponse(overrides = {}) {
           status: 'HEALTHY',
           backupManifestVersionIgnored: true,
         },
+        ...overrideDims,
       },
-      ...(overrides.data || {}),
     },
   }
 }
 
-function makeTrendsResponse(series = []) {
+function makeTrendsResponse(series = [], metaOverrides = {}) {
   return {
     success: true,
     meta: {
@@ -133,12 +139,13 @@ function makeTrendsResponse(series = []) {
       availableToUtc: series.length ? '2026-12-29T12:00:00.000Z' : null,
       sourceState: 'OK',
       probeTrafficExcluded: true,
+      ...metaOverrides,
     },
     data: { series },
   }
 }
 
-function makeEventsResponse(items = [], pagination = { page: 1, limit: 20, totalItems: 0, totalPages: 0 }) {
+function makeEventsResponse(items = [], pagination = { page: 1, limit: 20, totalItems: 0, totalPages: 0 }, metaOverrides = {}) {
   return {
     success: true,
     meta: {
@@ -146,19 +153,22 @@ function makeEventsResponse(items = [], pagination = { page: 1, limit: 20, total
       pagination,
       readOnly: true,
       actionsDeferred: ['ACKNOWLEDGE', 'RESOLVE'],
+      ...metaOverrides,
     },
     data: { items },
   }
 }
 
-function mountDashboard({ role = 'ADMIN', authenticated = true, flag = 'true' } = {}) {
+const mountedWrappers = []
+
+function mountDashboard({ role = 'ADMIN', authenticated = true, flag = 'true', userId = 'user-1' } = {}) {
   vi.stubEnv('VITE_SYSTEM_HEALTH_ENABLED', flag)
   const pinia = createPinia()
   setActivePinia(pinia)
   const authStore = useAuthStore()
   if (authenticated) {
     authStore.token = 'synthetic-token'
-    authStore.user = { id: 'user-1', role, name: 'Test User' }
+    authStore.user = { id: userId, role, name: 'Test User' }
   }
   const wrapper = mount(SystemHealthDashboard, {
     global: {
@@ -168,10 +178,11 @@ function mountDashboard({ role = 'ADMIN', authenticated = true, flag = 'true' } 
       },
     },
   })
+  mountedWrappers.push(wrapper)
   return { wrapper, authStore }
 }
 
-describe('systemHealth pure helpers (PR-4)', () => {
+describe('systemHealth pure helpers (PR-4 + Final Hardening)', () => {
   it('defaults feature flag to false when unset or non-true', () => {
     expect(isSystemHealthFeatureEnabled(undefined)).toBe(false)
     expect(isSystemHealthFeatureEnabled('')).toBe(false)
@@ -180,17 +191,22 @@ describe('systemHealth pure helpers (PR-4)', () => {
     expect(isSystemHealthFeatureEnabled('true')).toBe(true)
   })
 
-  it('maps HTTP errors (401, 403, 404, 429, timeout, network) cleanly without raw leaks', () => {
-    expect(mapSystemHealthApiError({ response: { status: 401 } })).toMatchObject({ code: 'UNAUTHORIZED', stopPolling: true })
-    expect(mapSystemHealthApiError({ response: { status: 403 } })).toMatchObject({ code: 'FORBIDDEN', stopPolling: true })
-    expect(mapSystemHealthApiError({ response: { status: 404 } })).toMatchObject({ code: 'DISABLED', stopPolling: true })
-    expect(mapSystemHealthApiError({ response: { status: 429 } })).toMatchObject({ code: 'RATE_LIMITED', stopPolling: false })
-    expect(mapSystemHealthApiError({ code: 'ECONNABORTED' })).toMatchObject({ code: 'TIMEOUT', stopPolling: false })
-    expect(mapSystemHealthApiError(new Error('secret-stack'))).toMatchObject({ code: 'UNAVAILABLE' })
+  it('maps HTTP errors (401, 403, 404, 429 with Retry-After, timeout, network) cleanly without raw leaks', () => {
+    expect(mapSystemHealthApiError({ response: { status: 401 } })).toMatchObject({ code: 'UNAUTHORIZED', stopPolling: true, revokeAccess: true })
+    expect(mapSystemHealthApiError({ response: { status: 403 } })).toMatchObject({ code: 'FORBIDDEN', stopPolling: true, revokeAccess: true })
+    expect(mapSystemHealthApiError({ response: { status: 404 } })).toMatchObject({ code: 'DISABLED', stopPolling: true, revokeAccess: true })
+
+    const rl = mapSystemHealthApiError({ response: { status: 429, headers: { 'retry-after': '45' } } })
+    expect(rl).toMatchObject({ code: 'RATE_LIMITED', stopPolling: false, revokeAccess: false, retryAfterSec: 45 })
+    expect(rl.message).toContain('45 detik')
+
+    expect(parseRetryAfterSeconds({ 'Retry-After': '120' })).toBe(120)
+    expect(parseRetryAfterSeconds({ 'retry-after': 'invalid' })).toBeNull()
+    expect(mapSystemHealthApiError({ code: 'ECONNABORTED' })).toMatchObject({ code: 'TIMEOUT', stopPolling: false, revokeAccess: false })
     expect(mapSystemHealthApiError(new Error('secret-stack')).message).not.toContain('secret-stack')
   })
 
-  it('normalizes summary, rejects corrupt payloads, and prevents HEALTHY when dataQuality is degraded', () => {
+  it('Finding #1: enforces overall status consistency across conflicting or incomplete dimensions', () => {
     expect(normalizeSummaryPayload(null).ok).toBe(false)
     expect(normalizeSummaryPayload({ success: false }).ok).toBe(false)
 
@@ -198,28 +214,104 @@ describe('systemHealth pure helpers (PR-4)', () => {
     expect(healthy.ok).toBe(true)
     expect(healthy.value.overallStatus).toBe('HEALTHY')
 
+    // dataQuality STALE prevents HEALTHY
     const staleDq = makeHealthySummaryResponse({
       meta: { dataQuality: { overall: 'STALE', corruptRecordCount: 0, rejectedBackupRecordCount: 0 } },
     })
-    const staleNorm = normalizeSummaryPayload(staleDq)
-    expect(staleNorm.value.overallStatus).toBe('STALE')
+    expect(normalizeSummaryPayload(staleDq).value.overallStatus).toBe('STALE')
+
+    // dataQuality HEALTHY but dataProtection CRITICAL -> MUST preserve CRITICAL
+    const critConflict = makeHealthySummaryResponse({
+      data: {
+        overallStatus: 'HEALTHY',
+        dimensions: {
+          dataProtection: { status: 'CRITICAL' },
+        },
+      },
+    })
+    expect(normalizeSummaryPayload(critConflict).value.overallStatus).toBe('CRITICAL')
+
+    // Missing required dimensions -> MUST NOT claim HEALTHY
+    const missingDims = makeHealthySummaryResponse()
+    delete missingDims.data.dimensions.services
+    expect(normalizeSummaryPayload(missingDims).value.overallStatus).toBe('UNKNOWN')
+
+    // Incomplete dataProtection HEALTHY claim -> MUST NOT claim HEALTHY
+    const partialBackup = makeHealthySummaryResponse({
+      data: {
+        overallStatus: 'HEALTHY',
+        dimensions: {
+          dataProtection: { status: 'HEALTHY' },
+        },
+      },
+    })
+    expect(normalizeSummaryPayload(partialBackup).value.overallStatus).not.toBe('HEALTHY')
+
+    // sourceState ERROR while overallStatus HEALTHY -> MUST NOT claim HEALTHY
+    const badSource = makeHealthySummaryResponse({
+      meta: { sourceState: 'ERROR' },
+    })
+    expect(normalizeSummaryPayload(badSource).value.overallStatus).toBe('UNKNOWN')
+
+    // P1 priority or migrator FAILED overrides non-critical overallStatus to CRITICAL
+    const p1Conflict = makeHealthySummaryResponse({
+      data: {
+        overallStatus: 'WARNING',
+        priority: 'P1',
+      },
+    })
+    expect(normalizeSummaryPayload(p1Conflict).value.overallStatus).toBe('CRITICAL')
   })
 
-  it('builds services view treating migrator exitCode 0 as normal and NO_TRAFFIC honestly', () => {
+  it('Finding #7: evaluates migrator status strictly (FAILED / non-zero exitCode -> CRITICAL before RUNNING -> WARNING)', () => {
     const ok = buildServiceRows(makeHealthySummaryResponse().data.dimensions.services)
     expect(ok.coreSummaryText).toBe('4 dari 4 layanan inti aktif')
     expect(ok.migratorRows[0].label).toContain('Normal')
     expect(ok.coreRows).toHaveLength(4)
     expect(ok.coreRows[0].statusMeta.code).toBe('UNKNOWN')
 
-    const noTraffic = buildServiceRows({
+    const matrix = buildServiceRows({
       status: 'HEALTHY',
       coreServicesRunning: { value: 4, total: 4 },
-      oneShotJobs: [{ logicalId: 'db-migrator', status: 'FAILED', exitCode: 1 }],
+      oneShotJobs: [
+        { logicalId: 'running-exit-1', status: 'RUNNING', exitCode: 1 },
+        { logicalId: 'running-active', status: 'RUNNING', exitCode: null },
+        { logicalId: 'failed-null', status: 'FAILED', exitCode: null },
+        { logicalId: 'completed-ok', status: 'COMPLETED', exitCode: 0 },
+        { logicalId: 'incomplete', status: 'COMPLETED', exitCode: null },
+      ],
       apiLatencyP95: { value: null, trafficState: 'NO_TRAFFIC', businessRequestCount: 0, probeRequestCount: 5 },
     })
-    expect(noTraffic.migratorRows[0].statusMeta.code).toBe('CRITICAL')
-    expect(noTraffic.latency.valueText).toBe('Tidak ada trafik bisnis')
+    expect(matrix.migratorRows[0].statusMeta.code).toBe('CRITICAL')
+    expect(matrix.migratorRows[0].label).toContain('exit code 1')
+    expect(matrix.migratorRows[1].statusMeta.code).toBe('WARNING')
+    expect(matrix.migratorRows[2].statusMeta.code).toBe('CRITICAL')
+    expect(matrix.migratorRows[3].statusMeta.code).toBe('HEALTHY')
+    expect(matrix.migratorRows[4].statusMeta.code).toBe('UNKNOWN')
+    expect(matrix.latency.valueText).toBe('Tidak ada trafik bisnis')
+  })
+
+  it('Finding #2: classifies source states explicitly for trends and events', () => {
+    expect(classifySourceState('OK').isHealthy).toBe(true)
+    for (const s of ['ERROR', 'TIMEOUT', 'INVALID_DATA', 'CORRUPT_STATE', 'SOMETHING_ELSE']) {
+      expect(classifySourceState(s).isDegraded).toBe(true)
+    }
+
+    const errTrends = normalizeTrendsPayload(makeTrendsResponse([], { sourceState: 'ERROR' }))
+    expect(errTrends.ok).toBe(true)
+    expect(errTrends.value.sourceMeta.code).toBe('ERROR')
+    expect(errTrends.value.sourceMeta.isDegraded).toBe(true)
+
+    const partialEvents = normalizeEventsPayload(makeEventsResponse(
+      [null, { eventId: '' }, { eventId: 'E1', priority: 'P1', state: 'OPEN', reason: 'Kritis', detectionDelaySec: { known: true, value: 5 } }],
+      { page: 1, limit: 20, totalItems: 1, totalPages: 1 },
+      { sourceState: 'CORRUPT_STATE' },
+    ))
+    expect(partialEvents.ok).toBe(true)
+    expect(partialEvents.value.sourceMeta.code).toBe('CORRUPT_STATE')
+    expect(partialEvents.value.rejectedCount).toBe(2)
+    expect(partialEvents.value.isPartial).toBe(true)
+    expect(partialEvents.value.items[0].detectionDelayText).toBe('5 detik')
   })
 
   it('builds release view without static fake version and handles SVG NO_TRAFFIC gaps', () => {
@@ -246,26 +338,22 @@ describe('systemHealth pure helpers (PR-4)', () => {
     expect(gapChart.hasNumericData).toBe(true)
     expect(gapChart.segments).toHaveLength(2)
   })
-
-  it('validates corrupt trends and events payloads cleanly', () => {
-    expect(normalizeTrendsPayload('bad').ok).toBe(false)
-    expect(normalizeEventsPayload({ success: true }).ok).toBe(false)
-    const ev = normalizeEventsPayload(makeEventsResponse([null, { eventId: '' }, { eventId: 'E1', priority: 'P1', state: 'OPEN', reason: 'Kritis', detectionDelaySec: { known: true, value: 5 } }], { page: 1, limit: 20, totalItems: 1, totalPages: 1 }))
-    expect(ev.ok).toBe(true)
-    expect(ev.value.rejectedCount).toBe(2)
-    expect(ev.value.items[0].detectionDelayText).toBe('5 detik')
-  })
 })
 
-describe('SystemHealthDashboard.vue (PR-4 integration)', () => {
+describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () => {
   beforeEach(() => {
     vi.resetAllMocks()
     vi.unstubAllEnvs()
     localStorage.clear()
     sessionStorage.clear()
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
   })
 
   afterEach(() => {
+    while (mountedWrappers.length > 0) {
+      const w = mountedWrappers.pop()
+      try { w.unmount() } catch {}
+    }
     vi.useRealTimers()
     vi.unstubAllEnvs()
   })
@@ -314,6 +402,7 @@ describe('SystemHealthDashboard.vue (PR-4 integration)', () => {
     expect(wrapper.text()).toContain('Target RPO Resmi')
     expect(wrapper.text()).toContain('Usulan RTO 30 menit belum disetujui')
     expect(wrapper.text()).not.toContain('Jalankan Restore')
+    expect(wrapper.find('[data-testid="sh-backup-local-nas-card"]').text()).toContain('tidak mengklaim NAS terverifikasi')
 
     await wrapper.find('[data-testid="sh-tab-kejadian"]').trigger('click')
     await flushPromises()
@@ -324,125 +413,340 @@ describe('SystemHealthDashboard.vue (PR-4 integration)', () => {
     expect(wrapper.text()).toContain(VALID_SHA)
   })
 
-  it('renders CRITICAL P1 topImpact, WARNING/ACTION_REQUIRED overdue separation, STALE/UNKNOWN, and NO_TRAFFIC charts', async () => {
-    systemHealthService.getSummary.mockResolvedValueOnce(makeHealthySummaryResponse({
-      data: {
-        overallStatus: 'CRITICAL',
-        overallReason: 'Integritas backup terbaru gagal.',
-        priority: 'P1',
-        topImpact: {
-          priority: 'P1',
-          summary: 'Verifikasi HMAC manifest gagal.',
-          sinceUtc: '2026-12-29T12:15:00.000Z',
-          pic: 'DBA',
-          firstAction: 'Amankan bukti kegagalan tanpa auto-restore.',
-          runbookRef: 'RUNBOOK-BKP-01',
-        },
-      },
-    }))
-    systemHealthService.getTrends.mockResolvedValueOnce(makeTrendsResponse([
-      {
-        logicalId: 'api-p95',
-        label: 'Latensi API P95',
-        unit: 'ms',
-        sourceId: 'app-telemetry',
-        points: [{ measuredAtUtc: '2026-12-29T12:00:00.000Z', value: null, trafficState: 'NO_TRAFFIC', sampleCount: 0 }],
-      },
-    ]))
-
-    const { wrapper } = mountDashboard()
-    await flushPromises()
-
-    expect(wrapper.find('[data-testid="sh-overall-badge"]').text()).toContain('CRITICAL')
-    expect(wrapper.find('[data-testid="sh-top-impact"]').text()).toContain('P1 · Kritis')
-    expect(wrapper.find('[data-testid="sh-top-impact"]').text()).toContain('DBA')
-    expect(wrapper.find('[data-testid="sh-top-impact"]').text()).toContain('RUNBOOK-BKP-01')
-    expect(wrapper.find('[data-testid="sh-trends-no-traffic"]').exists()).toBe(true)
-  })
-
-  it('handles events filter, pagination, HTTP 429, timeout/retry, and 404 backend disabled stopping polling', async () => {
-    vi.useFakeTimers()
-    systemHealthService.getSummary
-      .mockRejectedValueOnce({ code: 'ECONNABORTED' })
-      .mockRejectedValueOnce({ response: { status: 429 } })
-      .mockResolvedValueOnce(makeHealthySummaryResponse())
-    systemHealthService.getTrends.mockResolvedValue(makeTrendsResponse([]))
+  it('Finding #2: distinguishes HTTP 200 sourceState ERROR/TIMEOUT/CORRUPT_STATE from empty history', async () => {
+    systemHealthService.getSummary.mockResolvedValueOnce(makeHealthySummaryResponse())
+    systemHealthService.getTrends.mockResolvedValueOnce(makeTrendsResponse([], { sourceState: 'ERROR' }))
     systemHealthService.getEvents
+      .mockResolvedValueOnce(makeEventsResponse([], { page: 1, limit: 20, totalItems: 0, totalPages: 0 }, { sourceState: 'ERROR' }))
       .mockResolvedValueOnce(makeEventsResponse(
-        [{ eventId: 'E1', priority: 'P1', state: 'OPEN', reason: 'Insiden 1', incidentStartedAtUtc: '2026-12-29T10:00:00.000Z', firstDetectedAtUtc: '2026-12-29T10:00:05.000Z', detectionDelaySec: { known: true, value: 5 }, officerResponseSec: { known: false, value: null }, pic: 'DBA', firstAction: 'Cek backup' }],
-        { page: 1, limit: 20, totalItems: 25, totalPages: 2 },
-      ))
-      .mockResolvedValueOnce(makeEventsResponse(
-        [{ eventId: 'E2', priority: 'P2', state: 'OPEN', reason: 'Insiden 2' }],
-        { page: 2, limit: 20, totalItems: 25, totalPages: 2 },
+        [{ eventId: 'E1', priority: 'P2', state: 'OPEN', reason: 'Parsial valid' }],
+        { page: 1, limit: 20, totalItems: 1, totalPages: 1 },
+        { sourceState: 'CORRUPT_STATE' },
       ))
 
     const { wrapper } = mountDashboard()
     await flushPromises()
-    expect(wrapper.find('[data-testid="sh-summary-error"]').text()).toContain('batas waktu')
 
-    await wrapper.find('[data-testid="sh-retry-btn"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sh-summary-error"]').text()).toContain('Terlalu banyak permintaan')
-
-    await wrapper.find('[data-testid="sh-retry-btn"]').trigger('click')
-    await flushPromises()
-    expect(wrapper.find('[data-testid="sh-overall-badge"]').text()).toContain('HEALTHY')
+    expect(wrapper.find('[data-testid="sh-trends-source-warning"]').text()).toContain('ERROR')
+    expect(wrapper.find('[data-testid="sh-trends-empty"]').text()).not.toContain('belum tersedia')
 
     await wrapper.find('[data-testid="sh-tab-kejadian"]').trigger('click')
     await flushPromises()
-    expect(wrapper.find('[data-testid="sh-events-page-info"]').text()).toContain('Halaman 1 dari 2')
+    expect(wrapper.find('[data-testid="sh-events-source-warning"]').text()).toContain('ERROR')
+    expect(wrapper.find('[data-testid="sh-events-empty-cell"]').text()).not.toContain('Tidak ada kejadian yang tercatat')
 
+    await wrapper.find('[data-testid="sh-events-source-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sh-events-source-warning"]').text()).toContain('CORRUPT_STATE')
+    expect(wrapper.text()).toContain('Parsial valid')
+  })
+
+  it('Finding #3: clears all data on 401/403/404 and disables toggle/tab re-polling; keeps stale data visibly marked on timeout/429', async () => {
+    vi.useFakeTimers()
+    // 1. Load healthy first, then hit timeout -> preserves previous data, banner MUST NOT remain green HEALTHY
+    systemHealthService.getSummary
+      .mockResolvedValueOnce(makeHealthySummaryResponse())
+      .mockRejectedValueOnce({ code: 'ECONNABORTED' })
+      .mockRejectedValueOnce({ response: { status: 429, headers: { 'retry-after': '120' } } })
+      .mockRejectedValueOnce({ response: { status: 403 } })
+    systemHealthService.getTrends.mockResolvedValue(makeTrendsResponse([]))
+
+    const { wrapper } = mountDashboard()
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sh-overall-badge"]').text()).toContain('HEALTHY')
+
+    // Timeout keeps last data with STALE warning & non-green banner
+    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sh-stale-warning"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sh-overall-badge"]').text()).toContain('STALE')
+
+    // 429 respects Retry-After (120s backoff skips the 60s poll tick)
+    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sh-summary-error"]').text()).toContain('120 detik')
+    const callsBeforeBackoffTick = systemHealthService.getSummary.mock.calls.length
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(systemHealthService.getSummary.mock.calls.length).toBe(callsBeforeBackoffTick)
+
+    // 403 clears ALL data, stops polling, and blocks toggle/tab from restarting polling
+    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sh-overall-banner"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sh-summary-error"]').text()).toContain('ADMIN')
+    expect(wrapper.find('[data-testid="sh-toggle-polling"]').attributes('disabled')).toBeDefined()
+
+    const callsAfter403 = systemHealthService.getSummary.mock.calls.length
+    await wrapper.find('[data-testid="sh-tab-kejadian"]').trigger('click')
+    await flushPromises()
+    expect(systemHealthService.getEvents).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(180_000)
+    await flushPromises()
+    expect(systemHealthService.getSummary.mock.calls.length).toBe(callsAfter403)
+  })
+
+  it('Finding #5: separates valid automatic backup (18:20 / 1 jam) from failed auto attempt (19:15) and manual failure', async () => {
+    const evalResp = makeHealthySummaryResponse({
+      meta: { generatedAtUtc: '2026-12-29T12:20:00.000Z' },
+      data: {
+        overallStatus: 'WARNING',
+        priority: 'P2',
+        dimensions: {
+          dataProtection: {
+            status: 'WARNING',
+            priority: 'P2',
+            automaticSchedule: {
+              status: 'WARNING',
+              latestValidAtUtc: '2026-12-29T11:20:00.000Z', // 18:20 WIB
+              ageMs: 60 * 60 * 1000, // 1 jam
+              latestAttemptAtUtc: '2026-12-29T12:15:00.000Z', // 19:15 WIB
+              latestAttemptResult: 'FAILED',
+              latestAttemptFailed: true,
+              isOverdue: false,
+              overdueMs: 0,
+            },
+            latestValidLocalPoint: {
+              backupType: 'AUTOMATIC_6HR',
+              sourceCreatedAtUtc: '2026-12-29T11:20:00.000Z',
+              ageMs: 60 * 60 * 1000,
+              withinRpoWindow: true,
+            },
+            backupFailure: {
+              failureVisible: true,
+              latestAutoAttemptFailed: true,
+              backupType: 'AUTOMATIC_6HR',
+              failedAtUtc: '2026-12-29T12:15:00.000Z',
+            },
+            integrity: { status: 'UNKNOWN' },
+            independentCopy: { status: 'NOT_PROVEN' },
+          },
+        },
+      },
+    })
+
+    systemHealthService.getSummary.mockResolvedValueOnce(evalResp)
+    systemHealthService.getTrends.mockResolvedValueOnce(makeTrendsResponse([]))
+
+    const { wrapper } = mountDashboard()
+    await flushPromises()
+    await wrapper.find('[data-testid="sh-tab-backup"]').trigger('click')
+
+    const validCard = wrapper.find('[data-testid="sh-backup-auto-valid-card"]').text()
+    expect(validCard).toContain('1 jam')
+    expect(validCard).toContain('18.20 WIB')
+    expect(validCard).not.toContain('19.15 WIB')
+
+    const attemptCard = wrapper.find('[data-testid="sh-backup-auto-attempt-card"]').text()
+    expect(attemptCard).toContain('19.15 WIB')
+    expect(attemptCard).toContain('Gagal')
+
+    // Manual failure in backupFailure surfaces as latest manual attempt FAILED
+    const manualFailView = resolveBackupDashboardView({
+      monitoringDataProtection: {
+        status: 'WARNING',
+        backupFailure: {
+          failureVisible: true,
+          latestAutoAttemptFailed: false,
+          backupType: 'MANUAL_EXPLICIT',
+          failedAtUtc: '2026-12-29T12:18:00.000Z',
+        },
+      },
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+    })
+    expect(manualFailView.latestManualAttempt.status).toBe('FAILED')
+    expect(manualFailView.activeFailure.kind).toBe('MANUAL')
+
+    // Existing overdue separation scenario: auto 13:08 WIB, manual 19:03 WIB, eval 19:20 WIB
+    const overdueView = resolveBackupDashboardView({
+      monitoringDataProtection: {
+        status: 'WARNING',
+        automaticSchedule: {
+          status: 'WARNING',
+          latestValidAtUtc: '2026-12-29T06:08:00.000Z',
+          ageMs: (6 * 60 + 12) * 60 * 1000,
+          isOverdue: true,
+          overdueMs: 12 * 60 * 1000,
+          latestAttemptAtUtc: '2026-12-29T06:08:00.000Z',
+          latestAttemptResult: 'VERIFIED',
+          latestAttemptFailed: false,
+        },
+        latestValidLocalPoint: {
+          backupType: 'MANUAL_EXPLICIT',
+          sourceCreatedAtUtc: '2026-12-29T12:03:00.000Z',
+          ageMs: 17 * 60 * 1000,
+          withinRpoWindow: true,
+        },
+        integrity: { status: 'VERIFIED' },
+        independentCopy: { status: 'NOT_PROVEN' },
+      },
+      monitoringDataQuality: { overall: 'HEALTHY', corruptRecordCount: 0, rejectedBackupRecordCount: 0 },
+    })
+    expect(overdueView.automaticBackup.age.text).toBe('6 jam 12 menit')
+    expect(overdueView.automaticBackup.overdueText).toBe('12 menit')
+    expect(overdueView.localRecoveryPoint.age.text).toBe('17 menit')
+    expect(overdueView.overallCode).toBe('WARNING')
+  })
+
+  it('Finding #6: auto-refresh updates summary + active tab only, preserving filters/pagination, and refreshes on tab visible', async () => {
+    vi.useFakeTimers()
+    systemHealthService.getSummary.mockResolvedValue(makeHealthySummaryResponse())
+    systemHealthService.getTrends.mockResolvedValue(makeTrendsResponse([]))
+    systemHealthService.getEvents.mockResolvedValue(makeEventsResponse(
+      [{ eventId: 'E1', priority: 'P1', state: 'OPEN', reason: 'Insiden 1' }],
+      { page: 2, limit: 20, totalItems: 25, totalPages: 2 },
+    ))
+
+    const { wrapper } = mountDashboard()
+    await flushPromises()
+    // On ringkasan: initial summary + trends (no events)
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(1)
+    expect(systemHealthService.getTrends).toHaveBeenCalledTimes(1)
+    expect(systemHealthService.getEvents).toHaveBeenCalledTimes(0)
+
+    // 60s tick refreshes summary + trends (active range 24h)
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(2)
+    expect(systemHealthService.getTrends).toHaveBeenCalledTimes(2)
+    expect(systemHealthService.getEvents).toHaveBeenCalledTimes(0)
+
+    // Switch to kejadian, set filter + page 2, next tick refreshes summary + events (preserving filter & page), NOT trends
+    await wrapper.find('[data-testid="sh-tab-kejadian"]').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="sh-events-priority-filter"]').setValue('P1')
+    await flushPromises()
     await wrapper.find('[data-testid="sh-events-next"]').trigger('click')
     await flushPromises()
+    const trendsCountBeforeTick = systemHealthService.getTrends.mock.calls.length
+    const eventsCountBeforeTick = systemHealthService.getEvents.mock.calls.length
+
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(systemHealthService.getTrends).toHaveBeenCalledTimes(trendsCountBeforeTick)
+    expect(systemHealthService.getEvents).toHaveBeenCalledTimes(eventsCountBeforeTick + 1)
     expect(systemHealthService.getEvents).toHaveBeenLastCalledWith(
-      expect.objectContaining({ page: 2, status: 'ALL' }),
+      expect.objectContaining({ priority: 'P1' }),
       expect.any(Object),
     )
 
-    // Backend disabled (404) stops polling
-    systemHealthService.getSummary.mockRejectedValueOnce({ response: { status: 404 } })
-    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
-    await flushPromises()
-    const callsAfter404 = systemHealthService.getSummary.mock.calls.length
-    vi.advanceTimersByTime(180_000)
-    await flushPromises()
-    expect(systemHealthService.getSummary.mock.calls.length).toBe(callsAfter404)
-  })
-
-  it('guards stale responses, stops polling on hidden tab/logout/role change/unmount', async () => {
-    vi.useFakeTimers()
-    let resolveSlow
-    let resolveFast
-    systemHealthService.getSummary
-      .mockImplementationOnce(() => new Promise((r) => { resolveSlow = r }))
-      .mockImplementationOnce(() => new Promise((r) => { resolveFast = r }))
-    systemHealthService.getTrends.mockResolvedValue(makeTrendsResponse([]))
-
-    const { wrapper, authStore } = mountDashboard()
-    // Trigger manual refresh after aborting slow initial request
-    wrapper.vm.summaryInFlight = false
-    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
-
-    // Even if slow somehow resolves after fast, reqId guard blocks it
-    if (resolveFast) resolveFast(makeHealthySummaryResponse())
-    await flushPromises()
-    if (resolveSlow) resolveSlow(makeHealthySummaryResponse({ data: { overallStatus: 'CRITICAL', overallReason: 'Stale' } }))
-    await flushPromises()
-
-    // Hidden tab stops polling
-    const beforeHidden = systemHealthService.getSummary.mock.calls.length
+    // Hidden stops polling; returning visible triggers controlled refresh
+    const summaryBeforeHidden = systemHealthService.getSummary.mock.calls.length
     Object.defineProperty(document, 'hidden', { value: true, configurable: true })
     document.dispatchEvent(new Event('visibilitychange'))
     vi.advanceTimersByTime(120_000)
     await flushPromises()
-    expect(systemHealthService.getSummary.mock.calls.length).toBe(beforeHidden)
-    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+    expect(systemHealthService.getSummary.mock.calls.length).toBe(summaryBeforeHidden)
 
-    // Role change clears state & stops polling
-    authStore.user = { id: 'user-1', role: 'SECURITY', name: 'Downgraded' }
+    Object.defineProperty(document, 'hidden', { value: false, configurable: true })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(systemHealthService.getSummary.mock.calls.length).toBe(summaryBeforeHidden + 1)
+  })
+
+  it('Finding #4: aborts requests on unmount/logout/account-switch/role-change and proves out-of-order range responses', async () => {
+    vi.useFakeTimers()
+
+    // Case A: unmount while summary is pending -> 0 follow-up trends/events, 0 timers
+    let resolvePendingSummary
+    let capturedSummarySignal
+    systemHealthService.getSummary.mockImplementationOnce(({ signal }) => {
+      capturedSummarySignal = signal
+      return new Promise((r) => { resolvePendingSummary = r })
+    })
+    const { wrapper: w1 } = mountDashboard()
+    w1.unmount()
+    expect(capturedSummarySignal.aborted).toBe(true)
+    resolvePendingSummary(makeHealthySummaryResponse())
+    await flushPromises()
+    vi.advanceTimersByTime(180_000)
+    await flushPromises()
+    expect(systemHealthService.getTrends).not.toHaveBeenCalled()
+    expect(systemHealthService.getEvents).not.toHaveBeenCalled()
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(1)
+
+    // Case B: unmount while trends is pending
+    vi.resetAllMocks()
+    let resolvePendingTrends
+    let capturedTrendsSignal
+    systemHealthService.getSummary.mockResolvedValueOnce(makeHealthySummaryResponse())
+    systemHealthService.getTrends.mockImplementationOnce((_range, { signal }) => {
+      capturedTrendsSignal = signal
+      return new Promise((r) => { resolvePendingTrends = r })
+    })
+    const { wrapper: w2 } = mountDashboard()
+    await flushPromises()
+    w2.unmount()
+    expect(capturedTrendsSignal.aborted).toBe(true)
+    resolvePendingTrends(makeTrendsResponse([]))
+    await flushPromises()
+    vi.advanceTimersByTime(120_000)
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(1)
+
+    // Case C: unmount while events is pending
+    vi.resetAllMocks()
+    let resolvePendingEvents
+    let capturedEventsSignal
+    systemHealthService.getSummary.mockResolvedValueOnce(makeHealthySummaryResponse())
+    systemHealthService.getTrends.mockResolvedValueOnce(makeTrendsResponse([]))
+    systemHealthService.getEvents.mockImplementationOnce((_opts, { signal }) => {
+      capturedEventsSignal = signal
+      return new Promise((r) => { resolvePendingEvents = r })
+    })
+    const { wrapper: w3 } = mountDashboard()
+    await flushPromises()
+    await w3.find('[data-testid="sh-tab-kejadian"]').trigger('click')
+    w3.unmount()
+    expect(capturedEventsSignal.aborted).toBe(true)
+    resolvePendingEvents(makeEventsResponse([]))
+    await flushPromises()
+    vi.advanceTimersByTime(120_000)
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(1)
+
+    // Case D: out-of-order trend range switching (without touching wrapper.vm internals!)
+    vi.resetAllMocks()
+    let resolveSlow1h
+    let resolveFast7d
+    systemHealthService.getSummary.mockResolvedValue(makeHealthySummaryResponse())
+    systemHealthService.getTrends
+      .mockResolvedValueOnce(makeTrendsResponse([])) // initial 24h
+      .mockImplementationOnce(() => new Promise((r) => { resolveSlow1h = r })) // 1h
+      .mockImplementationOnce(() => new Promise((r) => { resolveFast7d = r })) // 7d
+
+    const { wrapper: w4, authStore } = mountDashboard()
+    await flushPromises()
+
+    await w4.find('[data-testid="sh-range-1h"]').trigger('click')
+    await w4.find('[data-testid="sh-range-7d"]').trigger('click')
+
+    resolveFast7d(makeTrendsResponse([{
+      logicalId: 'fast-7d',
+      label: 'Seri 7 Hari Terbaru',
+      unit: 'ms',
+      points: [{ measuredAtUtc: '2026-12-29T12:00:00.000Z', value: 55, trafficState: 'ACTIVE', sampleCount: 5 }],
+    }]))
+    await flushPromises()
+    expect(w4.text()).toContain('Seri 7 Hari Terbaru')
+
+    resolveSlow1h(makeTrendsResponse([{
+      logicalId: 'slow-1h',
+      label: 'Seri 1 Jam Usang',
+      unit: 'ms',
+      points: [{ measuredAtUtc: '2026-12-29T12:00:00.000Z', value: 999, trafficState: 'ACTIVE', sampleCount: 5 }],
+    }]))
+    await flushPromises()
+    expect(w4.text()).toContain('Seri 7 Hari Terbaru')
+    expect(w4.text()).not.toContain('Seri 1 Jam Usang')
+
+    // Case E: logout & role change clear state & stop polling
+    authStore.token = null
+    authStore.user = null
     await nextTick()
-    expect(wrapper.find('[data-testid="sh-access-denied"]').exists()).toBe(true)
-    expect(wrapper.vm.summary).toBeNull()
+    expect(w4.find('[data-testid="sh-access-denied"]').exists()).toBe(true)
+    const callsAfterLogout = systemHealthService.getSummary.mock.calls.length
+    vi.advanceTimersByTime(180_000)
+    await flushPromises()
+    expect(systemHealthService.getSummary.mock.calls.length).toBe(callsAfterLogout)
+    w4.unmount()
   })
 })

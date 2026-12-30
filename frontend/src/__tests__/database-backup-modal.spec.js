@@ -2,7 +2,7 @@ import { nextTick } from 'vue'
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
-import DatabaseBackupModal from '../components/DatabaseBackupModal.vue'
+import DatabaseBackupModal, { __resetRestoreOpLockForTests } from '../components/DatabaseBackupModal.vue'
 import settingsService from '../services/settingsService'
 import { useAuthStore } from '../stores/authStore'
 import {
@@ -493,6 +493,7 @@ describe('backupStatus pure helpers (PR-3 + Final Corrections)', () => {
 
 describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
   beforeEach(() => {
+    __resetRestoreOpLockForTests()
     vi.resetAllMocks()
   })
 
@@ -891,7 +892,6 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
     settingsService.getBackupStatus.mockResolvedValue({ data: makeLegacyStatus() })
     settingsService.getBackupHistory.mockResolvedValue({ data: [makeHistoryItem()] })
     settingsService.getSystemHealthSummary.mockResolvedValue(makeMonitoringSummary())
-    settingsService.restoreDatabase.mockImplementationOnce(() => new Promise((r) => { resolveRestore = r }))
 
     const { wrapper } = mountModal()
     await flushPromises()
@@ -908,12 +908,31 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
     wrapper.vm.safetyTextConfirm = 'RESTORE'
     await nextTick()
 
-    // Trigger double click + direct handler call concurrently
+    // Payload >10MB UTF-8 rejected before calling restoreDatabase
+    const bigString = 'x'.repeat(MAX_RESTORE_JSON_FILE_BYTES + 100)
+    expect(estimateUtf8ByteLength('€')).toBe(3)
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { blob: bigString } }
+    await wrapper.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(0)
+    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('10 MB')
+
+    // Non-success backend HTTP 200 contract treated as failure (retryable)
+    settingsService.restoreDatabase.mockResolvedValueOnce({ success: false })
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { ok: true } }
+    await wrapper.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+    expect(wrapper.vm.isRestoreCompleted).toBe(false)
+    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('kontrak keberhasilan')
+
+    // Ensure DOM re-enabled after failed contract response, then double-click + direct call concurrency guard
+    await nextTick()
+    settingsService.restoreDatabase.mockImplementationOnce(() => new Promise((r) => { resolveRestore = r }))
     const btn = wrapper.find('[data-testid="run-restore-btn"]')
+    expect(btn.attributes('disabled')).toBeUndefined()
     await btn.trigger('click')
     const p2 = wrapper.vm.handleRestoreDatabase()
     await p2
-    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(2)
 
     // File replacement blocked while restoring
     wrapper.vm.processFile({ name: 'other.json', size: 512 })
@@ -929,35 +948,8 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
     expect(wrapper.vm.checklist1).toBe(false)
     expect(wrapper.vm.selectedFile).toBeNull()
     await wrapper.vm.handleRestoreDatabase()
-    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
-
-    // Reopen modal for invalid backend contract & >10MB UTF-8 payload check
-    await wrapper.setProps({ isOpen: false })
-    await wrapper.setProps({ isOpen: true })
-    await flushPromises()
-    await wrapper.findAll('button').find((b) => b.text().includes('Pemulihan Data')).trigger('click')
-
-    // Payload >10MB UTF-8 rejected before calling restoreDatabase
-    const bigString = 'x'.repeat(MAX_RESTORE_JSON_FILE_BYTES + 100)
-    expect(estimateUtf8ByteLength('€')).toBe(3)
-    wrapper.vm.selectedFile = validFile
-    wrapper.vm.parsedFileRef = validFile
-    wrapper.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 1 }
-    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { blob: bigString } }
-    wrapper.vm.checklist1 = true
-    wrapper.vm.checklist2 = true
-    wrapper.vm.adminPasswordConfirm = 'admin-pass'
-    wrapper.vm.safetyTextConfirm = 'RESTORE'
-    await wrapper.vm.handleRestoreDatabase()
-    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
-    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('10 MB')
-
-    // Non-success backend HTTP 200 contract treated as failure (retryable)
-    settingsService.restoreDatabase.mockResolvedValueOnce({ success: false })
-    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { ok: true } }
-    await wrapper.vm.handleRestoreDatabase()
-    expect(wrapper.vm.isRestoreCompleted).toBe(false)
-    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('kontrak keberhasilan')
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(2)
+    wrapper.unmount()
   })
 
   it('Tahap A #5: validates downloaded bundle contract strictly and rejects empty dump / bad id / missing signature / oversized payload', async () => {
@@ -995,5 +987,96 @@ describe('DatabaseBackupModal.vue (PR-3 Final Correction integration)', () => {
     } finally {
       window.URL.createObjectURL = origCreate
     }
+  })
+
+  it('PR-4 Hardening Finding #8: preserves restore lock across close/reopen/remount, blocks close while in-flight, and handles timeout ambiguity & logout safely', async () => {
+    vi.useFakeTimers()
+    let resolveRestore
+    settingsService.getBackupStatus.mockResolvedValue({ data: makeLegacyStatus() })
+    settingsService.getBackupHistory.mockResolvedValue({ data: [makeHistoryItem()] })
+    settingsService.getSystemHealthSummary.mockResolvedValue(makeMonitoringSummary())
+    settingsService.restoreDatabase.mockImplementationOnce(() => new Promise((r) => { resolveRestore = r }))
+
+    const { wrapper } = mountModal()
+    await flushPromises()
+    await wrapper.findAll('button').find((b) => b.text().includes('Pemulihan Data')).trigger('click')
+
+    const validFile = { name: 'restore.json', size: 1024 }
+    wrapper.vm.selectedFile = validFile
+    wrapper.vm.parsedFileRef = validFile
+    wrapper.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 5 }
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { ok: true } }
+    wrapper.vm.checklist1 = true
+    wrapper.vm.checklist2 = true
+    wrapper.vm.adminPasswordConfirm = 'admin-pass'
+    wrapper.vm.safetyTextConfirm = 'RESTORE'
+    await nextTick()
+
+    // Start restore (stays pending)
+    await wrapper.find('[data-testid="run-restore-btn"]').trigger('click')
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+
+    // Ordinary close button is disabled/blocked while in-flight
+    wrapper.vm.closeModal()
+    await nextTick()
+    expect(wrapper.emitted('close')).toBeFalsy()
+    expect(wrapper.find('[data-testid="action-feedback-banner"]').text()).toContain('sedang berjalan')
+
+    // Even if parent forcibly closes and reopens modal, lock survives & second restore is blocked
+    await wrapper.setProps({ isOpen: false })
+    await wrapper.setProps({ isOpen: true })
+    await flushPromises()
+    expect(wrapper.vm.isRestoring).toBe(true)
+    wrapper.vm.selectedFile = validFile
+    wrapper.vm.parsedFileRef = validFile
+    wrapper.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 5 }
+    wrapper.vm.parsedFullBackup = { metadata: wrapper.vm.parsedMetadata, data: { ok: true } }
+    wrapper.vm.checklist1 = true
+    wrapper.vm.checklist2 = true
+    wrapper.vm.adminPasswordConfirm = 'admin-pass'
+    wrapper.vm.safetyTextConfirm = 'RESTORE'
+    await wrapper.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+
+    // Unmount and remount fresh instance while still in-flight -> lock still holds
+    wrapper.unmount()
+    const { wrapper: w2 } = mountModal()
+    await flushPromises()
+    expect(w2.vm.isRestoring).toBe(true)
+    await w2.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+
+    // Complete restore -> completedPendingReload lock holds across forced close/reopen
+    resolveRestore({ success: true, data: { totalRecordsRestored: 5 } })
+    await flushPromises()
+    await w2.setProps({ isOpen: false })
+    await w2.setProps({ isOpen: true })
+    await flushPromises()
+    expect(w2.vm.isRestoreCompleted).toBe(true)
+    await w2.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(1)
+
+    // Reset lock for timeout ambiguity verification (no retry automatically)
+    __resetRestoreOpLockForTests()
+    settingsService.restoreDatabase.mockRejectedValueOnce({ code: 'ECONNABORTED' })
+    w2.vm.isRestoreCompleted = false
+    w2.vm.selectedFile = validFile
+    w2.vm.parsedFileRef = validFile
+    w2.vm.parsedMetadata = { system: 'GMS_GATE_MANAGEMENT_SYSTEM', createdAt: '2026-12-29T12:00:00.000Z', totalRecords: 5 }
+    w2.vm.parsedFullBackup = { metadata: w2.vm.parsedMetadata, data: { ok: true } }
+    w2.vm.checklist1 = true
+    w2.vm.checklist2 = true
+    w2.vm.adminPasswordConfirm = 'admin-pass'
+    w2.vm.safetyTextConfirm = 'RESTORE'
+    await w2.vm.handleRestoreDatabase()
+    expect(settingsService.restoreDatabase).toHaveBeenCalledTimes(2)
+    expect(w2.find('[data-testid="action-feedback-banner"]').text()).toContain('Verifikasi status database')
+
+    // Trigger backup timeout also instructs operator to verify before retrying
+    settingsService.triggerBackup.mockRejectedValueOnce({ code: 'ETIMEDOUT' })
+    await w2.vm.handleTriggerBackup()
+    expect(settingsService.triggerBackup).toHaveBeenCalledTimes(1)
+    expect(w2.find('[data-testid="action-feedback-banner"]').text()).toContain('Verifikasi riwayat backup')
+    w2.unmount()
   })
 })

@@ -28,8 +28,10 @@
           <button
             type="button"
             aria-label="Tutup modal backup"
+            :disabled="isRestoring && !isRestoreCompleted"
+            :title="isRestoring && !isRestoreCompleted ? 'Tunggu proses restore selesai sebelum menutup jendela' : 'Tutup modal backup'"
             @click="closeModal"
-            class="w-8 h-8 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors shrink-0"
+            class="w-8 h-8 rounded-lg text-slate-500 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <span class="material-icons text-lg">close</span>
           </button>
@@ -643,16 +645,42 @@
         <div class="px-4 sm:px-6 py-3.5 bg-slate-50/70 dark:bg-slate-800/40 border-t border-slate-100 dark:border-slate-800 flex justify-end shrink-0">
           <button
             type="button"
+            :disabled="isRestoring && !isRestoreCompleted"
             @click="closeModal"
-            class="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors"
+            class="px-4 py-2 rounded-xl text-xs font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            Tutup
+            {{ isRestoring && !isRestoreCompleted ? 'Restore Berjalan...' : 'Tutup' }}
           </button>
         </div>
       </div>
     </div>
   </Teleport>
 </template>
+
+<script>
+import { reactive } from 'vue'
+// Module-level reactive in-memory restore operation lock so close/reopen/remount can never start a second restore,
+// while computed properties (canSubmitRestore) always react immediately on release/retry.
+const restoreOpLock = reactive({
+  inFlight: false,
+  completedPendingReload: false,
+  activeOpId: 0,
+  nextOpId: 0,
+  sessionKey: '',
+  reloadTimer: null,
+})
+
+export function __resetRestoreOpLockForTests() {
+  if (restoreOpLock.reloadTimer !== null) {
+    clearTimeout(restoreOpLock.reloadTimer)
+    restoreOpLock.reloadTimer = null
+  }
+  restoreOpLock.inFlight = false
+  restoreOpLock.completedPendingReload = false
+  restoreOpLock.activeOpId = 0
+  restoreOpLock.sessionKey = ''
+}
+</script>
 
 <script setup>
 import { ref, computed, onMounted, watch, onBeforeUnmount } from 'vue'
@@ -729,8 +757,6 @@ let activeRequestId = 0
 let sessionGeneration = 0
 let fileReadGeneration = 0
 let activeFileReader = null
-let restoreReloadTimer = null
-let isRestoreInFlight = false
 
 // Fail-closed: absence of authStore NEVER grants monitoring or destructive action permission.
 const isAuthorizedAdminSession = () => {
@@ -753,7 +779,9 @@ const isStillCurrentContext = (expectedSessionGen, expectedSessionKey) =>
 
 const canSubmitRestore = computed(() =>
   Boolean(
-    !isRestoring.value
+    !restoreOpLock.inFlight
+    && !restoreOpLock.completedPendingReload
+    && !isRestoring.value
     && !isRestoreCompleted.value
     && !isReadingFile.value
     && selectedFile.value
@@ -800,9 +828,9 @@ const abortActiveFileReader = () => {
 }
 
 const clearRestoreReloadTimer = () => {
-  if (restoreReloadTimer !== null) {
-    clearTimeout(restoreReloadTimer)
-    restoreReloadTimer = null
+  if (restoreOpLock.reloadTimer !== null) {
+    clearTimeout(restoreOpLock.reloadTimer)
+    restoreOpLock.reloadTimer = null
   }
 }
 
@@ -821,18 +849,38 @@ const clearSensitiveRestoreState = () => {
   }
 }
 
-const resetState = () => {
-  // Invalidate all in-flight requests, file reads, downloads, and reload timers.
+const syncRestoreLockFlags = () => {
+  const sameSession = !restoreOpLock.sessionKey || restoreOpLock.sessionKey === currentSessionKey()
+  isRestoring.value = restoreOpLock.inFlight
+  isRestoreCompleted.value = sameSession && restoreOpLock.completedPendingReload
+}
+
+const resetState = ({ sessionEnded = false } = {}) => {
+  // Invalidate UI requests, file reads, and sensitive inputs.
   sessionGeneration += 1
   activeRequestId += 1
-  clearRestoreReloadTimer()
   clearSensitiveRestoreState()
+  if (sessionEnded) {
+    // Logout / identity switch / role revocation clears sensitive reload timers immediately.
+    // Keep activeOpId/inFlight intact while the underlying HTTP POST is still pending so
+    // only the owning Promise's finally() releases it and prevents a concurrent restore.
+    clearRestoreReloadTimer()
+    restoreOpLock.completedPendingReload = false
+    if (!restoreOpLock.inFlight) {
+      restoreOpLock.activeOpId = 0
+      restoreOpLock.sessionKey = ''
+    }
+  }
   activeTab.value = 'dashboard'
   isLoading.value = false
   isActionLoading.value = false
-  isRestoring.value = false
-  isRestoreCompleted.value = false
-  isRestoreInFlight = false
+  if (sessionEnded) {
+    isRestoring.value = restoreOpLock.inFlight
+    isRestoreCompleted.value = false
+  } else {
+    // Preserve active restore operation lock across ordinary close/reopen/remount.
+    syncRestoreLockFlags()
+  }
   isDragging.value = false
   systemStatus.value = createEmptyBackupStatus()
   backupHistory.value = []
@@ -844,16 +892,35 @@ const resetState = () => {
   monitoringState.value = 'IDLE'
   monitoringNotice.value = ''
   loadError.value = null
-  statusMessage.value = { type: '', text: '' }
+  if (restoreOpLock.completedPendingReload && !sessionEnded) {
+    statusMessage.value = {
+      type: 'success',
+      text: 'Restore telah selesai dan menunggu halaman dimuat ulang.',
+    }
+  } else if (restoreOpLock.inFlight && !sessionEnded) {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'Proses restore sedang berjalan di server. Tunggu hingga selesai sebelum menjalankan operasi baru.',
+    }
+  } else {
+    statusMessage.value = { type: '', text: '' }
+  }
 }
 
 const closeModal = () => {
+  if (restoreOpLock.inFlight && restoreOpLock.sessionKey === currentSessionKey()) {
+    statusMessage.value = {
+      type: 'warning',
+      text: 'Proses restore sedang berjalan. Tunggu hingga selesai sebelum menutup jendela.',
+    }
+    return
+  }
   resetState()
   emit('close')
 }
 
 const openFilePicker = () => {
-  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) return
+  if (restoreOpLock.inFlight || restoreOpLock.completedPendingReload || isRestoring.value || isRestoreCompleted.value) return
   if (fileInput.value) fileInput.value.click()
 }
 
@@ -987,11 +1054,14 @@ const handleTriggerBackup = async () => {
     await loadData()
   } catch (error) {
     if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    const isTimeout = error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT' || error?.message === 'timeout'
     statusMessage.value = {
       type: 'error',
-      text: error?.response?.status === 401 || error?.response?.status === 403
-        ? mapApiError(error, 'backup').message
-        : 'Gagal menjalankan backup database. Periksa log server atau coba lagi.',
+      text: isTimeout
+        ? 'Hasil pembuatan backup belum dapat dipastikan karena melewati batas waktu (timeout). Verifikasi riwayat backup terlebih dahulu sebelum mencoba kembali.'
+        : error?.response?.status === 401 || error?.response?.status === 403
+          ? mapApiError(error, 'backup').message
+          : 'Gagal menjalankan backup database. Periksa log server atau coba lagi.',
     }
   } finally {
     if (reqSessionGen === sessionGeneration) {
@@ -1127,12 +1197,12 @@ const handleFileDrop = (e) => {
 }
 
 const removeSelectedFile = () => {
-  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) return
+  if (restoreOpLock.inFlight || restoreOpLock.completedPendingReload || isRestoring.value || isRestoreCompleted.value) return
   clearSensitiveRestoreState()
 }
 
 const processFile = (file) => {
-  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) return
+  if (restoreOpLock.inFlight || restoreOpLock.completedPendingReload || isRestoring.value || isRestoreCompleted.value) return
   // Koreksi 05: Immediately clear ALL prior file metadata, checklists, password, and confirm text.
   clearSensitiveRestoreState()
   statusMessage.value = { type: '', text: '' }
@@ -1223,8 +1293,14 @@ const processFile = (file) => {
 }
 
 const handleRestoreDatabase = async () => {
-  // Prevent double-execution synchronously before any await or timer completion.
-  if (isRestoreInFlight || isRestoring.value || isRestoreCompleted.value) {
+  // Prevent double-execution synchronously across clicks, reopens, and remounts.
+  if (restoreOpLock.inFlight || restoreOpLock.completedPendingReload || isRestoring.value || isRestoreCompleted.value) {
+    statusMessage.value = {
+      type: 'warning',
+      text: restoreOpLock.completedPendingReload || isRestoreCompleted.value
+        ? 'Restore sudah selesai dan menunggu halaman dimuat ulang.'
+        : 'Proses restore sebelumnya masih berjalan. Tunggu hingga selesai sebelum mencoba kembali.',
+    }
     return
   }
   // Defense-in-depth validation (never rely on disabled button alone).
@@ -1302,7 +1378,10 @@ const handleRestoreDatabase = async () => {
 
   const reqSessionGen = sessionGeneration
   const reqSessionKey = currentSessionKey()
-  isRestoreInFlight = true
+  const opId = ++restoreOpLock.nextOpId
+  restoreOpLock.inFlight = true
+  restoreOpLock.activeOpId = opId
+  restoreOpLock.sessionKey = reqSessionKey
   isRestoring.value = true
   statusMessage.value = { type: '', text: '' }
 
@@ -1311,42 +1390,63 @@ const handleRestoreDatabase = async () => {
       parsedFullBackup.value,
       adminPasswordConfirm.value,
     )
-    if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    // Only act on UI if still in the exact same authorized session & modal open.
+    const stillSameAdminSession = isAuthorizedAdminSession() && currentSessionKey() === reqSessionKey
+    if (!stillSameAdminSession) return
 
     if (!res || res.success !== true || !res.data || typeof res.data !== 'object') {
-      statusMessage.value = {
-        type: 'error',
-        text: 'Respons restore dari server tidak sesuai kontrak keberhasilan. Periksa status server sebelum mencoba lagi.',
+      if (reqSessionGen === sessionGeneration && props.isOpen) {
+        statusMessage.value = {
+          type: 'error',
+          text: 'Respons restore dari server tidak sesuai kontrak keberhasilan. Periksa status server sebelum mencoba lagi.',
+        }
       }
       return
     }
 
-    // Lock restore controls until reload and clear all sensitive inputs immediately.
+    // Lock restore controls across close/reopen until reload completes, and clear sensitive inputs immediately.
+    restoreOpLock.completedPendingReload = true
     isRestoreCompleted.value = true
     clearSensitiveRestoreState()
-    statusMessage.value = {
-      type: 'success',
-      text: `Restore berhasil. ${typeof res.data.totalRecordsRestored === 'number' ? res.data.totalRecordsRestored + ' ' : ''}record dipulihkan. Halaman akan dimuat ulang.`,
+    if (props.isOpen) {
+      statusMessage.value = {
+        type: 'success',
+        text: `Restore berhasil. ${typeof res.data.totalRecordsRestored === 'number' ? res.data.totalRecordsRestored + ' ' : ''}record dipulihkan. Halaman akan dimuat ulang.`,
+      }
     }
 
     clearRestoreReloadTimer()
-    restoreReloadTimer = setTimeout(() => {
-      restoreReloadTimer = null
-      if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
-      closeModal()
+    restoreOpLock.reloadTimer = setTimeout(() => {
+      restoreOpLock.reloadTimer = null
+      if (!isAuthorizedAdminSession() || currentSessionKey() !== reqSessionKey) return
+      restoreOpLock.inFlight = false
+      if (props.isOpen) {
+        resetState()
+        emit('close')
+      }
       window.location.reload()
     }, 2000)
   } catch (error) {
     if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
+    const isTimeout = error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT' || error?.message === 'timeout'
     statusMessage.value = {
       type: 'error',
-      text: error?.response?.status === 401 || error?.response?.status === 403
-        ? mapApiError(error, 'backup').message
-        : 'Gagal melakukan restore database. Periksa password, validitas file, atau kebijakan lingkungan server.',
+      text: isTimeout
+        ? 'Hasil restore belum dapat dipastikan karena melewati batas waktu (timeout). Verifikasi status database dan riwayat backup terlebih dahulu sebelum mencoba kembali.'
+        : error?.response?.status === 401 || error?.response?.status === 403
+          ? mapApiError(error, 'backup').message
+          : 'Gagal melakukan restore database. Periksa password, validitas file, atau kebijakan lingkungan server.',
     }
   } finally {
-    isRestoreInFlight = false
-    if (reqSessionGen === sessionGeneration && !isRestoreCompleted.value) {
+    // Only the owner of this operation may release the lock (old callbacks cannot unlock newer ops).
+    if (restoreOpLock.activeOpId === opId) {
+      restoreOpLock.inFlight = false
+      restoreOpLock.activeOpId = 0
+      if (!restoreOpLock.completedPendingReload) {
+        restoreOpLock.sessionKey = ''
+      }
+    }
+    if (!restoreOpLock.inFlight && !restoreOpLock.completedPendingReload) {
       isRestoring.value = false
     }
   }
@@ -1367,7 +1467,7 @@ if (authStore) {
     ([isAuth, token, userId, role], prev) => {
       const changedIdentityOrRole = prev && (userId !== prev[2] || role !== prev[3])
       if (!isAuth || !token || role !== 'ADMIN' || changedIdentityOrRole) {
-        resetState()
+        resetState({ sessionEnded: true })
       }
       // Normal silent token refresh for the same authenticated ADMIN user preserves active state & FileReader.
     },

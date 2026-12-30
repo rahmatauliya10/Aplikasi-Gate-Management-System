@@ -6,7 +6,7 @@ Semua milestone penting dicatat secara kronologis. Format versi mengikuti [docs/
 
 ---
 
-## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3 Finalized, PR-4 Implemented)*
+## [v6.1.0] — Unreleased *(System Health Monitoring — PR-1 Accepted, PR-2 Technical GO, PR-3 Finalized, PR-4 Hardened)*
 
 Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN` di balik feature flag `SYSTEM_HEALTH_ENABLED=false` (default nonaktif), tanpa perubahan skema database/migrasi, workflow bisnis, scheduler backup, maupun konfigurasi production:
 
@@ -58,7 +58,17 @@ Penambahan pondasi dan API monitoring kesehatan sistem *read-only* khusus `ADMIN
     5. **Rilis:** identitas rilis hanya dari pengukuran backend (tanpa versi aplikasi statis palsu).
   - Menerapkan *auto-refresh* terkendali 60 detik khusus `summary` yang berhenti saat tab browser tidak aktif, komponen *unmount*, logout, pergantian identitas/role, atau respons `401`/`403`/`404`; menangani `429` dan timeout; menggunakan `AbortController` + *stale-response guard*; serta tidak menyimpan data monitoring ke `localStorage`/`sessionStorage`.
   - Menambahkan 11 unit/integration test Vitest/Vue Test Utils (`frontend/src/__tests__/system-health-dashboard.spec.js`).
-- **Catatan status:** PR-3 telah difinalisasi dan PR-4 telah diimplementasikan pada branch pengembangan (`SYSTEM_HEALTH_ENABLED=false`, `VITE_SYSTEM_HEALTH_ENABLED=false`); menunggu independent review Beeru sebelum tahap berikutnya (produksi tetap **NO-GO**).
+  - Hardening akhir review Beeru PR-4 (8 temuan):
+    1. Konsistensi status keseluruhan pada `normalizeSummaryPayload()`: mempertahankan `CRITICAL`/`P1` bila ada konflik lintas dimensi, menolak `HEALTHY` saat dimensi wajib hilang, bukti backup tidak lengkap, `sourceState` non-`OK`, atau `dataQuality` tidak sehat.
+    2. Pemisahan riwayat kosong vs kegagalan sumber pada `trends` dan `events` (`OK`, `ERROR`, `TIMEOUT`, `INVALID_DATA`, `CORRUPT_STATE`, tidak dikenal) dengan peringatan parsial dan tombol *Coba Lagi*.
+    3. Pembersihan total `summary`, `trends`, `events`, penghentian polling, dan penguncian toggle/pergantian tab pada HTTP `401`/`403`/`404`; data terakhir dipertahankan berlabel *STALE* (bukan banner hijau) pada timeout/jaringan/`429` dengan dukungan `Retry-After`.
+    4. Guard lifecycle `isDisposed`/`isMountedActive` dan validasi generasi sebelum & sesudah setiap `await` untuk mencegah request lanjutan atau timer tertinggal pasca-*unmount*, logout, ganti akun, atau pencabutan role `ADMIN`.
+    5. Pemisahan kartu backup otomatis sah (`latestValidAtUtc` + `ageMs`), percobaan otomatis terakhir (`latestAttemptAtUtc`), percobaan manual (termasuk kegagalan `MANUAL_EXPLICIT`), titik pemulihan lokal sah, dan catatan keterbatasan status eksplisit lokal/NAS.
+    6. Polling 60 detik sinkron untuk `summary` + tab aktif saja (mempertahankan filter & pagination), jeda saat tab tersembunyi, pembaruan terkendali saat tab kembali aktif, serta indikator waktu ambil per sumber.
+    7. Perbaikan urutan evaluasi migrator: `FAILED` atau `exitCode !== 0` selalu `CRITICAL` (mendahului `RUNNING` -> `WARNING`, `COMPLETED` + `0` -> `HEALTHY`).
+    8. Kunci operasi restore lintas tutup/buka ulang/*remount* modal menggunakan `reactive()` lock di memori (mencegah restore ganda saat *in-flight* maupun *completed-pending-reload*, tetap *retryable* pada kegagalan kontrak, dan menampilkan peringatan verifikasi saat timeout).
+  - Penyempurnaan visual lokal komponen dashboard: kontras banner dark mode solid, timestamp `tabular-nums`, label awal/akhir/min/maks + tooltip SVG pada grafik tren, serta tombol rentang grafik rapi pada tablet tanpa mengubah tema global.
+- **Catatan status:** PR-3 dan hardening akhir PR-4 telah selesai pada branch pengembangan (`SYSTEM_HEALTH_ENABLED=false`, `VITE_SYSTEM_HEALTH_ENABLED=false`); menunggu independent review Beeru sebelum implementasi collector monitoring aktual (produksi tetap **NO-GO**).
 
 ---
 

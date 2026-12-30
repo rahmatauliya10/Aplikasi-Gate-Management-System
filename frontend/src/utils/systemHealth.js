@@ -46,11 +46,89 @@ export function sanitizeDisplayText(raw, fallback = 'Belum diketahui', maxLen = 
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen)}…` : cleaned
 }
 
+export function parseRetryAfterSeconds(headers) {
+  if (!headers || typeof headers !== 'object') return null
+  const raw = headers['retry-after'] ?? headers['Retry-After']
+  if (raw === undefined || raw === null) return null
+  const text = String(raw).trim()
+  if (!text) return null
+  if (/^\d+$/.test(text)) {
+    const secs = Number(text)
+    if (Number.isFinite(secs) && secs >= 0) {
+      return Math.min(600, Math.max(1, secs))
+    }
+  }
+  const targetMs = Date.parse(text)
+  if (Number.isFinite(targetMs)) {
+    const diffSec = Math.ceil((targetMs - Date.now()) / 1000)
+    if (diffSec > 0) return Math.min(600, diffSec)
+  }
+  return null
+}
+
+export function classifySourceState(rawState) {
+  const key = typeof rawState === 'string' ? rawState.trim().toUpperCase() : ''
+  if (key === 'OK') {
+    return {
+      code: 'OK',
+      isHealthy: true,
+      isDegraded: false,
+      label: 'Tersedia (OK)',
+      message: '',
+    }
+  }
+  if (key === 'ERROR') {
+    return {
+      code: 'ERROR',
+      isHealthy: false,
+      isDegraded: true,
+      label: 'Sumber gagal (ERROR)',
+      message: 'Sumber data gagal dibaca oleh server.',
+    }
+  }
+  if (key === 'TIMEOUT') {
+    return {
+      code: 'TIMEOUT',
+      isHealthy: false,
+      isDegraded: true,
+      label: 'Sumber timeout (TIMEOUT)',
+      message: 'Pembacaan sumber data melewati batas waktu di server.',
+    }
+  }
+  if (key === 'INVALID_DATA') {
+    return {
+      code: 'INVALID_DATA',
+      isHealthy: false,
+      isDegraded: true,
+      label: 'Data tidak valid (INVALID_DATA)',
+      message: 'Sumber data mengembalikan format atau isi yang tidak valid.',
+    }
+  }
+  if (key === 'CORRUPT_STATE') {
+    return {
+      code: 'CORRUPT_STATE',
+      isHealthy: false,
+      isDegraded: true,
+      label: 'Riwayat korup (CORRUPT_STATE)',
+      message: 'Sebagian atau seluruh berkas riwayat mengalami kerusakan integritas.',
+    }
+  }
+  return {
+    code: 'UNKNOWN',
+    isHealthy: false,
+    isDegraded: true,
+    label: 'Status sumber tidak diketahui',
+    message: 'Status pembacaan sumber data belum diketahui atau tidak dikenali.',
+  }
+}
+
 export function mapSystemHealthApiError(error) {
   if (error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT' || error?.message === 'timeout') {
     return {
       code: 'TIMEOUT',
       stopPolling: false,
+      revokeAccess: false,
+      retryAfterSec: null,
       message: 'Permintaan pemantauan melewati batas waktu. Silakan coba lagi.',
     }
   }
@@ -59,6 +137,8 @@ export function mapSystemHealthApiError(error) {
     return {
       code: 'UNAUTHORIZED',
       stopPolling: true,
+      revokeAccess: true,
+      retryAfterSec: null,
       message: 'Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.',
     }
   }
@@ -66,6 +146,8 @@ export function mapSystemHealthApiError(error) {
     return {
       code: 'FORBIDDEN',
       stopPolling: true,
+      revokeAccess: true,
+      retryAfterSec: null,
       message: 'Akses ditolak. Halaman ini hanya tersedia untuk pengguna ADMIN.',
     }
   }
@@ -73,19 +155,28 @@ export function mapSystemHealthApiError(error) {
     return {
       code: 'DISABLED',
       stopPolling: true,
+      revokeAccess: true,
+      retryAfterSec: null,
       message: 'Fitur pemantauan kesehatan sistem sedang dinonaktifkan pada server.',
     }
   }
   if (httpStatus === 429) {
+    const retryAfterSec = parseRetryAfterSeconds(error?.response?.headers)
     return {
       code: 'RATE_LIMITED',
       stopPolling: false,
-      message: 'Terlalu banyak permintaan dalam waktu singkat. Tunggu sebentar sebelum memuat ulang.',
+      revokeAccess: false,
+      retryAfterSec,
+      message: retryAfterSec
+        ? `Terlalu banyak permintaan dalam waktu singkat. Tunggu ${retryAfterSec} detik sebelum memuat ulang.`
+        : 'Terlalu banyak permintaan dalam waktu singkat. Tunggu sebentar sebelum memuat ulang.',
     }
   }
   return {
     code: 'UNAVAILABLE',
     stopPolling: false,
+    revokeAccess: false,
+    retryAfterSec: null,
     message: 'Layanan pemantauan sedang tidak dapat dijangkau. Periksa koneksi lalu coba lagi.',
   }
 }
@@ -144,23 +235,89 @@ export function normalizeSummaryPayload(raw) {
       }
     : null
 
+  const servicesDim = isPlainObject(dims.services) ? dims.services : null
   const backupDp = isPlainObject(dims.dataProtection) ? dims.dataProtection : null
+  const releaseDim = isPlainObject(dims.releaseIdentity) ? dims.releaseIdentity : null
+  const sourceMeta = classifySourceState(meta.sourceState)
+  const historyMeta = classifySourceState(meta.historyState)
+  const requiredDimsPresent = Boolean(servicesDim && backupDp && releaseDim)
+
   const backupView = resolveBackupDashboardView({
     legacyStatus: null,
     monitoringDataProtection: backupDp,
     monitoringDataQuality: meta.dataQuality ?? null,
-    monitoringState: 'OK',
+    monitoringState: sourceMeta.isHealthy ? 'OK' : sourceMeta.code,
     monitoringOverallStatus: rawOverall,
     history: [],
     loadError: null,
   })
 
-  // Keep overall banner honest when data quality is degraded (never hide proven CRITICAL).
+  const servicesStatus = servicesDim ? sanitizeDisplayStatus(servicesDim.status) : 'UNKNOWN'
+  const releaseStatus = releaseDim ? sanitizeDisplayStatus(releaseDim.status) : 'UNKNOWN'
+  const rawPriority = typeof data.priority === 'string' ? data.priority.trim().toUpperCase() : ''
+  const migratorCritical = Array.isArray(servicesDim?.oneShotJobs)
+    && servicesDim.oneShotJobs.some((job) => {
+      if (!isPlainObject(job)) return false
+      const st = typeof job.status === 'string' ? job.status.trim().toUpperCase() : ''
+      const ec = typeof job.exitCode === 'number' && Number.isInteger(job.exitCode) ? job.exitCode : null
+      return st === 'FAILED' || (ec !== null && ec !== 0)
+    })
+
+  const hasCriticalConflict =
+    rawOverall === 'CRITICAL'
+    || rawPriority === 'P1'
+    || topImpact?.priority?.code === 'P1'
+    || backupView.overallCode === 'CRITICAL'
+    || servicesStatus === 'CRITICAL'
+    || migratorCritical
+    || releaseStatus === 'CRITICAL'
+
+  // Strict consistency without duplicating backend PR-1 policy engine:
+  // 1) Never downgrade any proven CRITICAL/P1 signal.
+  // 2) Never claim HEALTHY when dimensions are missing, degraded, conflicting, or source/dataQuality is non-OK.
   let effectiveOverall = rawOverall
   let overallReason = sanitizeDisplayText(data.overallReason, 'Belum diketahui', 300)
-  if (rawOverall === 'HEALTHY' && dataQuality.overall !== 'HEALTHY') {
-    effectiveOverall = dataQuality.overall === 'STALE' ? 'STALE' : dataQuality.overall === 'PARTIAL' ? 'WARNING' : 'UNKNOWN'
-    overallReason = dataQuality.warningText || 'Kualitas data monitoring belum sehat.'
+  let consistencyNote = ''
+
+  if (hasCriticalConflict) {
+    effectiveOverall = 'CRITICAL'
+    if (rawOverall !== 'CRITICAL') {
+      consistencyNote = 'Terdapat konflik antar dimensi: kondisi CRITICAL/P1 terdeteksi dan tetap dipertahankan.'
+      overallReason = consistencyNote
+    }
+  } else if (rawOverall === 'HEALTHY') {
+    if (!requiredDimsPresent) {
+      effectiveOverall = 'UNKNOWN'
+      consistencyNote = 'Dimensi wajib (layanan, perlindungan data, atau rilis) belum lengkap sehingga status tidak dapat dinyatakan sehat.'
+      overallReason = consistencyNote
+    } else if (sourceMeta.isDegraded) {
+      effectiveOverall = sourceMeta.code === 'TIMEOUT' ? 'STALE' : 'UNKNOWN'
+      consistencyNote = sourceMeta.message
+      overallReason = consistencyNote
+    } else if (dataQuality.overall !== 'HEALTHY') {
+      effectiveOverall = dataQuality.overall === 'STALE' ? 'STALE' : dataQuality.overall === 'PARTIAL' ? 'WARNING' : 'UNKNOWN'
+      consistencyNote = dataQuality.warningText || 'Kualitas data monitoring belum sehat.'
+      overallReason = consistencyNote
+    } else if (backupView.overallCode !== 'HEALTHY') {
+      effectiveOverall = backupView.overallCode === 'STALE'
+        ? 'STALE'
+        : backupView.overallCode === 'WARNING' || backupView.overallCode === 'ACTION_REQUIRED'
+          ? 'WARNING'
+          : 'UNKNOWN'
+      consistencyNote = backupView.overallReason || 'Bukti perlindungan data belum memenuhi syarat sehat.'
+      overallReason = consistencyNote
+    } else if (servicesStatus !== 'HEALTHY' || releaseStatus !== 'HEALTHY') {
+      const nonHealthy = [servicesStatus, releaseStatus].filter((s) => s !== 'HEALTHY')
+      if (nonHealthy.includes('WARNING') || nonHealthy.includes('ACTION_REQUIRED') || nonHealthy.includes('DEGRADED')) {
+        effectiveOverall = 'WARNING'
+      } else if (nonHealthy.includes('STALE')) {
+        effectiveOverall = 'STALE'
+      } else {
+        effectiveOverall = 'UNKNOWN'
+      }
+      consistencyNote = 'Sebagian dimensi (layanan atau rilis) belum berstatus sehat.'
+      overallReason = consistencyNote
+    }
   }
 
   return {
@@ -168,10 +325,14 @@ export function normalizeSummaryPayload(raw) {
     value: {
       generatedAtText: formatBackupTimestampWib(meta.generatedAtUtc ?? null),
       snapshotFetchedAtText: formatBackupTimestampWib(meta.snapshotFetchedAtUtc ?? null),
-      sourceState: sanitizeDisplayText(meta.sourceState, 'UNKNOWN', 32),
-      historyState: sanitizeDisplayText(meta.historyState, 'UNKNOWN', 32),
+      sourceState: sourceMeta.code,
+      sourceMeta,
+      historyState: historyMeta.code,
+      historyMeta,
       cached: meta.cached === true,
       readOnly: meta.readOnly !== false,
+      requiredDimsPresent,
+      consistencyNote,
       dataQuality: {
         ...dataQuality,
         meta: getStatusMeta(dataQuality.overall),
@@ -181,10 +342,10 @@ export function normalizeSummaryPayload(raw) {
       overallReason,
       priority: getPriorityMeta(data.priority),
       topImpact,
-      services: isPlainObject(dims.services) ? dims.services : null,
+      services: servicesDim,
       dataProtection: backupDp,
       backupView,
-      releaseIdentity: isPlainObject(dims.releaseIdentity) ? dims.releaseIdentity : null,
+      releaseIdentity: releaseDim,
     },
   }
 }
@@ -237,15 +398,17 @@ export function buildServiceRows(servicesDim) {
     const exitCode = typeof job.exitCode === 'number' && Number.isInteger(job.exitCode) ? job.exitCode : null
     let statusCode = 'UNKNOWN'
     let label = 'Belum diketahui'
-    if (jobStatus === 'COMPLETED' && exitCode === 0) {
-      statusCode = 'HEALTHY'
-      label = 'Normal (Selesai, exit code 0)'
+    if (jobStatus === 'FAILED' || (exitCode !== null && exitCode !== 0)) {
+      statusCode = 'CRITICAL'
+      label = jobStatus === 'RUNNING'
+        ? `Gagal saat berjalan (exit code ${exitCode})`
+        : `Gagal (exit code ${exitCode ?? 'tidak diketahui'})`
     } else if (jobStatus === 'RUNNING') {
       statusCode = 'WARNING'
       label = 'Sedang berjalan'
-    } else if (jobStatus === 'FAILED' || (exitCode !== null && exitCode !== 0)) {
-      statusCode = 'CRITICAL'
-      label = `Gagal (exit code ${exitCode ?? 'tidak diketahui'})`
+    } else if (jobStatus === 'COMPLETED' && exitCode === 0) {
+      statusCode = 'HEALTHY'
+      label = 'Normal (Selesai, exit code 0)'
     }
     return {
       logicalId: sanitizeDisplayText(job.logicalId, 'migrator', 80),
@@ -321,8 +484,10 @@ export function normalizeTrendsPayload(raw) {
     return { ok: false, error: 'Format respons data tren tidak valid atau rusak.' }
   }
   const meta = isPlainObject(raw.meta) ? raw.meta : {}
+  const sourceMeta = classifySourceState(meta.sourceState)
   const series = []
   let invalidSeriesCount = 0
+  let invalidPointCount = 0
 
   for (const s of raw.data.series) {
     if (!isPlainObject(s) || !Array.isArray(s.points)) {
@@ -331,9 +496,15 @@ export function normalizeTrendsPayload(raw) {
     }
     const points = []
     for (const pt of s.points) {
-      if (!isPlainObject(pt) || typeof pt.measuredAtUtc !== 'string') continue
+      if (!isPlainObject(pt) || typeof pt.measuredAtUtc !== 'string') {
+        invalidPointCount += 1
+        continue
+      }
       const ms = new Date(pt.measuredAtUtc).getTime()
-      if (!Number.isFinite(ms)) continue
+      if (!Number.isFinite(ms)) {
+        invalidPointCount += 1
+        continue
+      }
       const noTraffic = pt.trafficState === 'NO_TRAFFIC' || pt.sampleCount === 0
       const value = !noTraffic && isFiniteNonNeg(pt.value) ? pt.value : null
       points.push({
@@ -361,9 +532,12 @@ export function normalizeTrendsPayload(raw) {
       requestedRange: sanitizeDisplayText(meta.requestedRange, '24h', 10),
       availableFromText: formatBackupTimestampWib(meta.availableFromUtc ?? null),
       availableToText: formatBackupTimestampWib(meta.availableToUtc ?? null),
-      sourceState: sanitizeDisplayText(meta.sourceState, 'UNKNOWN', 32),
+      sourceState: sourceMeta.code,
+      sourceMeta,
+      isPartial: (invalidSeriesCount > 0 || invalidPointCount > 0) || (sourceMeta.isDegraded && series.length > 0),
       probeTrafficExcluded: meta.probeTrafficExcluded !== false,
       invalidSeriesCount,
+      invalidPointCount,
       series,
     },
   }
@@ -424,6 +598,7 @@ export function normalizeEventsPayload(raw) {
     return { ok: false, error: 'Format respons daftar kejadian tidak valid atau rusak.' }
   }
   const meta = isPlainObject(raw.meta) ? raw.meta : {}
+  const sourceMeta = classifySourceState(meta.sourceState)
   const pg = isPlainObject(meta.pagination) ? meta.pagination : {}
   const page = Number.isInteger(pg.page) && pg.page >= 1 ? pg.page : 1
   const limit = Number.isInteger(pg.limit) && pg.limit >= 1 ? pg.limit : 20
@@ -460,7 +635,9 @@ export function normalizeEventsPayload(raw) {
   return {
     ok: true,
     value: {
-      sourceState: sanitizeDisplayText(meta.sourceState, 'UNKNOWN', 32),
+      sourceState: sourceMeta.code,
+      sourceMeta,
+      isPartial: rejectedCount > 0 || (sourceMeta.isDegraded && items.length > 0),
       pagination: { page, limit, totalItems, totalPages },
       rejectedCount,
       items,

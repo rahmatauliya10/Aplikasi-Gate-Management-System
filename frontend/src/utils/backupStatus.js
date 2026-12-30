@@ -1050,6 +1050,19 @@ export function resolveBackupDashboardView({
       source: 'Sistem Monitoring',
     })
   }
+  if (
+    backupFailure?.failureVisible === true
+    && MANUAL_BACKUP_TYPES.has(String(backupFailure.backupType || '').trim().toUpperCase())
+    && parseTimestampMs(backupFailure.failedAtUtc) !== null
+  ) {
+    manualAttemptCandidates.push({
+      ms: parseTimestampMs(backupFailure.failedAtUtc),
+      raw: backupFailure.failedAtUtc,
+      status: 'FAILED',
+      backupTypeLabel: getBackupTypeLabel(backupFailure.backupType),
+      source: 'Sistem Monitoring',
+    })
+  }
   manualAttemptCandidates.sort((a, b) => b.ms - a.ms)
   const bestManualAttempt = manualAttemptCandidates[0] ?? null
 
@@ -1090,6 +1103,14 @@ export function resolveBackupDashboardView({
   allAttemptCandidates.sort((a, b) => b.ms - a.ms)
   const bestAllAttempt = allAttemptCandidates[0] ?? null
 
+  const failureTypeKey = typeof backupFailure?.backupType === 'string'
+    ? backupFailure.backupType.trim().toUpperCase()
+    : ''
+  const isManualFailureVisible = Boolean(
+    backupFailure?.failureVisible === true
+      && backupFailure?.latestAutoAttemptFailed !== true
+      && MANUAL_BACKUP_TYPES.has(failureTypeKey),
+  )
   const activeAutoFailure = Boolean(
     backupFailure?.failureVisible === true && backupFailure?.latestAutoAttemptFailed === true,
   )
@@ -1103,6 +1124,37 @@ export function resolveBackupDashboardView({
         timestamp: null,
         reason: null,
       }
+  const activeFailure = activeAutoFailure.visible
+    ? {
+        visible: true,
+        kind: 'AUTO',
+        backupTypeLabel: getBackupTypeLabel('AUTOMATIC_6HR'),
+        timestamp: activeAutoFailure.timestamp,
+        reason: activeAutoFailure.reason,
+      }
+    : isManualFailureVisible
+      ? {
+          visible: true,
+          kind: 'MANUAL',
+          backupTypeLabel: getBackupTypeLabel(failureTypeKey),
+          timestamp: formatBackupTimestampWib(backupFailure.failedAtUtc ?? null),
+          reason: 'Percobaan backup manual terbaru gagal.',
+        }
+      : backupFailure?.failureVisible === true
+        ? {
+            visible: true,
+            kind: 'UNKNOWN',
+            backupTypeLabel: getBackupTypeLabel(failureTypeKey || null),
+            timestamp: formatBackupTimestampWib(backupFailure.failedAtUtc ?? null),
+            reason: 'Tercatat kegagalan backup aktif yang memerlukan pemeriksaan.',
+          }
+        : {
+            visible: false,
+            kind: null,
+            backupTypeLabel: null,
+            timestamp: null,
+            reason: null,
+          }
 
   const storageKnown = hasLegacy && legacyStatus.storageStatus === 'KNOWN'
   const integrityStatus = sanitizeDisplayStatus(integrity?.status ?? 'UNKNOWN')
@@ -1148,6 +1200,7 @@ export function resolveBackupDashboardView({
       source: bestAllAttempt?.source ?? 'Belum tersedia',
     },
     activeAutoFailure,
+    activeFailure,
     localRecoveryPoint,
     localStatusMeta: getStatusMeta(hasLegacy ? legacyStatus.localBackupStatus : 'UNKNOWN'),
     nasStatusMeta: getStatusMeta(hasLegacy ? legacyStatus.offsiteBackupStatus : 'UNKNOWN'),
