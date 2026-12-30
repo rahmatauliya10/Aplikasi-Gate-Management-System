@@ -474,10 +474,14 @@ export function buildOperationalFindings(
     }
 
     // Finding 02: Local 6-hour RPO breach (complete clean evidence, no valid local point <= 21,600,000 ms)
+    const hasUnknownLocalRecord = (snapshot.backup?.backups ?? []).some(
+      (b) => b.localStatus === 'UNKNOWN',
+    );
     const hasCleanCompleteBackupEvidence =
       snapshot.backup?.evidenceComplete === true &&
       (snapshot.backupInvalidRecordCount ?? 0) === 0 &&
-      backupEval.rejectedRecordCount === 0;
+      backupEval.rejectedRecordCount === 0 &&
+      !hasUnknownLocalRecord;
     if (
       hasCleanCompleteBackupEvidence &&
       !backupEval.latestValidLocalPoint.withinRpoWindow &&

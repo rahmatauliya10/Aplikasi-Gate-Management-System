@@ -999,6 +999,42 @@ export class SystemHealthService implements OnModuleInit {
     );
     const collectorErrors = snapshot?.collectorErrors ?? [];
     const hasCollectorErrors = collectorErrors.length > 0;
+    const hostSourceEval = evaluatedSources.find(
+      (s) => s.sourceId === 'windows-host-collector',
+    );
+    const hasHostReadError = collectorErrors.some((c) =>
+      c.startsWith('HOST_SNAPSHOT_'),
+    );
+    // Single consistent host evidence eligibility policy matching collector:
+    // Stale, corrupt, missing, or failed-read host snapshots NEVER fabricate new P1/P2
+    // conclusions from old evidence (historical fields are preserved read-only).
+    const hostEvidenceUsable =
+      snapshotState === 'OK' &&
+      !hasHostReadError &&
+      hostSourceEval?.status === 'HEALTHY';
+    const hostFallbackStatus: HealthStatus =
+      hostSourceEval?.status === 'STALE' ? 'STALE' : 'UNKNOWN';
+
+    const effectiveServicesStatus: HealthStatus = hostEvidenceUsable
+      ? serviceCheck.status
+      : hostFallbackStatus;
+    const effectiveBackupStatus: HealthStatus = hostEvidenceUsable
+      ? backupResult.overallStatus
+      : hostFallbackStatus;
+    const effectiveBackupForOverall = hostEvidenceUsable
+      ? backupResult
+      : {
+          ...backupResult,
+          overallStatus: hostFallbackStatus,
+          priority: 'NONE' as PriorityLevel,
+          pic: 'IT Infrastructure',
+          reason:
+            hostFallbackStatus === 'STALE'
+              ? 'Bukti snapshot host telah kedaluwarsa; status backup historis tidak digunakan untuk eskalasi P1 baru.'
+              : 'Bukti snapshot host gagal dibaca atau belum tersedia.',
+          firstAction:
+            'Periksa ketersediaan dan kesegaran kolektor snapshot host.',
+        };
 
     if (externalProbeResult.status === 'CRITICAL') {
       extraOpenEvents.push({
@@ -1013,6 +1049,7 @@ export class SystemHealthService implements OnModuleInit {
     }
 
     if (
+      hostEvidenceUsable &&
       serviceCheck.releaseDigestStatus === 'WARNING' &&
       serviceCheck.releaseReason
     ) {
@@ -1029,8 +1066,8 @@ export class SystemHealthService implements OnModuleInit {
 
     const overall = evaluateOverallSystemHealth(
       {
-        servicesStatus: serviceCheck.status,
-        backup: backupResult,
+        servicesStatus: effectiveServicesStatus,
+        backup: effectiveBackupForOverall,
         sources: evaluatedSources,
         criticalSourceIds: [...SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES],
         openEvents: [
@@ -1103,7 +1140,7 @@ export class SystemHealthService implements OnModuleInit {
         (e) => e.priority === 'P1' && e.logicalId === logicalId,
       );
 
-    if (serviceCheck.status === 'CRITICAL') {
+    if (hostEvidenceUsable && serviceCheck.status === 'CRITICAL') {
       const matchingCoreP1 =
         presentedOpenEvents.find(
           (e) =>
@@ -1120,7 +1157,10 @@ export class SystemHealthService implements OnModuleInit {
         firstAction: serviceCheck.firstAction,
         runbookRef: serviceCheck.runbookRef,
       };
-    } else if (backupResult.overallStatus === 'CRITICAL') {
+    } else if (
+      hostEvidenceUsable &&
+      backupResult.overallStatus === 'CRITICAL'
+    ) {
       let backupCritSinceUtc: string | null = null;
       if (backupResult.integrity.status === 'FAILED') {
         backupCritSinceUtc =
@@ -1185,7 +1225,7 @@ export class SystemHealthService implements OnModuleInit {
         firstAction: p1OpenEvent.firstAction,
         runbookRef: p1OpenEvent.runbookRef,
       };
-    } else if (backupResult.overallStatus === 'WARNING') {
+    } else if (hostEvidenceUsable && backupResult.overallStatus === 'WARNING') {
       let warningSinceUtc: string | null = null;
       if (
         backupResult.backupFailure.failureVisible &&
@@ -1226,16 +1266,27 @@ export class SystemHealthService implements OnModuleInit {
         firstAction: p2OpenEvent.firstAction,
         runbookRef: p2OpenEvent.runbookRef,
       };
-    } else if (serviceCheck.releaseDigestStatus === 'WARNING') {
+    } else if (
+      hostEvidenceUsable &&
+      serviceCheck.releaseDigestStatus === 'WARNING'
+    ) {
+      const releaseExtra = extraOpenEvents.find(
+        (e) => e.runbookRef === 'RUNBOOK-RELEASE-01',
+      );
       topImpact = {
         priority: 'P2',
-        summary: extraOpenEvents[0].reason,
+        summary:
+          releaseExtra?.reason ??
+          serviceCheck.releaseReason ??
+          'Digest image atau penunjuk rilis tidak sesuai manifest rilis.',
         sinceUtc: null,
-        pic: extraOpenEvents[0].pic ?? null,
-        firstAction: extraOpenEvents[0].firstAction ?? null,
-        runbookRef: extraOpenEvents[0].runbookRef ?? null,
+        pic: releaseExtra?.pic ?? 'SRE / IT Infrastructure',
+        firstAction:
+          releaseExtra?.firstAction ??
+          'Cocokkan digest image aktif terhadap release manifest resmi.',
+        runbookRef: 'RUNBOOK-RELEASE-01',
       };
-    } else if (serviceCheck.status === 'WARNING') {
+    } else if (hostEvidenceUsable && serviceCheck.status === 'WARNING') {
       topImpact = {
         priority: 'P2',
         summary: serviceCheck.reason,
@@ -1302,7 +1353,7 @@ export class SystemHealthService implements OnModuleInit {
         topImpact,
         dimensions: {
           services: {
-            status: serviceCheck.status,
+            status: effectiveServicesStatus,
             servicesObservationState:
               snapshot?.servicesObservationState ??
               (serviceCheck.observationDegraded ? 'UNKNOWN' : 'OBSERVED'),
@@ -1337,8 +1388,8 @@ export class SystemHealthService implements OnModuleInit {
             maintenanceActive: overall.maintenanceActive,
           },
           dataProtection: {
-            status: backupResult.overallStatus,
-            priority: backupResult.priority,
+            status: effectiveBackupStatus,
+            priority: hostEvidenceUsable ? backupResult.priority : 'NONE',
             noAutoRestore: backupResult.noAutoRestore,
             automaticSchedule: backupResult.automaticSchedule,
             latestValidLocalPoint: backupResult.latestValidLocalPoint,

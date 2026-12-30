@@ -164,15 +164,20 @@ function toFiniteNonNeg(value: unknown): number | null {
 function sanitizeBackupRecords(
   rawList: unknown,
   maxRecords: number,
-): { records: BackupRecordInput[] | null; invalidCount: number } {
+): {
+  records: BackupRecordInput[] | null;
+  invalidCount: number;
+  hasUnknownLocalStatus: boolean;
+} {
   if (rawList === null || rawList === undefined) {
-    return { records: null, invalidCount: 0 };
+    return { records: null, invalidCount: 0, hasUnknownLocalStatus: false };
   }
   if (!Array.isArray(rawList)) {
-    return { records: null, invalidCount: 1 };
+    return { records: null, invalidCount: 1, hasUnknownLocalStatus: false };
   }
   const records: BackupRecordInput[] = [];
   let invalidCount = 0;
+  let hasUnknownLocalStatus = false;
   const bounded = rawList.slice(0, maxRecords);
   if (rawList.length > maxRecords) {
     invalidCount += rawList.length - maxRecords;
@@ -194,17 +199,27 @@ function sanitizeBackupRecords(
       )
         ? (item.backupType.trim().toUpperCase() as BackupType)
         : null;
-    const localStatus =
-      typeof item.localStatus === 'string' &&
-      ALLOWED_BACKUP_STATUS.has(
-        item.localStatus.trim().toUpperCase() as BackupAttemptStatus,
-      )
-        ? (item.localStatus.trim().toUpperCase() as BackupAttemptStatus)
-        : 'UNKNOWN';
+    const localStatusRaw =
+      typeof item.localStatus === 'string'
+        ? item.localStatus.trim().toUpperCase()
+        : '';
+    const localStatus = ALLOWED_BACKUP_STATUS.has(
+      localStatusRaw as BackupAttemptStatus,
+    )
+      ? (localStatusRaw as BackupAttemptStatus)
+      : null;
 
-    if (!backupId || !backupType || typeof item.createdAt !== 'string') {
+    if (
+      !backupId ||
+      !backupType ||
+      !localStatus ||
+      typeof item.createdAt !== 'string'
+    ) {
       invalidCount += 1;
       continue;
+    }
+    if (localStatus === 'UNKNOWN') {
+      hasUnknownLocalStatus = true;
     }
 
     // Presence of hash/signature string NEVER proves validity; only explicit booleans count.
@@ -235,7 +250,7 @@ function sanitizeBackupRecords(
     });
   }
 
-  return { records, invalidCount };
+  return { records, invalidCount, hasUnknownLocalStatus };
 }
 
 function sanitizeIndependentProof(
@@ -553,10 +568,11 @@ export class FileSnapshotReader {
       });
 
     const rawBackup = isPlainObject(parsed.backup) ? parsed.backup : {};
-    const { records: backupRecords, invalidCount } = sanitizeBackupRecords(
-      rawBackup.backups,
-      this.maxBackupRecords,
-    );
+    const {
+      records: backupRecords,
+      invalidCount,
+      hasUnknownLocalStatus,
+    } = sanitizeBackupRecords(rawBackup.backups, this.maxBackupRecords);
     const upstreamRejected =
       typeof rawBackup.rejectedRecordCount === 'number' &&
       Number.isInteger(rawBackup.rejectedRecordCount) &&
@@ -643,7 +659,9 @@ export class FileSnapshotReader {
       backup: {
         backups: backupRecords,
         evidenceComplete:
-          rawBackup.evidenceComplete === true && totalBackupInvalidCount === 0,
+          rawBackup.evidenceComplete === true &&
+          totalBackupInvalidCount === 0 &&
+          !hasUnknownLocalStatus,
         independentCopyProof: sanitizeIndependentProof(
           rawBackup.independentCopyProof,
         ),

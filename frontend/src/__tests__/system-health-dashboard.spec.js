@@ -959,4 +959,70 @@ describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () =>
     expect(res.value.overallStatus).toBe('CRITICAL')
     expect(res.value.backupView.overallCode).toBe('CRITICAL')
   })
+
+  it('does not re-promote stale historical host evidence to CRITICAL while keeping active external probe CRITICAL', () => {
+    const staleHostRes = normalizeSummaryPayload({
+      success: true,
+      meta: {
+        generatedAtUtc: '2026-12-29T12:20:00.000Z',
+        sourceState: 'OK',
+        historyState: 'OK',
+        dataQuality: {
+          overall: 'PARTIAL',
+          corruptRecordCount: 0,
+          rejectedBackupRecordCount: 0,
+          collectorErrors: ['HOST_SNAPSHOT_CORRUPT_JSON'],
+          missingCriticalSourceIds: [],
+          sources: [{ sourceId: 'windows-host-collector', status: 'STALE' }],
+        },
+      },
+      data: {
+        overallStatus: 'STALE',
+        overallReason: 'Bukti host kedaluwarsa.',
+        priority: 'NONE',
+        dimensions: {
+          services: { status: 'STALE', coreServicesRunning: { value: 4, total: 4 } },
+          dataProtection: {
+            status: 'STALE',
+            independentCopy: { status: 'FAILED' },
+          },
+          releaseIdentity: { status: 'HEALTHY' },
+        },
+      },
+    })
+    expect(staleHostRes.ok).toBe(true)
+    expect(staleHostRes.value.overallStatus).toBe('STALE')
+
+    const staleWithProbeRes = normalizeSummaryPayload({
+      success: true,
+      meta: {
+        generatedAtUtc: '2026-12-29T12:20:00.000Z',
+        sourceState: 'OK',
+        historyState: 'OK',
+        dataQuality: {
+          overall: 'PARTIAL',
+          corruptRecordCount: 0,
+          rejectedBackupRecordCount: 0,
+          collectorErrors: [],
+          missingCriticalSourceIds: [],
+          sources: [{ sourceId: 'windows-host-collector', status: 'STALE' }],
+        },
+      },
+      data: {
+        overallStatus: 'CRITICAL',
+        overallReason: 'HTTP 503',
+        priority: 'P1',
+        topImpact: { priority: 'P1', summary: 'HTTP 503', runbookRef: 'RUNBOOK-EXT-PROBE-01' },
+        dimensions: {
+          services: { status: 'STALE' },
+          dataProtection: { status: 'STALE' },
+          externalProbe: { status: 'CRITICAL', httpStatus: 503, observerPerspective: 'EXTERNAL_INDEPENDENT' },
+          releaseIdentity: { status: 'HEALTHY' },
+        },
+      },
+    })
+    expect(staleWithProbeRes.ok).toBe(true)
+    expect(staleWithProbeRes.value.overallStatus).toBe('CRITICAL')
+    expect(staleWithProbeRes.value.topImpact.runbookRef).toBe('RUNBOOK-EXT-PROBE-01')
+  })
 })

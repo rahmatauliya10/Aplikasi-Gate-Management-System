@@ -67,7 +67,7 @@ $AllowedCoreContainers = @(
 )
 $AllowedMigratorContainer = "gate-system-migrator"
 $AllowedBackupTypes = @("AUTOMATIC_6HR", "MANUAL_EXPLICIT", "MANUAL_PRE_UPDATE", "AUTO_PRE_RESTORE")
-$AllowedLocalStatuses = @("VERIFIED", "FAILED", "UNKNOWN")
+$AllowedDefinitiveLocalStatuses = @("VERIFIED", "FAILED")
 
 function Get-GmsOptionalProp {
     param($Obj, [string]$Name, $Default = $null)
@@ -205,8 +205,13 @@ function Read-GmsBackupEvidence {
                         $hasIncomplete = $true
                         continue
                     }
-                    $localStUpper = if ([string]::IsNullOrWhiteSpace($localStRaw)) { "UNKNOWN" } else { $localStRaw.Trim().ToUpperInvariant() }
-                    if ($AllowedLocalStatuses -notcontains $localStUpper) {
+                    if ([string]::IsNullOrWhiteSpace($localStRaw)) {
+                        $rejectedRecordCount++
+                        $hasIncomplete = $true
+                        continue
+                    }
+                    $localStUpper = $localStRaw.Trim().ToUpperInvariant()
+                    if ($AllowedDefinitiveLocalStatuses -notcontains $localStUpper) {
                         $rejectedRecordCount++
                         $hasIncomplete = $true
                         continue

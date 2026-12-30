@@ -871,7 +871,10 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
     currentClockMs += 31_000;
     readSnapshotMock.mockResolvedValueOnce({
       ...makeHealthySnapshot(currentClockMs),
-      sources: [{ sourceId: '', measuredAt: null }],
+      sources: [
+        ...makeHealthySnapshot(currentClockMs).sources,
+        { sourceId: '', measuredAt: null },
+      ],
       oneShotJobs: [
         {
           logicalId: 'migrator-1',
@@ -1116,6 +1119,14 @@ describe('SystemHealth API (PR-2 final hardened regression suite)', () => {
       sources: [
         {
           sourceId: 'app-telemetry',
+          measuredAt: new Date(currentClockMs - 1_000).toISOString(),
+          validUntil: new Date(currentClockMs + 60_000).toISOString(),
+          maxAgeMs: 120_000,
+          maxFutureSkewMs: 5_000,
+          maxReceiveSkewMs: 5_000,
+        },
+        {
+          sourceId: 'windows-host-collector',
           measuredAt: new Date(currentClockMs - 1_000).toISOString(),
           validUntil: new Date(currentClockMs + 60_000).toISOString(),
           maxAgeMs: 120_000,

@@ -266,15 +266,25 @@ export function normalizeSummaryPayload(raw) {
       return st === 'FAILED' || (ec !== null && ec !== 0)
     })
 
+  const rawSources = Array.isArray(meta.dataQuality?.sources) ? meta.dataQuality.sources : []
+  const hostSource = rawSources.find((s) => s && s.sourceId === 'windows-host-collector')
+  const collectorErrs = Array.isArray(meta.dataQuality?.collectorErrors) ? meta.dataQuality.collectorErrors : []
+  const hostEvidenceDegraded =
+    sourceMeta.isDegraded
+    || collectorErrs.some((c) => typeof c === 'string' && c.startsWith('HOST_SNAPSHOT_'))
+    || (hostSource && sanitizeDisplayStatus(hostSource.status) !== 'HEALTHY')
+
   const hasCriticalConflict =
     rawOverall === 'CRITICAL'
     || rawPriority === 'P1'
     || topImpact?.priority?.code === 'P1'
-    || backupView.overallCode === 'CRITICAL'
-    || servicesStatus === 'CRITICAL'
     || externalProbeStatus === 'CRITICAL'
-    || migratorCritical
-    || releaseStatus === 'CRITICAL'
+    || (!hostEvidenceDegraded && (
+      backupView.overallCode === 'CRITICAL'
+      || servicesStatus === 'CRITICAL'
+      || migratorCritical
+      || releaseStatus === 'CRITICAL'
+    ))
 
   const hasP2Conflict =
     rawPriority === 'P2'

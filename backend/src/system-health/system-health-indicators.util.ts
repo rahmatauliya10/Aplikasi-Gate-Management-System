@@ -980,6 +980,12 @@ export function evaluateBackupMonitoring(
     latestValidLocal === null && unverifiedLocalCandidates.length > 0;
   const hasOnlyUnverifiedAutoCandidates =
     latestValidAuto === null && unverifiedAutoCandidates.length > 0;
+  const hasUnknownLocalStatus = parsedRecords.some(
+    (entry) => entry.record.localStatus === 'UNKNOWN',
+  );
+  const hasUnknownAutoLocalStatus = autoRecords.some(
+    (entry) => entry.record.localStatus === 'UNKNOWN',
+  );
 
   // Automatic schedule evaluation (exact ms BEFORE rounding).
   const autoAgeMs = latestValidAuto
@@ -992,7 +998,9 @@ export function evaluateBackupMonitoring(
     autoAgeMs === null
       ? input.evidenceComplete &&
         rejectedRecordCount === 0 &&
-        !hasOnlyUnverifiedAutoCandidates
+        !hasOnlyUnverifiedAutoCandidates &&
+        !hasUnknownAutoLocalStatus &&
+        !hasUnknownLocalStatus
       : autoAgeMs >= rpoLimitMs;
 
   const isLatestAutoExecutionFailed =
@@ -1007,7 +1015,9 @@ export function evaluateBackupMonitoring(
     : null;
   const legacyCatchUpTriggered =
     legacyAgeMs === null
-      ? input.evidenceComplete && rejectedRecordCount === 0
+      ? input.evidenceComplete &&
+        rejectedRecordCount === 0 &&
+        !hasUnknownLocalStatus
       : legacyAgeMs >= rpoLimitMs;
   const legacyCatchUpMaskedByManual =
     autoScheduleCatchUpDue &&
@@ -1021,11 +1031,19 @@ export function evaluateBackupMonitoring(
     automaticStatus = 'CRITICAL';
   } else if (isLatestAutoExecutionFailed) {
     automaticStatus = 'WARNING';
-  } else if (isLatestAutoAttemptUnverified || hasOnlyUnverifiedAutoCandidates) {
+  } else if (
+    isLatestAutoAttemptUnverified ||
+    hasOnlyUnverifiedAutoCandidates ||
+    hasUnknownAutoLocalStatus
+  ) {
     automaticStatus = 'UNKNOWN';
   } else if (latestValidAuto) {
     automaticStatus = autoIsOverdue ? 'WARNING' : 'HEALTHY';
-  } else if (input.evidenceComplete && rejectedRecordCount === 0) {
+  } else if (
+    input.evidenceComplete &&
+    rejectedRecordCount === 0 &&
+    !hasUnknownLocalStatus
+  ) {
     automaticStatus = 'CRITICAL';
   }
 
@@ -1190,6 +1208,14 @@ export function evaluateBackupMonitoring(
     reason =
       'Hanya tersedia kandidat backup dengan integritas checksum/HMAC belum terverifikasi; RPO belum dapat dinyatakan terpenuhi maupun gagal.';
     firstAction = 'Jalankan verifikasi checksum SHA-256 dan HMAC manifest.';
+  } else if (!localWithinRpo && hasUnknownLocalStatus) {
+    overallStatus = 'UNKNOWN';
+    priority = 'NONE';
+    pic = 'IT Infrastructure / DBA';
+    reason =
+      'Terdapat catatan backup berstatus UNKNOWN sehingga ketiadaan titik pemulihan lokal 6 jam tidak dapat disimpulkan.';
+    firstAction =
+      'Periksa dan lengkapi status aktual manifest backup tanpa melakukan restore otomatis.';
   } else if (
     input.evidenceComplete &&
     rejectedRecordCount === 0 &&

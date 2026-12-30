@@ -857,8 +857,8 @@ describe('PR-5 End-to-End Integration: Synthetic Source -> Collector -> Evaluato
     const truncRes = truncReader.read(snapTime + 1_000);
     expect(truncRes.ok).toBe(true);
     if (truncRes.ok) {
-      expect(truncRes.snapshot.backupInvalidRecordCount).toBe(2); // 1 empty id + 1 truncated
-      expect(truncRes.snapshot.backup.backups?.[0].localStatus).toBe('UNKNOWN');
+      expect(truncRes.snapshot.backupInvalidRecordCount).toBe(3); // 1 empty id + 1 invalid localStatus ('BAD') + 1 truncated
+      expect(truncRes.snapshot.backup.backups).toHaveLength(0);
     }
 
     // Corrupt snapshot preserves previous inside CompositeSystemHealthSourceProvider
@@ -2951,5 +2951,426 @@ describe('PR-5 Acceptance Correction — Beeru Independent Review (Findings 01-0
         serviceDetails: [],
       }).status,
     ).toBe('STALE');
+  });
+});
+
+describe('PR-5 Final Targeted Correction (Koreksi 01-03)', () => {
+  const dirs: string[] = [];
+  let prevEnabled: string | undefined;
+
+  beforeEach(() => {
+    prevEnabled = process.env.SYSTEM_HEALTH_ENABLED;
+    process.env.SYSTEM_HEALTH_ENABLED = 'true';
+  });
+
+  afterEach(() => {
+    if (prevEnabled === undefined) delete process.env.SYSTEM_HEALTH_ENABLED;
+    else process.env.SYSTEM_HEALTH_ENABLED = prevEnabled;
+    for (const d of dirs.splice(0, dirs.length)) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('Koreksi 01 (Repro 1 & 2): stale/failed-read host snapshot never creates false P1, preserves prior OPEN P1, and lets active HTTP 503 own topImpact', async () => {
+    // Repro 1: backup age 21,570,000 ms -> next snapshot read fails -> clock advances 61,000 ms (age 21,631,000 ms)
+    for (const storeKind of ['in-memory', 'file-backed'] as const) {
+      let clockMs = BASE_NOW;
+      const snapDir = makeTempDir('gms-k01-r1-');
+      const histDir = makeTempDir('gms-k01-h1-');
+      dirs.push(snapDir, histDir);
+
+      const bkpCreated = new Date(clockMs - 21_570_000).toISOString();
+      writeAtomicMonitoringSnapshot(
+        snapDir,
+        DEFAULT_HOST_SNAPSHOT_FILENAME,
+        makeHealthyHostPayload(clockMs, {
+          backup: {
+            evidenceComplete: true,
+            backups: [
+              {
+                backupId: 'BKP-NEAR-RPO',
+                backupType: 'AUTOMATIC_6HR',
+                createdAt: bkpCreated,
+                localStatus: 'VERIFIED',
+                checksumValid: true,
+                hmacValid: true,
+              },
+            ],
+            independentCopyProof: {
+              backupId: 'BKP-NEAR-RPO',
+              sourceCreatedAt: bkpCreated,
+              itLocationClassification: 'SEPARATE_PHYSICAL_LOCATION',
+              destinationIntegrityStatus: 'VERIFIED',
+              verifiedAt: new Date(clockMs - 60_000).toISOString(),
+            },
+            restoreDrill: {
+              status: 'PASSED',
+              actualDurationSeconds: 120,
+              testedAt: new Date(clockMs - 120_000).toISOString(),
+            },
+          },
+        }),
+      );
+
+      const store =
+        storeKind === 'in-memory'
+          ? new InMemorySystemHealthHistoryStore()
+          : new FileSystemHealthHistoryStore(histDir);
+      const prov = new CompositeSystemHealthSourceProvider({
+        enabled: true,
+        hostReader: new FileSnapshotReader(snapDir),
+        externalProbe: null,
+        historyStore: store,
+        clock: () => clockMs,
+      });
+
+      await prov.collectOnce();
+      const firstSvc = new SystemHealthService(prov, store, () => clockMs);
+      expect(
+        (await firstSvc.getSummary()).data.dimensions.dataProtection.status,
+      ).toBe('HEALTHY');
+
+      // Corrupt snapshot on disk, advance clock 61,000 ms (past 6h RPO on old backup!)
+      fs.writeFileSync(
+        path.join(snapDir, DEFAULT_HOST_SNAPSHOT_FILENAME),
+        '{corrupt-snapshot',
+        'utf8',
+      );
+      clockMs += 61_000;
+      await prov.collectOnce();
+
+      const svcAfter = new SystemHealthService(prov, store, () => clockMs);
+      const sumAfter = await svcAfter.getSummary();
+      const eventsAfter = await store.getOpenEvents(clockMs);
+
+      expect(sumAfter.data.overallStatus).not.toBe('CRITICAL');
+      expect(['STALE', 'UNKNOWN']).toContain(sumAfter.data.overallStatus);
+      expect(['STALE', 'UNKNOWN']).toContain(
+        sumAfter.data.dimensions.dataProtection.status,
+      );
+      // Historical backup timestamp preserved read-only!
+      expect(
+        sumAfter.data.dimensions.dataProtection.latestValidLocalPoint
+          .sourceCreatedAtUtc,
+      ).toBe(bkpCreated);
+      expect(eventsAfter).toHaveLength(0);
+    }
+
+    // Repro 2: stale host snapshot with evidenceComplete:true & backups:[] + active independent HTTP 503 probe
+    const clockMs = BASE_NOW;
+    const snapDir2 = makeTempDir('gms-k01-r2-');
+    const histDir2 = makeTempDir('gms-k01-h2-');
+    dirs.push(snapDir2, histDir2);
+    writeAtomicMonitoringSnapshot(
+      snapDir2,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(clockMs - 600_000, {
+        validUntil: new Date(clockMs - 300_000).toISOString(),
+        backup: {
+          evidenceComplete: true,
+          backups: [],
+          independentCopyProof: null,
+          restoreDrill: null,
+        },
+      }),
+    );
+    const probe503 = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      fetchFn: async () => ({
+        ok: false,
+        status: 503,
+        headers: { get: () => null },
+        text: async () => 'service unavailable',
+      }),
+      clock: () => clockMs,
+    });
+    const store2 = new FileSystemHealthHistoryStore(histDir2);
+    const prov2 = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: new FileSnapshotReader(snapDir2),
+      externalProbe: probe503,
+      historyStore: store2,
+      clock: () => clockMs,
+    });
+    await prov2.collectOnce();
+    const svc2 = new SystemHealthService(prov2, store2, () => clockMs);
+    const sum2 = await svc2.getSummary();
+    const ev2 = await store2.getOpenEvents(clockMs);
+
+    expect(sum2.data.overallStatus).toBe('CRITICAL');
+    expect(sum2.data.priority).toBe('P1');
+    // topImpact MUST point to active HTTP 503 external probe, NOT stale empty backup!
+    expect(sum2.data.topImpact?.runbookRef).toBe('RUNBOOK-EXT-PROBE-01');
+    expect(sum2.data.dimensions.dataProtection.status).toBe('STALE');
+    expect(ev2.some((e) => e.fingerprint === 'fp:external-probe:failed')).toBe(
+      true,
+    );
+    expect(
+      ev2.some((e) => e.fingerprint === 'fp:backup-local-rpo:breached'),
+    ).toBe(false);
+
+    // Prior proven OPEN P1 stays CRITICAL even after restart and missing host snapshot
+    store2.recordEvent(
+      {
+        eventId: 'EVT-PROVEN-BKP-P1',
+        fingerprint: 'fp:backup-integrity:failed',
+        logicalId: 'backup-integrity',
+        priority: 'P1',
+        state: 'OPEN',
+        metricValue: null,
+        unit: 'status',
+        reason: 'Integritas sebelumnya terbukti gagal.',
+        firstDetectedAtUtc: new Date(clockMs - 30_000).toISOString(),
+        incidentStartedAtUtc: new Date(clockMs - 30_000).toISOString(),
+        detectedAtUtc: new Date(clockMs - 30_000).toISOString(),
+        measuredAtUtc: new Date(clockMs - 30_000).toISOString(),
+        receivedAtUtc: new Date(clockMs - 30_000).toISOString(),
+        validUntilUtc: null,
+        acknowledgedAtUtc: null,
+        repeatCount: 1,
+        pic: 'DBA',
+        firstAction: 'Periksa checksum.',
+        runbookRef: 'RUNBOOK-BKP-01',
+      },
+      clockMs,
+    );
+    fs.rmSync(path.join(snapDir2, DEFAULT_HOST_SNAPSHOT_FILENAME));
+    const restarted = new FileSystemHealthHistoryStore(histDir2);
+    expect(restarted.loadFromDisk(clockMs + 60_000)).toBe('OK');
+    expect(
+      (await restarted.getOpenEvents(clockMs + 60_000)).some(
+        (e) => e.fingerprint === 'fp:backup-integrity:failed',
+      ),
+    ).toBe(true);
+  });
+
+  it('Koreksi 02: missing/empty/UNKNOWN/invalid localStatus never triggers false RPO P1, no double-count, clean empty dir triggers P1', async () => {
+    const cases = [
+      {
+        label: 'missing',
+        rec: {
+          backupId: 'BKP-M',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: new Date(BASE_NOW - 60_000).toISOString(),
+        },
+      },
+      {
+        label: 'empty',
+        rec: {
+          backupId: 'BKP-E',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: new Date(BASE_NOW - 60_000).toISOString(),
+          localStatus: '',
+        },
+      },
+      {
+        label: 'unknown',
+        rec: {
+          backupId: 'BKP-U',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: new Date(BASE_NOW - 60_000).toISOString(),
+          localStatus: 'UNKNOWN',
+        },
+      },
+      {
+        label: 'bogus',
+        rec: {
+          backupId: 'BKP-B',
+          backupType: 'AUTOMATIC_6HR',
+          createdAt: new Date(BASE_NOW - 60_000).toISOString(),
+          localStatus: 'BOGUS',
+        },
+      },
+    ];
+
+    for (const c of cases) {
+      const snapDir = makeTempDir(`gms-k02-${c.label}-`);
+      dirs.push(snapDir);
+      writeAtomicMonitoringSnapshot(
+        snapDir,
+        DEFAULT_HOST_SNAPSHOT_FILENAME,
+        makeHealthyHostPayload(BASE_NOW, {
+          backup: {
+            evidenceComplete: true,
+            backups: [c.rec],
+            independentCopyProof: null,
+            restoreDrill: null,
+          },
+        }),
+      );
+      const readRes = new FileSnapshotReader(snapDir).read(BASE_NOW);
+      expect(readRes.ok).toBe(true);
+      if (readRes.ok) {
+        expect(readRes.snapshot.backup.evidenceComplete).toBe(false);
+        if (c.label === 'unknown') {
+          expect(readRes.snapshot.backupInvalidRecordCount).toBe(0);
+        } else {
+          expect(readRes.snapshot.backupInvalidRecordCount).toBe(1);
+        }
+      }
+      const store = new InMemorySystemHealthHistoryStore();
+      const prov = new CompositeSystemHealthSourceProvider({
+        enabled: true,
+        hostReader: new FileSnapshotReader(snapDir),
+        externalProbe: null,
+        historyStore: store,
+        clock: () => BASE_NOW,
+      });
+      await prov.collectOnce();
+      const sum = await new SystemHealthService(
+        prov,
+        store,
+        () => BASE_NOW,
+      ).getSummary();
+      const evs = await store.getOpenEvents(BASE_NOW);
+      expect(sum.data.dimensions.dataProtection.status).toBe('UNKNOWN');
+      expect(
+        evs.some((e) => e.fingerprint === 'fp:backup-local-rpo:breached'),
+      ).toBe(false);
+      expect(evs.some((e) => e.priority === 'P1')).toBe(false);
+    }
+
+    // Invalid manifest followed by clean healthy snapshot (no false P1 carried over!)
+    const seqDir = makeTempDir('gms-k02-seq-');
+    dirs.push(seqDir);
+    writeAtomicMonitoringSnapshot(
+      seqDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        sequence: 1,
+        backup: {
+          evidenceComplete: true,
+          backups: [
+            {
+              backupId: 'BKP-BAD',
+              backupType: 'AUTOMATIC_6HR',
+              createdAt: new Date(BASE_NOW - 60_000).toISOString(),
+              localStatus: 'UNKNOWN',
+            },
+          ],
+          independentCopyProof: null,
+          restoreDrill: null,
+        },
+      }),
+    );
+    const seqStore = new InMemorySystemHealthHistoryStore();
+    const seqProv = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: new FileSnapshotReader(seqDir),
+      externalProbe: null,
+      historyStore: seqStore,
+      clock: () => BASE_NOW,
+    });
+    await seqProv.collectOnce();
+    expect(
+      (await seqStore.getOpenEvents(BASE_NOW)).some((e) => e.priority === 'P1'),
+    ).toBe(false);
+
+    writeAtomicMonitoringSnapshot(
+      seqDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW + 60_000, { sequence: 2 }),
+    );
+    const seqProv2 = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: new FileSnapshotReader(seqDir),
+      externalProbe: null,
+      historyStore: seqStore,
+      clock: () => BASE_NOW + 60_000,
+    });
+    await seqProv2.collectOnce();
+    const seqSum2 = await new SystemHealthService(
+      seqProv2,
+      seqStore,
+      () => BASE_NOW + 60_000,
+    ).getSummary();
+    expect(seqSum2.data.dimensions.dataProtection.status).toBe('HEALTHY');
+    const seqEvents2 = await seqStore.getOpenEvents(BASE_NOW + 60_000);
+    expect(seqEvents2.some((e) => e.priority === 'P1')).toBe(false);
+    expect(
+      seqEvents2.some((e) => e.fingerprint === 'fp:backup-local-rpo:breached'),
+    ).toBe(false);
+
+    // Clean empty directory (evidenceComplete=true, backups=[]) MUST still trigger P1!
+    const cleanEmptyDir = makeTempDir('gms-k02-empty-');
+    dirs.push(cleanEmptyDir);
+    writeAtomicMonitoringSnapshot(
+      cleanEmptyDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        backup: {
+          evidenceComplete: true,
+          backups: [],
+          independentCopyProof: null,
+          restoreDrill: null,
+        },
+      }),
+    );
+    const emptyStore = new InMemorySystemHealthHistoryStore();
+    const emptyProv = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: new FileSnapshotReader(cleanEmptyDir),
+      externalProbe: null,
+      historyStore: emptyStore,
+      clock: () => BASE_NOW,
+    });
+    await emptyProv.collectOnce();
+    expect(
+      (await emptyStore.getOpenEvents(BASE_NOW)).some(
+        (e) =>
+          e.fingerprint === 'fp:backup-local-rpo:breached' &&
+          e.priority === 'P1',
+      ),
+    ).toBe(true);
+  });
+
+  it('Koreksi 03: exact ms circular counter reproduces Beeru default 5000+100+1 overflow scenario (5101 @ T+60000, 5100 @ T+60500, 5000 @ T+60901)', () => {
+    const baseMs = Date.parse('2026-12-29T12:00:00.000Z');
+    let clockMs = baseMs;
+    const tel = new AppTelemetryCollector({ clock: () => clockMs }); // default windowMs=60000, maxSamples=500
+
+    // T + 0 ms: 1 business request (genuine 0 ms latency) + 1 probe
+    tel.recordRequest({ path: '/api/transactions', durationMs: 0 });
+    tel.recordRequest({ path: '/api/health/liveness', durationMs: 5 });
+
+    // T + 900 ms: 100 business requests + 100 probes
+    clockMs = baseMs + 900;
+    for (let i = 0; i < 100; i += 1) {
+      tel.recordRequest({ path: '/api/transactions', durationMs: 10 });
+      tel.recordRequest({ path: '/api/health/liveness', durationMs: 5 });
+    }
+
+    // T + 2000 ms: 5000 business requests + 5000 probes
+    clockMs = baseMs + 2_000;
+    for (let i = 0; i < 5_000; i += 1) {
+      tel.recordRequest({ path: '/api/transactions', durationMs: 20 });
+      tel.recordRequest({ path: '/api/health/liveness', durationMs: 5 });
+    }
+
+    // T + 60,000 ms -> exact 5101 business & 5101 probe, latency samples capped at 500
+    const at60000 = tel.readSnapshot(baseMs + 60_000);
+    expect(at60000.traffic.businessRequestCount).toBe(5_101);
+    expect(at60000.traffic.probeRequestCount).toBe(5_101);
+    expect(at60000.traffic.latencySampleCount).toBe(500);
+    expect(at60000.traffic.p95Sampled).toBe(true);
+
+    // T + 60,500 ms -> exact 5100 business & 5100 probe (NOT 5000!)
+    const at60500 = tel.readSnapshot(baseMs + 60_500);
+    expect(at60500.traffic.businessRequestCount).toBe(5_100);
+    expect(at60500.traffic.probeRequestCount).toBe(5_100);
+
+    // T + 60,901 ms -> exact 5000 business & 5000 probe
+    const at60901 = tel.readSnapshot(baseMs + 60_901);
+    expect(at60901.traffic.businessRequestCount).toBe(5_000);
+    expect(at60901.traffic.probeRequestCount).toBe(5_000);
+
+    // T + 62,001 ms -> exact 0 (NO_TRAFFIC, p95Ms: null)
+    const at62001 = tel.readSnapshot(baseMs + 62_001);
+    expect(at62001.traffic.businessRequestCount).toBe(0);
+    expect(at62001.traffic.probeRequestCount).toBe(0);
+    expect(at62001.traffic.latencySampleCount).toBe(0);
+    expect(at62001.traffic.p95Ms).toBeNull();
   });
 });

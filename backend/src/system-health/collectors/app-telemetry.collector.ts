@@ -8,25 +8,19 @@ export const APP_TELEMETRY_SOURCE_ID = 'app-telemetry';
 export const DEFAULT_TELEMETRY_WINDOW_MS = 60_000;
 export const DEFAULT_TELEMETRY_MAX_SAMPLES = 500;
 export const DEFAULT_TELEMETRY_MAX_AGE_MS = 120_000;
-export const DEFAULT_TELEMETRY_MAX_EXACT_TIMESTAMPS = 5_000;
 const CLOCK_SKEW_RETENTION_MS = 5_000;
+const MAX_RING_WINDOW_MS = 120_000;
 
 interface LatencySample {
   measuredAtMs: number;
   durationMs: number;
 }
 
-interface SecondBucket {
-  secEpoch: number;
-  minMs: number;
-  maxMs: number;
-  count: number;
-}
-
 export interface AppTelemetryConfig {
   windowMs?: number;
   maxSamples?: number;
   maxAgeMs?: number;
+  /** Retained for backward-compatible config shape; exact circular counter requires no eviction cap. */
   maxExactTimestamps?: number;
   clock?: () => number;
 }
@@ -65,54 +59,106 @@ function computeP95(values: number[]): number | null {
   return Math.round(sorted[idx] * 100) / 100;
 }
 
-function addOverflowBucket(buckets: SecondBucket[], ms: number): void {
-  const sec = Math.floor(ms / 1000);
-  const existing = buckets.find((b) => b.secEpoch === sec);
-  if (existing) {
-    existing.count += 1;
-    if (ms < existing.minMs) existing.minMs = ms;
-    if (ms > existing.maxMs) existing.maxMs = ms;
-  } else {
-    buckets.push({ secEpoch: sec, minMs: ms, maxMs: ms, count: 1 });
-  }
-}
+/**
+ * Fixed-memory, O(1)-increment per-millisecond circular counter.
+ * For the default 60s window (+5s skew buffer), uses a single Uint32Array(65_001) (~260 KB)
+ * regardless of request volume — zero GC, zero array growth, exact 1 ms boundary precision.
+ */
+class ExactMsRingCounter {
+  private readonly ringSize: number;
+  private readonly counts: Uint32Array;
+  private headMs: number | null = null;
 
-function sumExactOverflowBuckets(
-  buckets: SecondBucket[],
-  cutoffMs: number,
-  nowMs: number,
-): number {
-  let total = 0;
-  for (const b of buckets) {
-    // Include buckets whose actual observed [minMs, maxMs] sits inside [cutoffMs, nowMs]
-    // (prevents overcounting expired requests AND prevents dropping current-second requests).
-    if (b.minMs >= cutoffMs && b.maxMs <= nowMs) {
-      total += b.count;
+  constructor(windowMs: number, skewMs: number = CLOCK_SKEW_RETENTION_MS) {
+    this.ringSize = windowMs + skewMs + 1;
+    this.counts = new Uint32Array(this.ringSize);
+  }
+
+  private slot(ms: number): number {
+    const mod = ms % this.ringSize;
+    return mod < 0 ? mod + this.ringSize : mod;
+  }
+
+  private advance(targetMs: number): void {
+    if (this.headMs === null) {
+      this.headMs = targetMs;
+      return;
+    }
+    if (targetMs <= this.headMs) return;
+    const gap = targetMs - this.headMs;
+    if (gap >= this.ringSize) {
+      this.counts.fill(0);
+    } else {
+      for (let t = this.headMs + 1; t <= targetMs; t += 1) {
+        this.counts[this.slot(t)] = 0;
+      }
+    }
+    this.headMs = targetMs;
+  }
+
+  increment(rawMs: number): void {
+    const ms = Math.floor(rawMs);
+    if (this.headMs === null) {
+      this.headMs = ms;
+      this.counts[this.slot(ms)] = 1;
+      return;
+    }
+    if (ms > this.headMs) {
+      this.advance(ms);
+      this.counts[this.slot(ms)] = 1;
+      return;
+    }
+    // Minor backward clock skew within ring retention: update slot without dropping newer entries.
+    if (ms >= this.headMs - this.ringSize + 1) {
+      this.counts[this.slot(ms)] += 1;
     }
   }
-  return total;
+
+  sumWindow(rawEvalMs: number, windowMs: number): number {
+    if (this.headMs === null) return 0;
+    const evalMs = Math.floor(rawEvalMs);
+    const cutoffMs = evalMs - windowMs;
+    const oldestRetained = this.headMs - this.ringSize + 1;
+    const start = Math.max(cutoffMs, oldestRetained);
+    const end = Math.min(evalMs, this.headMs);
+    if (start > end) return 0;
+    let total = 0;
+    const startSlot = this.slot(start);
+    const count = end - start + 1;
+    const firstLeg = Math.min(count, this.ringSize - startSlot);
+    for (let i = startSlot; i < startSlot + firstLeg; i += 1) {
+      total += this.counts[i];
+    }
+    const remaining = count - firstLeg;
+    for (let i = 0; i < remaining; i += 1) {
+      total += this.counts[i];
+    }
+    return total;
+  }
+
+  reset(): void {
+    this.counts.fill(0);
+    this.headMs = null;
+  }
 }
 
 /**
  * Lightweight, privacy-safe in-memory telemetry collector for GMS business API latency.
  *
- * Aligns request counters AND latency samples to the exact same millisecond rolling window
- * `[evaluationNowMs - windowMs, evaluationNowMs]`, keeping memory strictly bounded via
- * `maxExactTimestamps` (default 5,000) + overflow 1-second buckets and `maxSamples` (default 500).
- * Minor backward clock skew within 5s never prematurely drops valid observations.
+ * Uses fixed-size per-millisecond circular counters (`ExactMsRingCounter`) for both
+ * business and probe traffic alongside a bounded latency sample buffer (`maxSamples = 500`).
+ * Strictly NEVER stores request/response bodies, passwords, tokens, cookies, user IDs,
+ * vehicle plate numbers, transaction IDs, or any PII.
  */
 @Injectable()
 export class AppTelemetryCollector {
   private readonly windowMs: number;
   private readonly maxSamples: number;
   private readonly maxAgeMs: number;
-  private readonly maxExactTimestamps: number;
   private readonly clock: () => number;
 
-  private businessTimestamps: number[] = [];
-  private probeTimestamps: number[] = [];
-  private overflowBusinessBuckets: SecondBucket[] = [];
-  private overflowProbeBuckets: SecondBucket[] = [];
+  private readonly businessCounter: ExactMsRingCounter;
+  private readonly probeCounter: ExactMsRingCounter;
   private businessSamples: LatencySample[] = [];
   private maintenanceActive = false;
   private sequence = 0;
@@ -120,7 +166,7 @@ export class AppTelemetryCollector {
   constructor(config: AppTelemetryConfig = {}) {
     this.windowMs =
       typeof config.windowMs === 'number' && config.windowMs >= 1_000
-        ? Math.floor(config.windowMs)
+        ? Math.min(MAX_RING_WINDOW_MS, Math.floor(config.windowMs))
         : DEFAULT_TELEMETRY_WINDOW_MS;
     this.maxSamples =
       typeof config.maxSamples === 'number' && config.maxSamples >= 10
@@ -130,63 +176,18 @@ export class AppTelemetryCollector {
       typeof config.maxAgeMs === 'number' && config.maxAgeMs >= 5_000
         ? Math.floor(config.maxAgeMs)
         : DEFAULT_TELEMETRY_MAX_AGE_MS;
-    this.maxExactTimestamps =
-      typeof config.maxExactTimestamps === 'number' &&
-      config.maxExactTimestamps >= 10
-        ? Math.min(20_000, Math.floor(config.maxExactTimestamps))
-        : DEFAULT_TELEMETRY_MAX_EXACT_TIMESTAMPS;
     this.clock = config.clock ?? (() => Date.now());
+    this.businessCounter = new ExactMsRingCounter(this.windowMs);
+    this.probeCounter = new ExactMsRingCounter(this.windowMs);
   }
 
-  private prune(nowMs: number): void {
+  private pruneSamples(nowMs: number): void {
+    if (this.businessSamples.length === 0) return;
     const cutoffMs = nowMs - this.windowMs;
     const maxRetainMs = nowMs + CLOCK_SKEW_RETENTION_MS;
-    const minOverflowSec = Math.floor(cutoffMs / 1000);
-    const maxOverflowSec = Math.floor(maxRetainMs / 1000);
-
-    if (this.businessTimestamps.length > 0) {
-      this.businessTimestamps = this.businessTimestamps.filter(
-        (ts) => ts >= cutoffMs && ts <= maxRetainMs,
-      );
-    }
-    if (this.probeTimestamps.length > 0) {
-      this.probeTimestamps = this.probeTimestamps.filter(
-        (ts) => ts >= cutoffMs && ts <= maxRetainMs,
-      );
-    }
-    if (this.overflowBusinessBuckets.length > 0) {
-      this.overflowBusinessBuckets = this.overflowBusinessBuckets.filter(
-        (b) => b.secEpoch >= minOverflowSec && b.secEpoch <= maxOverflowSec,
-      );
-    }
-    if (this.overflowProbeBuckets.length > 0) {
-      this.overflowProbeBuckets = this.overflowProbeBuckets.filter(
-        (b) => b.secEpoch >= minOverflowSec && b.secEpoch <= maxOverflowSec,
-      );
-    }
-    if (this.businessSamples.length > 0) {
-      this.businessSamples = this.businessSamples.filter(
-        (s) => s.measuredAtMs >= cutoffMs && s.measuredAtMs <= maxRetainMs,
-      );
-    }
-  }
-
-  private recordTimestamp(
-    list: number[],
-    overflow: SecondBucket[],
-    nowMs: number,
-  ): void {
-    const cutoffMs = nowMs - this.windowMs;
-    if (list.length > 0 && list[0] < cutoffMs) {
-      let drop = 0;
-      while (drop < list.length && list[drop] < cutoffMs) drop += 1;
-      if (drop > 0) list.splice(0, drop);
-    }
-    list.push(nowMs);
-    if (list.length > this.maxExactTimestamps) {
-      const evicted = list.shift();
-      if (evicted !== undefined) addOverflowBucket(overflow, evicted);
-    }
+    this.businessSamples = this.businessSamples.filter(
+      (s) => s.measuredAtMs >= cutoffMs && s.measuredAtMs <= maxRetainMs,
+    );
   }
 
   setMaintenanceActive(active: boolean): void {
@@ -211,27 +212,19 @@ export class AppTelemetryCollector {
       input.isSynthetic === true,
     );
     if (category === 'PROBE') {
-      this.recordTimestamp(
-        this.probeTimestamps,
-        this.overflowProbeBuckets,
-        nowMs,
-      );
+      this.probeCounter.increment(nowMs);
       return;
     }
     if (category === 'MONITORING' || category === 'SYNTHETIC') {
       return;
     }
 
-    // Exact business count is NEVER capped by maxSamples!
-    this.recordTimestamp(
-      this.businessTimestamps,
-      this.overflowBusinessBuckets,
-      nowMs,
-    );
+    // Exact fixed-memory millisecond count is NEVER capped by maxSamples!
+    this.businessCounter.increment(nowMs);
 
     // Bounded latency sample buffer (retains latest maxSamples samples)
     this.businessSamples.push({
-      measuredAtMs: nowMs,
+      measuredAtMs: Math.floor(nowMs),
       durationMs: input.durationMs,
     });
     if (this.businessSamples.length > this.maxSamples) {
@@ -240,40 +233,23 @@ export class AppTelemetryCollector {
   }
 
   readSnapshot(evaluationNowMs: number = this.clock()): AppTelemetryReading {
-    this.prune(evaluationNowMs);
+    const evalMs = Math.floor(evaluationNowMs);
+    this.pruneSamples(evalMs);
     this.sequence += 1;
 
-    const cutoffMs = evaluationNowMs - this.windowMs;
-    const businessCount =
-      this.businessTimestamps.filter(
-        (ts) => ts >= cutoffMs && ts <= evaluationNowMs,
-      ).length +
-      sumExactOverflowBuckets(
-        this.overflowBusinessBuckets,
-        cutoffMs,
-        evaluationNowMs,
-      );
-    const probeCount =
-      this.probeTimestamps.filter(
-        (ts) => ts >= cutoffMs && ts <= evaluationNowMs,
-      ).length +
-      sumExactOverflowBuckets(
-        this.overflowProbeBuckets,
-        cutoffMs,
-        evaluationNowMs,
-      );
+    const cutoffMs = evalMs - this.windowMs;
+    const businessCount = this.businessCounter.sumWindow(evalMs, this.windowMs);
+    const probeCount = this.probeCounter.sumWindow(evalMs, this.windowMs);
     const activeSamples = this.businessSamples.filter(
-      (s) => s.measuredAtMs >= cutoffMs && s.measuredAtMs <= evaluationNowMs,
+      (s) => s.measuredAtMs >= cutoffMs && s.measuredAtMs <= evalMs,
     );
     const sampleCount = activeSamples.length;
     const p95Ms =
       businessCount === 0
         ? null
         : computeP95(activeSamples.map((s) => s.durationMs));
-    const measuredAtIso = new Date(evaluationNowMs).toISOString();
-    const validUntilIso = new Date(
-      evaluationNowMs + this.maxAgeMs,
-    ).toISOString();
+    const measuredAtIso = new Date(evalMs).toISOString();
+    const validUntilIso = new Date(evalMs + this.maxAgeMs).toISOString();
 
     return {
       source: {
@@ -297,10 +273,8 @@ export class AppTelemetryCollector {
   }
 
   reset(): void {
-    this.businessTimestamps = [];
-    this.probeTimestamps = [];
-    this.overflowBusinessBuckets = [];
-    this.overflowProbeBuckets = [];
+    this.businessCounter.reset();
+    this.probeCounter.reset();
     this.businessSamples = [];
     this.maintenanceActive = false;
     this.sequence = 0;
