@@ -572,6 +572,19 @@
               <span class="text-[11px] font-semibold">Mode baca-saja · Tanpa restore otomatis</span>
             </div>
 
+            <!-- Historical Host Evidence Notice -->
+            <div
+              v-if="summary.backupView.isHistoricalHostEvidence"
+              data-testid="sh-backup-historical-notice"
+              class="px-3.5 py-2.5 rounded-xl border border-orange-300 dark:border-orange-700 bg-orange-50 dark:bg-orange-950 text-orange-950 dark:text-orange-100 text-xs flex items-start gap-2"
+            >
+              <span class="material-icons text-base text-orange-600 dark:text-orange-300 shrink-0 mt-0.5">history_toggle_off</span>
+              <div>
+                <strong>Bukti Host Bersifat Historis ({{ summary.backupView.overallMeta.label }}):</strong>
+                {{ summary.backupView.overallReason }}
+              </div>
+            </div>
+
             <!-- Active Failure Banner (Auto or Manual) -->
             <div
               v-if="summary.backupView.activeFailure?.visible"

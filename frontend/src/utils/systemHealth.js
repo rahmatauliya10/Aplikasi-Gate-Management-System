@@ -244,12 +244,27 @@ export function normalizeSummaryPayload(raw) {
   const historyMeta = classifySourceState(meta.historyState)
   const requiredDimsPresent = Boolean(servicesDim && backupDp && releaseDim)
 
+  const rawSources = Array.isArray(meta.dataQuality?.sources) ? meta.dataQuality.sources : []
+  const hostSource = rawSources.find((s) => s && s.sourceId === 'windows-host-collector')
+  const collectorErrs = Array.isArray(meta.dataQuality?.collectorErrors) ? meta.dataQuality.collectorErrors : []
+  const hostSourceStatus = hostSource ? sanitizeDisplayStatus(hostSource.status) : null
+  const hostEvidenceDegraded =
+    sourceMeta.isDegraded
+    || collectorErrs.some((c) => typeof c === 'string' && c.startsWith('HOST_SNAPSHOT_'))
+    || (hostSourceStatus !== null && hostSourceStatus !== 'HEALTHY')
+  const rawDpStatus = backupDp ? sanitizeDisplayStatus(backupDp.status) : 'UNKNOWN'
+  const hostFallbackStatus =
+    hostSourceStatus === 'STALE' || rawDpStatus === 'STALE'
+      ? 'STALE'
+      : 'UNKNOWN'
+
   const backupView = resolveBackupDashboardView({
     legacyStatus: null,
     monitoringDataProtection: backupDp,
     monitoringDataQuality: meta.dataQuality ?? null,
     monitoringState: sourceMeta.isHealthy ? 'OK' : sourceMeta.code,
     monitoringOverallStatus: rawOverall,
+    historicalOnlyStatus: hostEvidenceDegraded ? hostFallbackStatus : null,
     history: [],
     loadError: null,
   })
@@ -265,14 +280,6 @@ export function normalizeSummaryPayload(raw) {
       const ec = typeof job.exitCode === 'number' && Number.isInteger(job.exitCode) ? job.exitCode : null
       return st === 'FAILED' || (ec !== null && ec !== 0)
     })
-
-  const rawSources = Array.isArray(meta.dataQuality?.sources) ? meta.dataQuality.sources : []
-  const hostSource = rawSources.find((s) => s && s.sourceId === 'windows-host-collector')
-  const collectorErrs = Array.isArray(meta.dataQuality?.collectorErrors) ? meta.dataQuality.collectorErrors : []
-  const hostEvidenceDegraded =
-    sourceMeta.isDegraded
-    || collectorErrs.some((c) => typeof c === 'string' && c.startsWith('HOST_SNAPSHOT_'))
-    || (hostSource && sanitizeDisplayStatus(hostSource.status) !== 'HEALTHY')
 
   const hasCriticalConflict =
     rawOverall === 'CRITICAL'

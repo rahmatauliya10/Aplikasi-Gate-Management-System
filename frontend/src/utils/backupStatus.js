@@ -829,6 +829,7 @@ export function resolveBackupDashboardView({
   monitoringDataQuality = null,
   monitoringState = 'IDLE',
   monitoringOverallStatus = null,
+  historicalOnlyStatus = null,
   history = [],
   loadError = null,
 }) {
@@ -855,6 +856,16 @@ export function resolveBackupDashboardView({
       : rawIndependentStatus
   const independentIncompleteConflict = rawIndependentStatus === 'PROVEN' && !independentChecksValid
 
+  const forcedHistorical =
+    historicalOnlyStatus === 'STALE' || historicalOnlyStatus === 'UNKNOWN'
+      ? historicalOnlyStatus
+      : null
+  const isHistoricalHostEvidence =
+    hasMonitoring &&
+    (forcedHistorical !== null ||
+      rawMonStatus === 'STALE' ||
+      (rawMonStatus === 'UNKNOWN' && effectiveIndependentStatus === 'FAILED'))
+
   let overallCode = 'UNKNOWN'
   let overallReason = 'Bukti status perlindungan data belum tersedia.'
   let sourceLabel = 'Belum ada bukti'
@@ -866,8 +877,17 @@ export function resolveBackupDashboardView({
     sourceLabel = 'Gagal memuat'
   } else if (hasMonitoring) {
     sourceLabel = 'Sistem Monitoring'
-    if (rawMonStatus === 'CRITICAL' || effectiveIndependentStatus === 'FAILED') {
-      // Preserve proven CRITICAL/P1 (including destination integrity FAILED) regardless of data quality degradation.
+    if (forcedHistorical) {
+      // Host snapshot is stale/unreadable: display historical values read-only without promoting a new active CRITICAL.
+      overallCode = forcedHistorical
+      overallReason = forcedHistorical === 'STALE'
+        ? 'Bukti snapshot host telah kedaluwarsa. Menampilkan catatan historis terakhir tanpa mempromosikan kegagalan aktif baru.'
+        : 'Bukti snapshot host gagal dibaca atau belum tersedia. Menampilkan catatan historis terakhir tanpa mempromosikan kegagalan aktif baru.'
+    } else if (
+      rawMonStatus === 'CRITICAL' ||
+      (effectiveIndependentStatus === 'FAILED' && rawMonStatus !== 'STALE' && rawMonStatus !== 'UNKNOWN')
+    ) {
+      // Preserve proven CRITICAL/P1 (including active destination integrity FAILED) when monitoring evidence is valid.
       overallCode = 'CRITICAL'
       overallReason = 'Ditemukan masalah kritis pada backup atau integritas data. Periksa bukti terbaru tanpa auto-restore.'
     } else if (hasLegacy && rawLegacyStatus === 'CRITICAL' && rawMonStatus === 'HEALTHY') {
@@ -1199,8 +1219,13 @@ export function resolveBackupDashboardView({
       status: bestAllAttempt?.status ?? 'UNKNOWN',
       source: bestAllAttempt?.source ?? 'Belum tersedia',
     },
-    activeAutoFailure,
-    activeFailure,
+    isHistoricalHostEvidence,
+    activeAutoFailure: isHistoricalHostEvidence
+      ? { visible: false, timestamp: null, reason: null }
+      : activeAutoFailure,
+    activeFailure: isHistoricalHostEvidence
+      ? { visible: false, kind: null, backupTypeLabel: null, timestamp: null, reason: null }
+      : activeFailure,
     localRecoveryPoint,
     localStatusMeta: getStatusMeta(hasLegacy ? legacyStatus.localBackupStatus : 'UNKNOWN'),
     nasStatusMeta: getStatusMeta(hasLegacy ? legacyStatus.offsiteBackupStatus : 'UNKNOWN'),
@@ -1217,7 +1242,9 @@ export function resolveBackupDashboardView({
       : independentStatus === 'PROVEN'
         ? 'Lokasi fisik terpisah, ID backup, waktu sumber, dan integritas tujuan cocok.'
         : independentStatus === 'FAILED'
-          ? 'Pemeriksaan integritas salinan di tujuan gagal.'
+          ? (isHistoricalHostEvidence
+            ? 'Catatan historis: pemeriksaan integritas salinan di tujuan pernah dilaporkan gagal. Verifikasi bukti host terbaru sebelum menyimpulkan kegagalan aktif.'
+            : 'Pemeriksaan integritas salinan di tujuan gagal.')
           : 'Salinan NAS tidak otomatis dianggap salinan fisik independen.',
     restoreDrillMeta: restoreDrill.meta,
     restoreDrillDate: restoreDrill.dateText,

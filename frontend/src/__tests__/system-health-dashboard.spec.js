@@ -1025,4 +1025,80 @@ describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () =>
     expect(staleWithProbeRes.value.overallStatus).toBe('CRITICAL')
     expect(staleWithProbeRes.value.topImpact.runbookRef).toBe('RUNBOOK-EXT-PROBE-01')
   })
+
+  it('keeps Backup & DR card, backupView.overallCode, and summary banner STALE when host snapshot is STALE with historical independentCopy FAILED', () => {
+    const res = normalizeSummaryPayload({
+      success: true,
+      meta: {
+        generatedAtUtc: '2026-12-29T12:20:00.000Z',
+        sourceState: 'OK',
+        historyState: 'OK',
+        dataQuality: {
+          overall: 'PARTIAL',
+          corruptRecordCount: 0,
+          rejectedBackupRecordCount: 0,
+          collectorErrors: [],
+          missingCriticalSourceIds: [],
+          sources: [{ sourceId: 'windows-host-collector', status: 'STALE' }],
+        },
+      },
+      data: {
+        overallStatus: 'STALE',
+        overallReason: 'Bukti snapshot host kedaluwarsa.',
+        priority: 'NONE',
+        dimensions: {
+          services: { status: 'STALE' },
+          dataProtection: {
+            status: 'STALE',
+            independentCopy: { status: 'FAILED' },
+            automaticSchedule: { status: 'STALE', latestValidAtUtc: '2026-12-29T06:00:00.000Z', ageMs: 22800000, isOverdue: false },
+            latestValidLocalPoint: { backupType: 'AUTOMATIC_6HR', sourceCreatedAtUtc: '2026-12-29T06:00:00.000Z', ageMs: 22800000 },
+          },
+          releaseIdentity: { status: 'HEALTHY' },
+        },
+      },
+    })
+    expect(res.ok).toBe(true)
+    expect(res.value.overallStatus).toBe('STALE')
+    expect(res.value.backupView.overallCode).toBe('STALE')
+    expect(res.value.backupView.isHistoricalHostEvidence).toBe(true)
+    expect(res.value.backupView.activeFailure.visible).toBe(false)
+    expect(res.value.backupView.independentCopyNote).toContain('Catatan historis')
+
+    // With active external probe HTTP 503: summary banner is CRITICAL/P1 while backupView remains STALE
+    const resProbe = normalizeSummaryPayload({
+      success: true,
+      meta: {
+        generatedAtUtc: '2026-12-29T12:20:00.000Z',
+        sourceState: 'OK',
+        historyState: 'OK',
+        dataQuality: {
+          overall: 'PARTIAL',
+          corruptRecordCount: 0,
+          rejectedBackupRecordCount: 0,
+          collectorErrors: [],
+          missingCriticalSourceIds: [],
+          sources: [{ sourceId: 'windows-host-collector', status: 'STALE' }],
+        },
+      },
+      data: {
+        overallStatus: 'CRITICAL',
+        overallReason: 'HTTP 503',
+        priority: 'P1',
+        topImpact: { priority: 'P1', summary: 'HTTP 503', runbookRef: 'RUNBOOK-EXT-PROBE-01' },
+        dimensions: {
+          services: { status: 'STALE' },
+          dataProtection: {
+            status: 'STALE',
+            independentCopy: { status: 'FAILED' },
+          },
+          externalProbe: { status: 'CRITICAL', httpStatus: 503, observerPerspective: 'EXTERNAL_INDEPENDENT' },
+          releaseIdentity: { status: 'HEALTHY' },
+        },
+      },
+    })
+    expect(resProbe.ok).toBe(true)
+    expect(resProbe.value.overallStatus).toBe('CRITICAL')
+    expect(resProbe.value.backupView.overallCode).toBe('STALE')
+  })
 })
