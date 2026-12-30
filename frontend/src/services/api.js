@@ -207,7 +207,18 @@ api.interceptors.response.use(
 
     const originalRequest = error.config;
 
+    const NON_REPLAYABLE_BACKUP_POST_RE = /\/settings\/database\/(trigger|restore|backup)(?:\?|$)/;
+    const isUnsafeBackupPost = String(originalRequest?.method || '').toLowerCase() === 'post'
+      && typeof originalRequest?.url === 'string'
+      && NON_REPLAYABLE_BACKUP_POST_RE.test(originalRequest.url);
+    const skipAuthRetry = originalRequest?.skipAuthRetry === true || isUnsafeBackupPost;
+
     if (error.response && error.response.status === 401 && !originalRequest._retry) {
+      if (skipAuthRetry) {
+        error.gmsMessage = 'Sesi autentikasi ditolak untuk operasi backup/restore. Tidak ada pengiriman ulang otomatis — periksa sesi dan status server sebelum mengulangi.';
+        return Promise.reject(error);
+      }
+
       const isLoginRequest = originalRequest.url && originalRequest.url.includes('/login');
       const isRefreshRequest = originalRequest.url && originalRequest.url.includes('/refresh');
       
