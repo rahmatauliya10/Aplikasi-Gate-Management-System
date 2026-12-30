@@ -84,7 +84,7 @@
           <button
             type="button"
             data-testid="sh-manual-refresh"
-            :disabled="isSummaryLoading || accessRevoked"
+            :disabled="isSummaryLoading || accessRevoked || retryAfterRemainingSec > 0"
             @click="refreshAll"
             class="px-3.5 py-1.5 rounded-xl bg-[#4A8BDF] hover:bg-[#3A6ABF] text-white text-[11px] font-bold transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
           >
@@ -112,11 +112,26 @@
           v-if="!summaryError.revokeAccess && !accessRevoked"
           type="button"
           data-testid="sh-retry-btn"
+          :disabled="retryAfterRemainingSec > 0"
           @click="refreshAll"
-          class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shrink-0"
+          class="px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          Coba Lagi
+          {{ retryAfterRemainingSec > 0 ? `Tunggu ${retryAfterRemainingSec} dtk` : 'Coba Lagi' }}
         </button>
+      </div>
+
+      <!-- Active Retry-After Backoff Banner -->
+      <div
+        v-if="retryAfterRemainingSec > 0 && !accessRevoked"
+        role="status"
+        data-testid="sh-retry-after-banner"
+        class="px-4 py-3 rounded-2xl border border-amber-300 dark:border-amber-600 bg-amber-50 dark:bg-amber-950 text-amber-950 dark:text-amber-50 flex items-start gap-2.5 text-xs"
+      >
+        <span class="material-icons text-lg text-amber-600 dark:text-amber-300 shrink-0 mt-0.5">hourglass_top</span>
+        <div>
+          <span class="font-bold">Masa Tunggu Server Aktif (HTTP 429):</span>
+          Tunggu <strong class="tabular-nums">{{ retryAfterRemainingSec }} detik</strong> sebelum mengirim permintaan pemantauan berikutnya. Tidak ada request otomatis tambahan yang dikirim selama masa tunggu ini.
+        </div>
       </div>
 
       <!-- Stale Data Notice (Shown when preserving previous valid summary after timeout / network / 429) -->
@@ -348,7 +363,7 @@
               <!-- Trends Fetch Error -->
               <div v-if="trendsError" data-testid="sh-trends-error" class="p-3 rounded-xl bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-700 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2">
                 <span>{{ trendsStaleDueToError ? 'Gagal memperbarui grafik (menampilkan data lama): ' : '' }}{{ trendsError.message }}</span>
-                <button v-if="!trendsError.revokeAccess && !accessRevoked" type="button" data-testid="sh-trends-retry" @click="fetchTrends()" class="font-bold underline shrink-0">Coba Lagi</button>
+                <button v-if="!trendsError.revokeAccess && !accessRevoked" type="button" data-testid="sh-trends-retry" :disabled="retryAfterRemainingSec > 0" @click="fetchTrends()" class="font-bold underline shrink-0 disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed">{{ retryAfterRemainingSec > 0 ? `Tunggu ${retryAfterRemainingSec} dtk` : 'Coba Lagi' }}</button>
               </div>
 
               <!-- Trends Source State Warning (HTTP 200 with meta.sourceState != OK) -->
@@ -365,7 +380,7 @@
                     <template v-if="trends.series.length > 0"> Menampilkan sebagian data yang berhasil dibaca.</template>
                   </span>
                 </div>
-                <button v-if="!accessRevoked" type="button" data-testid="sh-trends-source-retry" @click="fetchTrends()" class="font-bold underline shrink-0">Coba Lagi</button>
+                <button v-if="!accessRevoked" type="button" data-testid="sh-trends-source-retry" :disabled="retryAfterRemainingSec > 0" @click="fetchTrends()" class="font-bold underline shrink-0 disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed">{{ retryAfterRemainingSec > 0 ? `Tunggu ${retryAfterRemainingSec} dtk` : 'Coba Lagi' }}</button>
               </div>
 
               <!-- Trends Partial Invalid Data Warning -->
@@ -672,7 +687,7 @@
 
             <div v-if="eventsError" data-testid="sh-events-error" class="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950 border border-rose-200 dark:border-rose-700 text-xs text-rose-900 dark:text-rose-100 flex items-center justify-between gap-2">
               <span>{{ eventsStaleDueToError ? 'Gagal memperbarui kejadian (menampilkan data lama): ' : '' }}{{ eventsError.message }}</span>
-              <button v-if="!eventsError.revokeAccess && !accessRevoked" type="button" data-testid="sh-events-retry" @click="fetchEvents()" class="font-bold underline shrink-0">Coba Lagi</button>
+              <button v-if="!eventsError.revokeAccess && !accessRevoked" type="button" data-testid="sh-events-retry" :disabled="retryAfterRemainingSec > 0" @click="fetchEvents()" class="font-bold underline shrink-0 disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed">{{ retryAfterRemainingSec > 0 ? `Tunggu ${retryAfterRemainingSec} dtk` : 'Coba Lagi' }}</button>
             </div>
 
             <div v-if="isEventsLoading && !events" class="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
@@ -693,7 +708,7 @@
                     <template v-if="events.items.length > 0"> Menampilkan sebagian data yang berhasil dibaca.</template>
                   </span>
                 </div>
-                <button v-if="!accessRevoked" type="button" data-testid="sh-events-source-retry" @click="fetchEvents()" class="font-bold underline shrink-0">Coba Lagi</button>
+                <button v-if="!accessRevoked" type="button" data-testid="sh-events-source-retry" :disabled="retryAfterRemainingSec > 0" @click="fetchEvents()" class="font-bold underline shrink-0 disabled:opacity-40 disabled:no-underline disabled:cursor-not-allowed">{{ retryAfterRemainingSec > 0 ? `Tunggu ${retryAfterRemainingSec} dtk` : 'Coba Lagi' }}</button>
               </div>
 
               <div v-if="events.rejectedCount > 0" class="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950 border border-amber-300 dark:border-amber-700 text-[11px] text-amber-950 dark:text-amber-100">
@@ -897,19 +912,23 @@ const trends = ref(null)
 const trendsError = ref(null)
 const trendsStaleDueToError = ref(false)
 const trendsFetchedAtText = ref('')
+const loadedTrendsQueryKey = ref('')
 const isTrendsLoading = ref(false)
 
 const events = ref(null)
 const eventsError = ref(null)
 const eventsStaleDueToError = ref(false)
 const eventsFetchedAtText = ref('')
+const loadedEventsQueryKey = ref('')
 const isEventsLoading = ref(false)
 
 const autoRefreshEnabled = ref(true)
 const pollingStopped = ref(false)
 const accessRevoked = ref(false)
+const retryAfterRemainingSec = ref(0)
 
 let pollTimer = null
+let retryAfterTimer = null
 let summaryAbort = null
 let trendsAbort = null
 let eventsAbort = null
@@ -921,6 +940,34 @@ let sessionGen = 0
 let isDisposed = false
 let isMountedActive = false
 let retryAfterUntilMs = 0
+
+const trendQueryKey = (range = selectedRange.value) => String(range)
+const eventQueryKey = (
+  status = eventStatusFilter.value,
+  priority = eventPriorityFilter.value,
+  page = eventPage.value,
+) => `${status}|${priority}|${page}`
+
+const clearRetryAfterTimer = () => {
+  if (retryAfterTimer !== null) {
+    clearInterval(retryAfterTimer)
+    retryAfterTimer = null
+  }
+}
+
+const updateRetryAfterRemaining = () => {
+  const diffMs = retryAfterUntilMs - Date.now()
+  if (diffMs <= 0) {
+    retryAfterRemainingSec.value = 0
+    retryAfterUntilMs = 0
+    clearRetryAfterTimer()
+    return false
+  }
+  retryAfterRemainingSec.value = Math.ceil(diffMs / 1000)
+  return true
+}
+
+const isRateLimitBackoffActive = () => updateRetryAfterRemaining()
 
 const sessionIdentity = () => (authStore ? `${authStore.user?.id ?? ''}:${authStore.user?.role ?? ''}` : '')
 const isActiveContext = (expectedGen, expectedIdentity) =>
@@ -981,6 +1028,7 @@ const stopPolling = () => {
 const clearAllState = () => {
   sessionGen += 1
   stopPolling()
+  clearRetryAfterTimer()
   abortAllRequests()
   summary.value = null
   summaryError.value = null
@@ -991,13 +1039,16 @@ const clearAllState = () => {
   trendsError.value = null
   trendsStaleDueToError.value = false
   trendsFetchedAtText.value = ''
+  loadedTrendsQueryKey.value = ''
   isTrendsLoading.value = false
   events.value = null
   eventsError.value = null
   eventsStaleDueToError.value = false
   eventsFetchedAtText.value = ''
+  loadedEventsQueryKey.value = ''
   isEventsLoading.value = false
   retryAfterUntilMs = 0
+  retryAfterRemainingSec.value = 0
 }
 
 const revokeAccessAndClear = (mappedError) => {
@@ -1012,11 +1063,20 @@ const revokeAccessAndClear = (mappedError) => {
 const applyRetryAfter = (mapped) => {
   if (mapped?.code === 'RATE_LIMITED' && mapped.retryAfterSec) {
     retryAfterUntilMs = Math.max(retryAfterUntilMs, Date.now() + mapped.retryAfterSec * 1000)
+    updateRetryAfterRemaining()
+    clearRetryAfterTimer()
+    if (!isDisposed) {
+      retryAfterTimer = setInterval(() => {
+        if (isDisposed || !updateRetryAfterRemaining()) {
+          clearRetryAfterTimer()
+        }
+      }, 1000)
+    }
   }
 }
 
 const fetchSummary = async () => {
-  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value || summaryInFlight) return
+  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value || summaryInFlight || isRateLimitBackoffActive()) return
   if (summaryAbort) summaryAbort.abort()
   const controller = new AbortController()
   summaryAbort = controller
@@ -1060,7 +1120,9 @@ const fetchSummary = async () => {
 }
 
 const fetchTrends = async () => {
-  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value) return
+  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value || isRateLimitBackoffActive()) return
+  const reqRange = selectedRange.value
+  const reqQueryKey = trendQueryKey(reqRange)
   if (trendsAbort) trendsAbort.abort()
   const controller = new AbortController()
   trendsAbort = controller
@@ -1070,14 +1132,22 @@ const fetchTrends = async () => {
   isTrendsLoading.value = true
 
   try {
-    const raw = await systemHealthService.getTrends(selectedRange.value, { signal: controller.signal })
+    const raw = await systemHealthService.getTrends(reqRange, { signal: controller.signal })
     if (controller.signal.aborted || reqId !== trendsReqId || !isActiveContext(gen, id)) return
     const parsed = normalizeTrendsPayload(raw)
     if (!parsed.ok) {
       trendsError.value = { code: 'INVALID_DATA', revokeAccess: false, message: parsed.error }
-      trendsStaleDueToError.value = Boolean(trends.value)
+      if (loadedTrendsQueryKey.value === reqQueryKey && trends.value) {
+        trendsStaleDueToError.value = true
+      } else {
+        trends.value = null
+        trendsStaleDueToError.value = false
+        trendsFetchedAtText.value = ''
+        loadedTrendsQueryKey.value = ''
+      }
     } else {
       trends.value = parsed.value
+      loadedTrendsQueryKey.value = reqQueryKey
       trendsError.value = null
       trendsStaleDueToError.value = false
       trendsFetchedAtText.value = nowWib()
@@ -1092,7 +1162,14 @@ const fetchTrends = async () => {
       return
     }
     trendsError.value = mapped
-    trendsStaleDueToError.value = Boolean(trends.value)
+    if (loadedTrendsQueryKey.value === reqQueryKey && trends.value) {
+      trendsStaleDueToError.value = true
+    } else {
+      trends.value = null
+      trendsStaleDueToError.value = false
+      trendsFetchedAtText.value = ''
+      loadedTrendsQueryKey.value = ''
+    }
   } finally {
     if (reqId === trendsReqId) {
       isTrendsLoading.value = false
@@ -1102,7 +1179,11 @@ const fetchTrends = async () => {
 }
 
 const fetchEvents = async () => {
-  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value) return
+  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value || isRateLimitBackoffActive()) return
+  const reqStatus = eventStatusFilter.value
+  const reqPriority = eventPriorityFilter.value
+  const reqPage = eventPage.value
+  const reqQueryKey = eventQueryKey(reqStatus, reqPriority, reqPage)
   if (eventsAbort) eventsAbort.abort()
   const controller = new AbortController()
   eventsAbort = controller
@@ -1114,10 +1195,10 @@ const fetchEvents = async () => {
   try {
     const raw = await systemHealthService.getEvents(
       {
-        page: eventPage.value,
+        page: reqPage,
         limit: 20,
-        status: eventStatusFilter.value,
-        priority: eventPriorityFilter.value !== 'ALL' ? eventPriorityFilter.value : undefined,
+        status: reqStatus,
+        priority: reqPriority !== 'ALL' ? reqPriority : undefined,
       },
       { signal: controller.signal },
     )
@@ -1125,9 +1206,17 @@ const fetchEvents = async () => {
     const parsed = normalizeEventsPayload(raw)
     if (!parsed.ok) {
       eventsError.value = { code: 'INVALID_DATA', revokeAccess: false, message: parsed.error }
-      eventsStaleDueToError.value = Boolean(events.value)
+      if (loadedEventsQueryKey.value === reqQueryKey && events.value) {
+        eventsStaleDueToError.value = true
+      } else {
+        events.value = null
+        eventsStaleDueToError.value = false
+        eventsFetchedAtText.value = ''
+        loadedEventsQueryKey.value = ''
+      }
     } else {
       events.value = parsed.value
+      loadedEventsQueryKey.value = reqQueryKey
       eventsError.value = null
       eventsStaleDueToError.value = false
       eventsFetchedAtText.value = nowWib()
@@ -1142,7 +1231,14 @@ const fetchEvents = async () => {
       return
     }
     eventsError.value = mapped
-    eventsStaleDueToError.value = Boolean(events.value)
+    if (loadedEventsQueryKey.value === reqQueryKey && events.value) {
+      eventsStaleDueToError.value = true
+    } else {
+      events.value = null
+      eventsStaleDueToError.value = false
+      eventsFetchedAtText.value = ''
+      loadedEventsQueryKey.value = ''
+    }
   } finally {
     if (reqId === eventsReqId) {
       isEventsLoading.value = false
@@ -1161,7 +1257,7 @@ const refreshActiveTabData = async (expectedGen, expectedId) => {
 }
 
 const refreshAll = async () => {
-  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value) return
+  if (isDisposed || !isMountedActive || accessRevoked.value || !featureEnabled.value || !isAuthorizedAdmin.value || isRateLimitBackoffActive()) return
   const gen = sessionGen
   const id = sessionIdentity()
   await fetchSummary()
@@ -1218,10 +1314,10 @@ const toggleAutoRefresh = () => {
 
 const switchTab = (tabId) => {
   activeTab.value = tabId
-  if (accessRevoked.value || isDisposed || !isMountedActive || !featureEnabled.value || !isAuthorizedAdmin.value) return
-  if (tabId === 'ringkasan' && !trends.value && !isTrendsLoading.value) {
+  if (accessRevoked.value || isDisposed || !isMountedActive || !featureEnabled.value || !isAuthorizedAdmin.value || isRateLimitBackoffActive()) return
+  if (tabId === 'ringkasan' && loadedTrendsQueryKey.value !== trendQueryKey() && !isTrendsLoading.value) {
     fetchTrends()
-  } else if (tabId === 'kejadian' && !events.value && !isEventsLoading.value) {
+  } else if (tabId === 'kejadian' && loadedEventsQueryKey.value !== eventQueryKey() && !isEventsLoading.value) {
     fetchEvents()
   }
 }
@@ -1229,19 +1325,40 @@ const switchTab = (tabId) => {
 const selectTrendRange = (range) => {
   if (accessRevoked.value || isDisposed || !isMountedActive) return
   selectedRange.value = range
-  fetchTrends()
+  if (loadedTrendsQueryKey.value !== trendQueryKey(range)) {
+    trends.value = null
+    trendsError.value = null
+    trendsStaleDueToError.value = false
+    trendsFetchedAtText.value = ''
+    loadedTrendsQueryKey.value = ''
+  }
+  if (!isRateLimitBackoffActive()) fetchTrends()
 }
 
 const onEventFilterChange = () => {
   if (accessRevoked.value || isDisposed || !isMountedActive) return
   eventPage.value = 1
-  fetchEvents()
+  if (loadedEventsQueryKey.value !== eventQueryKey()) {
+    events.value = null
+    eventsError.value = null
+    eventsStaleDueToError.value = false
+    eventsFetchedAtText.value = ''
+    loadedEventsQueryKey.value = ''
+  }
+  if (!isRateLimitBackoffActive()) fetchEvents()
 }
 
 const changeEventPage = (nextPage) => {
   if (accessRevoked.value || isDisposed || !isMountedActive || nextPage < 1) return
   eventPage.value = nextPage
-  fetchEvents()
+  if (loadedEventsQueryKey.value !== eventQueryKey()) {
+    events.value = null
+    eventsError.value = null
+    eventsStaleDueToError.value = false
+    eventsFetchedAtText.value = ''
+    loadedEventsQueryKey.value = ''
+  }
+  if (!isRateLimitBackoffActive()) fetchEvents()
 }
 
 const handleVisibilityChange = () => {

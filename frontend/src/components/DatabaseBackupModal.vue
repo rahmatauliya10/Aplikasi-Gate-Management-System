@@ -1059,9 +1059,11 @@ const handleTriggerBackup = async () => {
       type: 'error',
       text: isTimeout
         ? 'Hasil pembuatan backup belum dapat dipastikan karena melewati batas waktu (timeout). Verifikasi riwayat backup terlebih dahulu sebelum mencoba kembali.'
-        : error?.response?.status === 401 || error?.response?.status === 403
-          ? mapApiError(error, 'backup').message
-          : 'Gagal menjalankan backup database. Periksa log server atau coba lagi.',
+        : error?.response?.status === 401
+          ? 'Sesi autentikasi ditolak dan backup tidak dikirim ulang otomatis. Periksa riwayat backup di server sebelum mencoba kembali.'
+          : error?.response?.status === 403
+            ? mapApiError(error, 'backup').message
+            : 'Gagal menjalankan backup database. Periksa log server atau coba lagi.',
     }
   } finally {
     if (reqSessionGen === sessionGeneration) {
@@ -1099,9 +1101,11 @@ const handleDownloadSnapshot = async () => {
     if (!isStillCurrentContext(reqSessionGen, reqSessionKey)) return
     statusMessage.value = {
       type: 'error',
-      text: error?.response?.status === 401 || error?.response?.status === 403
-        ? mapApiError(error, 'backup').message
-        : 'Gagal mengunduh snapshot backup terkini.',
+      text: error?.response?.status === 401
+        ? 'Sesi autentikasi ditolak dan permintaan snapshot tidak dikirim ulang otomatis. Masuk kembali lalu periksa status server.'
+        : error?.response?.status === 403
+          ? mapApiError(error, 'backup').message
+          : 'Gagal mengunduh snapshot backup terkini.',
     }
   } finally {
     if (reqSessionGen === sessionGeneration) {
@@ -1433,9 +1437,11 @@ const handleRestoreDatabase = async () => {
       type: 'error',
       text: isTimeout
         ? 'Hasil restore belum dapat dipastikan karena melewati batas waktu (timeout). Verifikasi status database dan riwayat backup terlebih dahulu sebelum mencoba kembali.'
-        : error?.response?.status === 401 || error?.response?.status === 403
-          ? mapApiError(error, 'backup').message
-          : 'Gagal melakukan restore database. Periksa password, validitas file, atau kebijakan lingkungan server.',
+        : error?.response?.status === 401
+          ? 'Sesi autentikasi ditolak dan operasi restore tidak dikirim ulang otomatis. Verifikasi status database dan riwayat backup sebelum mengulangi.'
+          : error?.response?.status === 403
+            ? mapApiError(error, 'backup').message
+            : 'Gagal melakukan restore database. Periksa password, validitas file, atau kebijakan lingkungan server.',
     }
   } finally {
     // Only the owner of this operation may release the lock (old callbacks cannot unlock newer ops).

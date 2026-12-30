@@ -272,9 +272,13 @@ export function normalizeSummaryPayload(raw) {
     || migratorCritical
     || releaseStatus === 'CRITICAL'
 
+  const hasP2Conflict =
+    rawPriority === 'P2'
+    || topImpact?.priority?.code === 'P2'
+
   // Strict consistency without duplicating backend PR-1 policy engine:
   // 1) Never downgrade any proven CRITICAL/P1 signal.
-  // 2) Never claim HEALTHY when dimensions are missing, degraded, conflicting, or source/dataQuality is non-OK.
+  // 2) Never claim HEALTHY when P2 is active, dimensions are missing, degraded, conflicting, or source/dataQuality is non-OK.
   let effectiveOverall = rawOverall
   let overallReason = sanitizeDisplayText(data.overallReason, 'Belum diketahui', 300)
   let consistencyNote = ''
@@ -286,7 +290,11 @@ export function normalizeSummaryPayload(raw) {
       overallReason = consistencyNote
     }
   } else if (rawOverall === 'HEALTHY') {
-    if (!requiredDimsPresent) {
+    if (hasP2Conflict) {
+      effectiveOverall = 'ACTION_REQUIRED'
+      consistencyNote = 'Terdapat konflik status: prioritas P2 aktif sehingga status tidak dapat dinyatakan sehat.'
+      overallReason = consistencyNote
+    } else if (!requiredDimsPresent) {
       effectiveOverall = 'UNKNOWN'
       consistencyNote = 'Dimensi wajib (layanan, perlindungan data, atau rilis) belum lengkap sehingga status tidak dapat dinyatakan sehat.'
       overallReason = consistencyNote

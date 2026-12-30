@@ -19,7 +19,9 @@ const settingsService = {
   },
 
   async triggerBackup(type = 'MANUAL_EXPLICIT') {
-    const response = await api.post('/settings/database/trigger', { type })
+    const response = await api.post('/settings/database/trigger', { type }, {
+      skipAuthRetry: true,
+    })
     return response.data
   },
 
@@ -27,6 +29,7 @@ const settingsService = {
     const response = await api.post('/settings/database/backup', {}, {
       responseType: 'blob',
       timeout: 60000,
+      skipAuthRetry: true,
     })
     return response
   },
@@ -51,6 +54,7 @@ const settingsService = {
       adminPassword,
     }, {
       timeout: 90000,
+      skipAuthRetry: true,
     })
     return response.data
   }

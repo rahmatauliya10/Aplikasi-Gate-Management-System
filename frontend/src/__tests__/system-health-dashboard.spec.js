@@ -470,7 +470,9 @@ describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () =>
     await flushPromises()
     expect(systemHealthService.getSummary.mock.calls.length).toBe(callsBeforeBackoffTick)
 
-    // 403 clears ALL data, stops polling, and blocks toggle/tab from restarting polling
+    // Advance past 120s Retry-After window (60s already elapsed above), then 403 clears ALL data & stops polling
+    vi.advanceTimersByTime(61_000)
+    await nextTick()
     await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="sh-overall-banner"]').exists()).toBe(false)
@@ -748,5 +750,140 @@ describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () =>
     await flushPromises()
     expect(systemHealthService.getSummary.mock.calls.length).toBe(callsAfterLogout)
     w4.unmount()
+  })
+
+  it('PR-4 Final #2: downgrades overall HEALTHY when data.priority or topImpact.priority is P2', () => {
+    const p2Data = makeHealthySummaryResponse({
+      data: { overallStatus: 'HEALTHY', priority: 'P2' },
+    })
+    const n1 = normalizeSummaryPayload(p2Data)
+    expect(n1.ok).toBe(true)
+    expect(n1.value.overallStatus).toBe('ACTION_REQUIRED')
+    expect(n1.value.consistencyNote).toContain('P2')
+
+    const p2Top = makeHealthySummaryResponse({
+      data: {
+        overallStatus: 'HEALTHY',
+        priority: 'NONE',
+        topImpact: {
+          priority: 'P2',
+          summary: 'Terlambat otomatis',
+          sinceUtc: '2026-12-29T12:08:00.000Z',
+          pic: 'IT',
+          firstAction: 'Periksa log',
+        },
+      },
+    })
+    const n2 = normalizeSummaryPayload(p2Top)
+    expect(n2.value.overallStatus).toBe('ACTION_REQUIRED')
+  })
+
+  it('PR-4 Final #3: clears stale data on query change failure (OPEN->RESOLVED, P1->P2, page 1->2, 1h->7d)', async () => {
+    systemHealthService.getSummary.mockResolvedValue(makeHealthySummaryResponse())
+    systemHealthService.getTrends
+      .mockResolvedValueOnce(makeTrendsResponse([{
+        logicalId: 't-1h',
+        label: 'Tren 1 Jam',
+        unit: 'ms',
+        points: [{ measuredAtUtc: '2026-12-29T12:00:00.000Z', value: 100, trafficState: 'ACTIVE', sampleCount: 3 }],
+      }]))
+      .mockRejectedValueOnce(new Error('network'))
+    systemHealthService.getEvents
+      .mockResolvedValueOnce(makeEventsResponse(
+        [{ eventId: 'E-OPEN', priority: 'P1', state: 'OPEN', reason: 'Insiden OPEN P1 Halaman 1' }],
+        { page: 1, limit: 20, totalItems: 25, totalPages: 2 },
+      ))
+      .mockRejectedValueOnce(new Error('network')) // OPEN -> RESOLVED
+      .mockResolvedValueOnce(makeEventsResponse(
+        [{ eventId: 'E-P1', priority: 'P1', state: 'OPEN', reason: 'Insiden P1 Aktif' }],
+        { page: 1, limit: 20, totalItems: 25, totalPages: 2 },
+      ))
+      .mockRejectedValueOnce({ code: 'ECONNABORTED' }) // P1 -> P2
+      .mockResolvedValueOnce(makeEventsResponse(
+        [{ eventId: 'E-PG1', priority: 'P1', state: 'OPEN', reason: 'Data Halaman 1' }],
+        { page: 1, limit: 20, totalItems: 25, totalPages: 2 },
+      ))
+      .mockRejectedValueOnce(new Error('network')) // page 1 -> 2
+
+    const { wrapper } = mountDashboard()
+    await flushPromises()
+    expect(wrapper.text()).toContain('Tren 1 Jam')
+
+    // 1h -> 7d failure clears old 1h series immediately
+    await wrapper.find('[data-testid="sh-range-7d"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Tren 1 Jam')
+    expect(wrapper.find('[data-testid="sh-trends-error"]').exists()).toBe(true)
+
+    // Events: OPEN -> RESOLVED failure clears OPEN row
+    await wrapper.find('[data-testid="sh-tab-kejadian"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Insiden OPEN P1 Halaman 1')
+    await wrapper.find('[data-testid="sh-events-status-filter"]').setValue('RESOLVED')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Insiden OPEN P1 Halaman 1')
+    expect(wrapper.find('[data-testid="sh-events-error"]').exists()).toBe(true)
+
+    // P1 -> P2 timeout clears P1 row
+    await wrapper.find('[data-testid="sh-events-priority-filter"]').setValue('P1')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Insiden P1 Aktif')
+    await wrapper.find('[data-testid="sh-events-priority-filter"]').setValue('P2')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Insiden P1 Aktif')
+    expect(wrapper.find('[data-testid="sh-events-error"]').exists()).toBe(true)
+
+    // Page 1 -> 2 failure clears page 1 row
+    await wrapper.find('[data-testid="sh-events-priority-filter"]').setValue('P1')
+    await flushPromises()
+    expect(wrapper.text()).toContain('Data Halaman 1')
+    await wrapper.find('[data-testid="sh-events-next"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).not.toContain('Data Halaman 1')
+    expect(wrapper.find('[data-testid="sh-events-error"]').exists()).toBe(true)
+  })
+
+  it('PR-4 Final #4: enforces Retry-After across polling, manual refresh, retry, tab switch, filter, and pagination', async () => {
+    vi.useFakeTimers()
+    systemHealthService.getSummary
+      .mockResolvedValueOnce(makeHealthySummaryResponse())
+      .mockRejectedValueOnce({ response: { status: 429, headers: { 'retry-after': '90' } } })
+      .mockResolvedValueOnce(makeHealthySummaryResponse())
+    systemHealthService.getTrends.mockResolvedValue(makeTrendsResponse([]))
+    systemHealthService.getEvents.mockResolvedValue(makeEventsResponse([]))
+
+    const { wrapper } = mountDashboard()
+    await flushPromises()
+
+    // Trigger 429 via 60s poll tick
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="sh-retry-after-banner"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="sh-retry-after-banner"]').text()).toContain('90 detik')
+
+    const sCalls = systemHealthService.getSummary.mock.calls.length
+    const tCalls = systemHealthService.getTrends.mock.calls.length
+    const eCalls = systemHealthService.getEvents.mock.calls.length
+
+    // Manual refresh, retry button, range change, tab switch, filter, and polling MUST all respect backoff
+    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
+    await wrapper.find('[data-testid="sh-retry-btn"]').trigger('click')
+    await wrapper.find('[data-testid="sh-range-7d"]').trigger('click')
+    await wrapper.find('[data-testid="sh-tab-kejadian"]').trigger('click')
+    await wrapper.find('[data-testid="sh-events-status-filter"]').setValue('OPEN')
+    vi.advanceTimersByTime(60_000)
+    await flushPromises()
+
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(sCalls)
+    expect(systemHealthService.getTrends).toHaveBeenCalledTimes(tCalls)
+    expect(systemHealthService.getEvents).toHaveBeenCalledTimes(eCalls)
+
+    // After full Retry-After window expires (30s more = 90s total), banner clears and manual refresh works
+    vi.advanceTimersByTime(31_000)
+    await nextTick()
+    expect(wrapper.find('[data-testid="sh-retry-after-banner"]').exists()).toBe(false)
+    await wrapper.find('[data-testid="sh-manual-refresh"]').trigger('click')
+    await flushPromises()
+    expect(systemHealthService.getSummary).toHaveBeenCalledTimes(sCalls + 1)
   })
 })
