@@ -99,3 +99,24 @@ Seluruh feature flag **wajib tetap `false` secara default** hingga review indepe
 - Keberadaan hash checksum atau string signature saja tidak dianggap terverifikasi (`checksumValid`/`hmacValid` memerlukan boolean eksplisit dari verifier berwenang).
 - Salinan NAS tidak otomatis dianggap lokasi fisik independen (`NOT_PROVEN` bila belum dikonfirmasi IT).
 - Probe lokal (`LOCAL_SAME_HOST`) tidak dianggap bukti akses eksternal pengguna (`UNKNOWN`).
+
+### Penguatan Koreksi Akhir PR-5 (Koreksi 01–09)
+- **Konfigurasi Env Opsional Probe Independen:** `SYSTEM_HEALTH_PROBE_URL`, `SYSTEM_HEALTH_PROBE_ALLOWED_URLS`, dan `SYSTEM_HEALTH_PROBE_PERSPECTIVE` (default `UNCONFIGURED`). Hanya nilai `EXTERNAL_INDEPENDENT` yang dapat melaporkan ketersediaan eksternal (`200` normal, `502`/`503`/`504`/timeout/koneksi gagal -> `CRITICAL`/`P1`, kedaluwarsa -> `STALE`, `LOCAL_SAME_HOST` -> `UNKNOWN`).
+- **Aktivasi Middleware & Collector Bersyarat Ganda:** `AppTelemetryCollector` hanya didaftarkan sebagai middleware NestJS dan `CompositeSystemHealthSourceProvider` hanya aktif apabila `SYSTEM_HEALTH_ENABLED=true` **dan** `SYSTEM_HEALTH_COLLECTOR_ENABLED=true`. Bila salah satu bernilai selain `true`, sistem tetap memakai `DefaultSystemHealthSourceProvider` (`UNKNOWN`).
+- **Pembacaan Respons Probe Berbatas:** Adapter probe memvalidasi header `Content-Length` dan membaca `ReadableStream` per chunk; stream langsung dibatalkan (`cancel()` + `abort()`) bila melebihi `maxResponseBytes`.
+- **Integritas Snapshot & Kualitas Data:** `FileSnapshotReader` menolak `sourceId` yang tidak cocok (`windows-host-collector` wajib untuk host reader), sequence mundur (`OUT_OF_ORDER`), serta payload berbeda dengan timestamp + sequence identik (`AMBIGUOUS_PAYLOAD` via SHA-256 kanonik). Saat pembacaan terbaru gagal, snapshot valid terakhir dan `measuredAtUtc` asli dipertahankan tetapi `meta.dataQuality.overall` langsung diturunkan (tidak `HEALTHY` tanpa peringatan).
+- **Pemisahan Counter vs Sampel Latensi:** Penghitung request bisnis/probe memakai bucket 1 detik akurat dalam jendela 60 detik (tidak terpotong oleh `maxSamples = 500`), sementara `latencySampleCount` dan `p95Sampled` menandakan apakah P95 dihitung dari sampel terbatas.
+- **Konsistensi Insiden & Isolasi Kegagalan:** Baik `InMemorySystemHealthHistoryStore` maupun `FileSystemHealthHistoryStore` mendukung `recordEvent()` memakai daftar fingerprint stabil dari `monitoring-findings.util.ts`, sehingga masalah `P1` dan `P2` simultan dicatat terpisah. Kegagalan penulisan tren (`HISTORY_TREND_WRITE_FAILED`) tidak melewati pencatatan insiden `P1`, dan `stop()`/`onModuleDestroy()` membatalkan probe aktif serta menolak penulisan terlambat.
+- **Pemisahan `RUNNING` vs `HEALTHY`:** Container `RUNNING` tanpa Docker healthcheck dilaporkan `UNKNOWN` pada `serviceDetails`; `coreServicesRunning` dan `coreServicesHealthy` dikirim terpisah secara *backward-compatible*.
+- **Parameter Opsional `scripts/collect-gms-host-snapshot.ps1`:** Mendukung pembacaan *read-only* terisolasi melalui `-StoragePath`, `-LocalBackupDir`, `-RestoreHistoryPath`, `-UploadEvidencePath`, `-ReleasePointerPath`, `-ReleaseManifestPath`, serta mode uji `-MockDockerJsonPath` dan `-FixturePath` (dibatasi `-MaxBackupManifests`, default `200`). Tidak membaca isi dump database, transaksi, `.env`, maupun aplikasi Pacific.
+
+### Matriks Status Implementasi vs Verifikasi
+| Area | Status Implementasi | Status Verifikasi Saat Ini |
+|---|---|---|
+| API PR-2 & Indicator Engine PR-1 | Selesai | Lulus unit/API test terisolasi & sanitasi |
+| Backup Modal PR-3 & Dashboard PR-4 | Selesai | Lulus Vitest/Vue Test Utils, Vite build, dan preview visual mock sintetis |
+| `app-telemetry` Middleware & Bucket Counter | Selesai | Lulus pengujian integrasi NestJS + Supertest (tanpa `recordRequest()` manual) |
+| `FileSnapshotReader`, `external-user-probe`, Failure Isolation | Selesai | Lulus simulasi mock HTTP/stream, korup/ambigu, shutdown abort, in-memory & file store |
+| `scripts/collect-gms-host-snapshot.ps1` | Selesai | Teruji AST + mock Docker JSON + fixture artefak lokal; **belum diuji pada host Windows/Docker aktual** |
+| Verifikasi HMAC/Checksum, Lokasi Fisik Independen, Restore Drill | Kontrak siap (`UNKNOWN`/`NOT_PROVEN` bila tanpa bukti) | Menunggu bukti verifier resmi & konfirmasi/persetujuan IT (RTO 30 menit masih usulan) |
+| Probe Eksternal Independen Aktual & Aktivasi Produksi | Nonaktif (semua flag `false`) | **Belum diaktifkan; produksi tetap NO-GO** |

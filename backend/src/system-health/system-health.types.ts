@@ -50,24 +50,62 @@ export interface SystemHealthReleaseInput {
   runningDigestMatch?: 'MATCH' | 'MISMATCH' | 'UNKNOWN';
 }
 
+export interface SystemHealthServiceDetailInput {
+  logicalId: string;
+  name: string;
+  state:
+    'RUNNING' | 'EXITED' | 'RESTARTING' | 'NOT_FOUND' | 'ERROR' | 'UNKNOWN';
+  health: 'HEALTHY' | 'UNHEALTHY' | 'STARTING' | 'NONE' | 'UNKNOWN';
+  status: HealthStatus;
+  exitCode: number | null;
+}
+
+export interface SystemHealthExternalProbeInput {
+  status: HealthStatus;
+  observerPerspective:
+    'EXTERNAL_INDEPENDENT' | 'LOCAL_SAME_HOST' | 'UNCONFIGURED';
+  measuredAt?: TimestampInput;
+  validUntil?: TimestampInput;
+  httpStatus: number | null;
+  latencyMs: number | null;
+  reason?: string | null;
+  failureCode?: string | null;
+}
+
+export interface SystemHealthStorageInput {
+  status: 'KNOWN' | 'UNKNOWN';
+  freePercent: number | null;
+  freeBytes: number | null;
+}
+
 export interface SystemHealthSnapshot {
   sources?: SourceFreshnessInput[];
   servicesStatus?: HealthStatus;
   coreServicesRunning?: number | null;
+  coreServicesHealthy?: number | null;
   coreServicesTotal?: number | null;
+  serviceDetails?: SystemHealthServiceDetailInput[];
   oneShotJobs?: Array<{
     logicalId: string;
     status: 'COMPLETED' | 'RUNNING' | 'FAILED' | 'UNKNOWN';
     exitCode: number | null;
     expectedOneShot: boolean;
   }>;
-  traffic?: TrafficLatencyInput | null;
+  traffic?:
+    | (TrafficLatencyInput & {
+        latencySampleCount?: number | null;
+        p95Sampled?: boolean;
+      })
+    | null;
   uploadReadinessEvidence?: {
     status: HealthStatus;
     writable: boolean | null;
     measuredAt?: TimestampInput;
     validUntil?: TimestampInput;
   } | null;
+  storage?: SystemHealthStorageInput | null;
+  externalProbe?: SystemHealthExternalProbeInput | null;
+  collectorErrors?: string[];
   maintenanceActive?: boolean;
   backup?: BackupMonitoringInput | null;
   backupInvalidRecordCount?: number;

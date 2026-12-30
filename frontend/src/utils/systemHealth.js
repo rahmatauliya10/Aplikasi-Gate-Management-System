@@ -238,6 +238,8 @@ export function normalizeSummaryPayload(raw) {
   const servicesDim = isPlainObject(dims.services) ? dims.services : null
   const backupDp = isPlainObject(dims.dataProtection) ? dims.dataProtection : null
   const releaseDim = isPlainObject(dims.releaseIdentity) ? dims.releaseIdentity : null
+  const externalProbeDim = isPlainObject(dims.externalProbe) ? dims.externalProbe : null
+  const storageDim = isPlainObject(dims.storage) ? dims.storage : null
   const sourceMeta = classifySourceState(meta.sourceState)
   const historyMeta = classifySourceState(meta.historyState)
   const requiredDimsPresent = Boolean(servicesDim && backupDp && releaseDim)
@@ -254,6 +256,7 @@ export function normalizeSummaryPayload(raw) {
 
   const servicesStatus = servicesDim ? sanitizeDisplayStatus(servicesDim.status) : 'UNKNOWN'
   const releaseStatus = releaseDim ? sanitizeDisplayStatus(releaseDim.status) : 'UNKNOWN'
+  const externalProbeStatus = externalProbeDim ? sanitizeDisplayStatus(externalProbeDim.status) : null
   const rawPriority = typeof data.priority === 'string' ? data.priority.trim().toUpperCase() : ''
   const migratorCritical = Array.isArray(servicesDim?.oneShotJobs)
     && servicesDim.oneShotJobs.some((job) => {
@@ -269,6 +272,7 @@ export function normalizeSummaryPayload(raw) {
     || topImpact?.priority?.code === 'P1'
     || backupView.overallCode === 'CRITICAL'
     || servicesStatus === 'CRITICAL'
+    || externalProbeStatus === 'CRITICAL'
     || migratorCritical
     || releaseStatus === 'CRITICAL'
 
@@ -314,6 +318,14 @@ export function normalizeSummaryPayload(raw) {
           : 'UNKNOWN'
       consistencyNote = backupView.overallReason || 'Bukti perlindungan data belum memenuhi syarat sehat.'
       overallReason = consistencyNote
+    } else if (externalProbeStatus && externalProbeStatus !== 'HEALTHY') {
+      effectiveOverall = externalProbeStatus === 'STALE'
+        ? 'STALE'
+        : externalProbeStatus === 'WARNING'
+          ? 'WARNING'
+          : 'UNKNOWN'
+      consistencyNote = sanitizeDisplayText(externalProbeDim?.reason, 'Bukti probe eksternal independen belum sehat.', 250)
+      overallReason = consistencyNote
     } else if (servicesStatus !== 'HEALTHY' || releaseStatus !== 'HEALTHY') {
       const nonHealthy = [servicesStatus, releaseStatus].filter((s) => s !== 'HEALTHY')
       if (nonHealthy.includes('WARNING') || nonHealthy.includes('ACTION_REQUIRED') || nonHealthy.includes('DEGRADED')) {
@@ -353,6 +365,24 @@ export function normalizeSummaryPayload(raw) {
       services: servicesDim,
       dataProtection: backupDp,
       backupView,
+      externalProbe: externalProbeDim
+        ? {
+            status: externalProbeStatus,
+            statusMeta: getStatusMeta(externalProbeStatus),
+            observerPerspective: sanitizeDisplayText(externalProbeDim.observerPerspective, 'UNCONFIGURED', 32),
+            httpStatus: isFiniteNonNeg(externalProbeDim.httpStatus) ? externalProbeDim.httpStatus : null,
+            latencyMs: isFiniteNonNeg(externalProbeDim.latencyMs) ? externalProbeDim.latencyMs : null,
+            measuredAtText: formatBackupTimestampWib(externalProbeDim.measuredAtUtc ?? null),
+            reason: sanitizeDisplayText(externalProbeDim.reason, 'Status probe eksternal belum diketahui.', 220),
+          }
+        : null,
+      storage: storageDim
+        ? {
+            status: storageDim.status === 'KNOWN' ? 'KNOWN' : 'UNKNOWN',
+            freePercent: isFiniteNonNeg(storageDim.freePercent) ? storageDim.freePercent : null,
+            freeBytes: isFiniteNonNeg(storageDim.freeBytes) ? storageDim.freeBytes : null,
+          }
+        : null,
       releaseIdentity: releaseDim,
     },
   }
@@ -387,18 +417,39 @@ export function buildServiceRows(servicesDim) {
   }
 
   const running = servicesDim.coreServicesRunning?.value
+  const healthy = servicesDim.coreServicesHealthy?.value
   const total = servicesDim.coreServicesRunning?.total
   const hasCoreCounts = isFiniteNonNeg(running) && isFiniteNonNeg(total) && total > 0
-  const coreSummaryText = hasCoreCounts ? `${running} dari ${total} layanan inti aktif` : 'Belum diketahui'
+  const hasHealthyCount = isFiniteNonNeg(healthy) && isFiniteNonNeg(total) && total > 0
+  const coreSummaryText = hasCoreCounts
+    ? hasHealthyCount
+      ? `${running} dari ${total} berjalan · ${healthy} terverifikasi sehat`
+      : `${running} dari ${total} layanan inti aktif`
+    : 'Belum diketahui'
   const servicesStatusMeta = getStatusMeta(servicesDim.status)
 
-  const coreRows = ['Backend', 'Frontend', 'PostgreSQL', 'Nginx'].map((name) => ({
-    name,
-    statusMeta: getStatusMeta('UNKNOWN'),
-    detail: hasCoreCounts
-      ? `Rincian per-layanan belum tersedia (agregat aktif: ${running}/${total}). Tidak membaca Docker langsung.`
-      : 'Detail layanan individual belum tersedia pada sumber monitoring.',
-  }))
+  const rawDetails = Array.isArray(servicesDim.serviceDetails) ? servicesDim.serviceDetails.filter(isPlainObject) : []
+  const coreRows = ['Backend', 'Frontend', 'PostgreSQL', 'Nginx'].map((name) => {
+    const match = rawDetails.find((d) => typeof d.name === 'string' && d.name.trim().toLowerCase() === name.toLowerCase())
+    if (match) {
+      const stateLabel = sanitizeDisplayText(match.state, 'UNKNOWN', 24)
+      const healthLabel = sanitizeDisplayText(match.health, 'UNKNOWN', 24)
+      return {
+        name,
+        statusMeta: getStatusMeta(match.status),
+        detail: healthLabel === 'NONE' && stateLabel === 'RUNNING'
+          ? 'Berjalan tanpa health check (belum terverifikasi sehat).'
+          : `Status container: ${stateLabel} · Health check: ${healthLabel}.`,
+      }
+    }
+    return {
+      name,
+      statusMeta: getStatusMeta('UNKNOWN'),
+      detail: hasCoreCounts
+        ? `Rincian per-layanan belum tersedia (agregat aktif: ${running}/${total}). Tidak membaca Docker langsung.`
+        : 'Detail layanan individual belum tersedia pada sumber monitoring.',
+    }
+  })
 
   const rawJobs = Array.isArray(servicesDim.oneShotJobs) ? servicesDim.oneShotJobs : []
   const migratorRows = rawJobs.filter(isPlainObject).map((job) => {
@@ -448,6 +499,9 @@ export function buildServiceRows(servicesDim) {
         : 'Belum diketahui',
     businessRequestCountText: isFiniteNonNeg(lat?.businessRequestCount) ? String(lat.businessRequestCount) : 'Belum diketahui',
     probeRequestCountText: isFiniteNonNeg(lat?.probeRequestCount) ? String(lat.probeRequestCount) : 'Belum diketahui',
+    sampleNote: lat?.p95Sampled === true && isFiniteNonNeg(lat?.latencySampleCount)
+      ? `P95 dihitung dari ${lat.latencySampleCount} sampel terbaru (memori terbatas).`
+      : null,
   }
 
   return {

@@ -12,9 +12,17 @@ export const DEFAULT_PROBE_MAX_AGE_MS = 180_000;
 export type ProbeObserverPerspective =
   'EXTERNAL_INDEPENDENT' | 'LOCAL_SAME_HOST' | 'UNCONFIGURED';
 
+export interface ProbeReadableStream {
+  getReader(): {
+    read(): Promise<{ done: boolean; value?: Uint8Array }>;
+    cancel(): Promise<void>;
+  };
+}
+
 export interface ProbeFetchResponse {
   ok: boolean;
   status: number;
+  body?: ProbeReadableStream | null;
   text(): Promise<string>;
   headers?: { get(name: string): string | null };
 }
@@ -41,6 +49,7 @@ export interface ExternalUserProbeResult {
   httpStatus: number | null;
   latencyMs: number | null;
   observerPerspective: ProbeObserverPerspective;
+  failureCode: string | null;
   reason: string;
 }
 
@@ -74,11 +83,70 @@ export function isAllowedProbeUrl(
 }
 
 /**
+ * Reads response bytes in a strictly bounded streaming loop.
+ * Immediately cancels stream & aborts request once maxBytes is exceeded (never buffers unbounded body).
+ */
+async function readResponseBounded(
+  response: ProbeFetchResponse,
+  maxBytes: number,
+  controller: AbortController,
+): Promise<number> {
+  const contentLenHeader = response.headers?.get('content-length');
+  if (contentLenHeader) {
+    const parsedLen = Number(contentLenHeader);
+    if (Number.isFinite(parsedLen) && parsedLen > maxBytes) {
+      controller.abort();
+      if (response.body?.getReader) {
+        try {
+          await response.body.getReader().cancel();
+        } catch {
+          // ignore cancel errors
+        }
+      }
+      throw new Error('PROBE_RESPONSE_TOO_LARGE');
+    }
+  }
+
+  if (response.body && typeof response.body.getReader === 'function') {
+    const reader = response.body.getReader();
+    let totalBytes = 0;
+    try {
+      while (true) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        const size = chunk.value ? chunk.value.byteLength : 0;
+        totalBytes += size;
+        if (totalBytes > maxBytes) {
+          controller.abort();
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore cancel errors
+          }
+          throw new Error('PROBE_RESPONSE_TOO_LARGE');
+        }
+      }
+      return totalBytes;
+    } finally {
+      // Nothing retained: never returns or logs raw response body.
+    }
+  }
+
+  // Fallback for minimal mock responses without ReadableStream
+  const text = await response.text();
+  const byteLen = Buffer.byteLength(text, 'utf8');
+  if (byteLen > maxBytes) {
+    throw new Error('PROBE_RESPONSE_TOO_LARGE');
+  }
+  return byteLen;
+}
+
+/**
  * Read-only availability probe from the user perspective.
  *
  * Security & honesty invariants:
- * - Strict URL allowlist, no credentials, no redirects, bounded timeout & response size.
- * - Zero login attempts or business transactions.
+ * - Strict URL allowlist, no credentials, no redirects, bounded timeout & streaming byte cap.
+ * - Never returns or logs raw response body.
  * - Local/same-host probes are NEVER reported as independent external availability evidence.
  */
 export class ExternalUserProbeCollector {
@@ -114,7 +182,9 @@ export class ExternalUserProbeCollector {
     this.clock = config.clock ?? (() => Date.now());
   }
 
-  async runProbe(): Promise<ExternalUserProbeResult> {
+  async runProbe(
+    externalSignal?: AbortSignal,
+  ): Promise<ExternalUserProbeResult> {
     const nowMs = this.clock();
     const nowIso = new Date(nowMs).toISOString();
 
@@ -131,6 +201,7 @@ export class ExternalUserProbeCollector {
         httpStatus: null,
         latencyMs: null,
         observerPerspective: this.observerPerspective,
+        failureCode: 'NOT_INDEPENDENT',
         reason:
           this.observerPerspective === 'LOCAL_SAME_HOST'
             ? 'Probe lokal tidak dianggap bukti akses eksternal pengguna independen.'
@@ -151,11 +222,22 @@ export class ExternalUserProbeCollector {
         httpStatus: null,
         latencyMs: null,
         observerPerspective: this.observerPerspective,
+        failureCode: 'TARGET_NOT_ALLOWED',
         reason: 'Target probe tidak tersedia atau tidak berada pada allowlist.',
       };
     }
 
     const controller = new AbortController();
+    const onExternalAbort = () => controller.abort();
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        controller.abort();
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, {
+          once: true,
+        });
+      }
+    }
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     const startMs = this.clock();
 
@@ -165,17 +247,8 @@ export class ExternalUserProbeCollector {
         signal: controller.signal,
         redirect: 'error',
       });
-      const contentLenHeader = response.headers?.get('content-length');
-      if (contentLenHeader) {
-        const parsedLen = Number(contentLenHeader);
-        if (Number.isFinite(parsedLen) && parsedLen > this.maxResponseBytes) {
-          throw new Error('PROBE_RESPONSE_TOO_LARGE');
-        }
-      }
-      const bodyText = await response.text();
-      if (Buffer.byteLength(bodyText, 'utf8') > this.maxResponseBytes) {
-        throw new Error('PROBE_RESPONSE_TOO_LARGE');
-      }
+
+      await readResponseBounded(response, this.maxResponseBytes, controller);
 
       const endMs = this.clock();
       const endIso = new Date(endMs).toISOString();
@@ -195,6 +268,7 @@ export class ExternalUserProbeCollector {
           httpStatus: response.status,
           latencyMs,
           observerPerspective: this.observerPerspective,
+          failureCode: null,
           reason: 'Endpoint publik merespons normal.',
         };
       }
@@ -211,36 +285,53 @@ export class ExternalUserProbeCollector {
         httpStatus: response.status,
         latencyMs,
         observerPerspective: this.observerPerspective,
+        failureCode: `HTTP_${response.status}`,
         reason: `Endpoint publik mengembalikan HTTP ${response.status}.`,
       };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : '';
+      const isCancelled = externalSignal?.aborted === true;
       const isAbort =
         controller.signal.aborted ||
         (err instanceof Error && err.name === 'AbortError');
       const isTooLarge = errMsg === 'PROBE_RESPONSE_TOO_LARGE';
       const endMs = this.clock();
       const endIso = new Date(endMs).toISOString();
+
       return {
         source: {
           sourceId: EXTERNAL_USER_PROBE_SOURCE_ID,
-          measuredAt: endIso,
+          measuredAt: isCancelled ? null : endIso,
           receivedAt: endIso,
-          validUntil: new Date(endMs + this.maxAgeMs).toISOString(),
+          validUntil: isCancelled
+            ? null
+            : new Date(endMs + this.maxAgeMs).toISOString(),
           maxAgeMs: this.maxAgeMs,
         },
-        status: isTooLarge ? 'UNKNOWN' : 'CRITICAL',
+        status: isTooLarge || isCancelled ? 'UNKNOWN' : 'CRITICAL',
         httpStatus: null,
         latencyMs: null,
         observerPerspective: this.observerPerspective,
+        failureCode: isTooLarge
+          ? 'RESPONSE_TOO_LARGE'
+          : isCancelled
+            ? 'ABORTED'
+            : isAbort
+              ? 'TIMEOUT'
+              : 'NETWORK_ERROR',
         reason: isTooLarge
           ? 'Respons probe melebihi batas ukuran aman.'
-          : isAbort
-            ? 'Probe eksternal melewati batas waktu.'
-            : 'Probe eksternal gagal menjangkau target.',
+          : isCancelled
+            ? 'Probe dibatalkan saat penghentian collector.'
+            : isAbort
+              ? 'Probe eksternal melewati batas waktu.'
+              : 'Probe eksternal gagal menjangkau target.',
       };
     } finally {
       clearTimeout(timer);
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort);
+      }
     }
   }
 }

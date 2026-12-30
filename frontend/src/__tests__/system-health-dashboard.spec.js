@@ -886,4 +886,40 @@ describe('SystemHealthDashboard.vue (PR-4 integration + Final Hardening)', () =>
     await flushPromises()
     expect(systemHealthService.getSummary).toHaveBeenCalledTimes(sCalls + 1)
   })
+
+  it('PR-5 Koreksi 01, 07, 08: surfaces externalProbe CRITICAL, per-service RUNNING vs HEALTHY, and sampled P95 note', () => {
+    const extCrit = makeHealthySummaryResponse({
+      data: {
+        overallStatus: 'HEALTHY',
+        dimensions: {
+          externalProbe: {
+            status: 'CRITICAL',
+            observerPerspective: 'EXTERNAL_INDEPENDENT',
+            httpStatus: 503,
+            latencyMs: 25,
+            measuredAtUtc: '2026-12-29T12:19:00.000Z',
+            reason: 'Endpoint publik mengembalikan HTTP 503.',
+          },
+        },
+      },
+    })
+    expect(normalizeSummaryPayload(extCrit).value.overallStatus).toBe('CRITICAL')
+
+    const rows = buildServiceRows({
+      status: 'UNKNOWN',
+      coreServicesRunning: { value: 4, total: 4 },
+      coreServicesHealthy: { value: 3, total: 4 },
+      serviceDetails: [
+        { logicalId: 'gate-system-backend', name: 'Backend', state: 'RUNNING', health: 'HEALTHY', status: 'HEALTHY', exitCode: 0 },
+        { logicalId: 'gate-system-frontend', name: 'Frontend', state: 'RUNNING', health: 'NONE', status: 'UNKNOWN', exitCode: 0 },
+      ],
+      apiLatencyP95: { value: 120, trafficState: 'ACTIVE', businessRequestCount: 600, probeRequestCount: 10, latencySampleCount: 500, p95Sampled: true },
+    })
+    expect(rows.coreSummaryText).toContain('4 dari 4 berjalan')
+    expect(rows.coreSummaryText).toContain('3 terverifikasi sehat')
+    expect(rows.coreRows[0].statusMeta.code).toBe('HEALTHY')
+    expect(rows.coreRows[1].statusMeta.code).toBe('UNKNOWN')
+    expect(rows.coreRows[1].detail).toContain('tanpa health check')
+    expect(rows.latency.sampleNote).toContain('500 sampel')
+  })
 })

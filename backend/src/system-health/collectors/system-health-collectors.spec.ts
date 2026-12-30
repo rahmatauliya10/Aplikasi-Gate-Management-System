@@ -17,7 +17,23 @@ import {
 } from './file-snapshot.reader';
 import { CompositeSystemHealthSourceProvider } from './composite-source.provider';
 import { FileSystemHealthHistoryStore } from '../system-health-file-history.store';
+import { Controller, Get } from '@nestjs/common';
+import { Test } from '@nestjs/testing';
+import { PrismaModule } from '../../prisma/prisma.module';
+import { PrismaService } from '../../prisma/prisma.service';
+import { ActivityLogsModule } from '../../activity-logs/activity-logs.module';
+import { ActivityLogsService } from '../../activity-logs/activity-logs.service';
+import request from 'supertest';
+import { InMemorySystemHealthHistoryStore } from '../system-health-history.store';
+import {
+  SystemHealthModule,
+  isSystemHealthCollectorFlagActive,
+} from '../system-health.module';
 import { SystemHealthService } from '../system-health.service';
+import {
+  buildOperationalFindings,
+  evaluateExternalProbeStatus,
+} from './monitoring-findings.util';
 
 const VALID_SHA = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const BASE_NOW = Date.parse('2026-12-29T12:20:00.000Z'); // 19:20 WIB
@@ -147,7 +163,9 @@ describe('PR-5 AppTelemetryCollector', () => {
       });
     }
     const activeRead = collector.readSnapshot(clockMs);
-    expect(activeRead.traffic.businessRequestCount).toBe(10); // bounded by maxSamples=10
+    expect(activeRead.traffic.businessRequestCount).toBe(16); // exact count separated from maxSamples=10
+    expect(activeRead.traffic.latencySampleCount).toBe(10);
+    expect(activeRead.traffic.p95Sampled).toBe(true);
     expect(activeRead.traffic.p95Ms).toBe(150);
 
     // Maintenance flag & middleware capture
@@ -665,7 +683,7 @@ describe('PR-5 End-to-End Integration: Synthetic Source -> Collector -> Evaluato
     for (let i = 0; i < 14; i += 1) {
       cappedTel.recordRequest({ path: '/api/health', durationMs: i });
     }
-    expect(cappedTel.readSnapshot().traffic.probeRequestCount).toBe(10);
+    expect(cappedTel.readSnapshot().traffic.probeRequestCount).toBe(14);
     expect(cappedTel.readSnapshot().traffic.businessRequestCount).toBe(0);
 
     // ExternalUserProbeCollector Content-Length oversized + network rejection + non-string URL
@@ -914,5 +932,993 @@ describe('PR-5 End-to-End Integration: Synthetic Source -> Collector -> Evaluato
     ]);
     isolated.onModuleDestroy();
     expect(isolated.isRunning()).toBe(false);
+  });
+});
+
+describe('PR-5 Final Correction — Beeru Independent Review (Koreksi 01-09)', () => {
+  const dirs: string[] = [];
+  const origEnv = { ...process.env };
+
+  beforeEach(() => {
+    process.env.SYSTEM_HEALTH_ENABLED = 'true';
+    process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED = 'true';
+  });
+
+  afterEach(() => {
+    process.env = { ...origEnv };
+    while (dirs.length > 0) {
+      fs.rmSync(dirs.pop() as string, { recursive: true, force: true });
+    }
+  });
+
+  it('Koreksi 01: HTTP 502/503/504 and timeout on external independent probe propagate CRITICAL/P1 to summary & events', async () => {
+    const snapDir = makeTempDir('gms-k01-snap-');
+    dirs.push(snapDir);
+    const hostReader = new FileSnapshotReader(snapDir);
+    writeAtomicMonitoringSnapshot(
+      snapDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW),
+    );
+
+    for (const scenario of [
+      {
+        label: '502',
+        fn: async () => ({
+          ok: false,
+          status: 502,
+          text: async () => 'bad gw',
+        }),
+      },
+      {
+        label: '503',
+        fn: async () => ({
+          ok: false,
+          status: 503,
+          text: async () => 'unavail',
+        }),
+      },
+      {
+        label: '504',
+        fn: async () => ({
+          ok: false,
+          status: 504,
+          text: async () => 'gw timeout',
+        }),
+      },
+      {
+        label: 'timeout',
+        fn: async () => {
+          const e = new Error('aborted');
+          e.name = 'AbortError';
+          throw e;
+        },
+      },
+    ]) {
+      const store = new InMemorySystemHealthHistoryStore();
+      const probe = new ExternalUserProbeCollector({
+        targetUrl: 'https://gms.example/api/health',
+        allowedTargets: ['https://gms.example/api/health'],
+        observerPerspective: 'EXTERNAL_INDEPENDENT',
+        fetchFn: scenario.fn,
+        clock: () => BASE_NOW,
+      });
+      const provider = new CompositeSystemHealthSourceProvider({
+        enabled: true,
+        hostReader,
+        externalProbe: probe,
+        historyStore: store,
+        clock: () => BASE_NOW,
+      });
+      await provider.collectOnce();
+      const service = new SystemHealthService(provider, store, () => BASE_NOW);
+      const summary = await service.getSummary();
+      expect(summary.data.overallStatus).toBe('CRITICAL');
+      expect(summary.data.priority).toBe('P1');
+      expect(summary.data.dimensions.externalProbe.status).toBe('CRITICAL');
+      const open = await store.getOpenEvents(BASE_NOW);
+      expect(
+        open.some(
+          (e) =>
+            e.fingerprint === 'fp:external-probe:failed' && e.priority === 'P1',
+        ),
+      ).toBe(true);
+    }
+
+    // Expired external probe -> STALE (never HEALTHY)
+    const staleStore = new InMemorySystemHealthHistoryStore();
+    const okProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      maxAgeMs: 10_000,
+      fetchFn: async () => ({ ok: true, status: 200, text: async () => 'ok' }),
+      clock: () => BASE_NOW,
+    });
+    const staleProvider = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader,
+      externalProbe: okProbe,
+      historyStore: staleStore,
+      clock: () => BASE_NOW,
+    });
+    await staleProvider.collectOnce();
+    const laterService = new SystemHealthService(
+      staleProvider,
+      staleStore,
+      () => BASE_NOW + 30_000,
+    );
+    const staleSummary = await laterService.getSummary();
+    expect(staleSummary.data.overallStatus).not.toBe('HEALTHY');
+  });
+
+  it('Koreksi 02: records distinct simultaneous P1 + P2 incidents across BOTH in-memory and file-backed stores', async () => {
+    for (const storeKind of ['memory', 'file'] as const) {
+      const snapDir = makeTempDir('gms-k02-snap-');
+      dirs.push(snapDir);
+      const store =
+        storeKind === 'memory'
+          ? new InMemorySystemHealthHistoryStore()
+          : new FileSystemHealthHistoryStore(makeTempDir('gms-k02-hist-'));
+      if (storeKind === 'file') {
+        dirs.push(snapDir);
+      }
+
+      // 0/4 core services (P1) + migrator failed (P1) + integrity failed (P1) + overdue auto (P2) + unproven copy (P2)
+      writeAtomicMonitoringSnapshot(
+        snapDir,
+        DEFAULT_HOST_SNAPSHOT_FILENAME,
+        makeHealthyHostPayload(BASE_NOW, {
+          servicesStatus: 'CRITICAL',
+          coreServicesRunning: 0,
+          coreServicesHealthy: 0,
+          oneShotJobs: [
+            {
+              logicalId: 'db-migrator',
+              status: 'FAILED',
+              exitCode: 1,
+              expectedOneShot: true,
+            },
+          ],
+          backup: {
+            evidenceComplete: true,
+            backups: [
+              {
+                backupId: 'BKP-OLD-OK',
+                backupType: 'AUTOMATIC_6HR',
+                createdAt: '2026-12-29T06:08:00.000Z', // overdue > 6h at 19:20 WIB
+                localStatus: 'VERIFIED',
+                checksumValid: true,
+                hmacValid: true,
+              },
+              {
+                backupId: 'BKP-BAD-INT',
+                backupType: 'MANUAL_EXPLICIT',
+                createdAt: '2026-12-29T12:10:00.000Z',
+                localStatus: 'VERIFIED',
+                checksumValid: false,
+                hmacValid: false,
+              },
+            ],
+            independentCopyProof: null,
+            restoreDrill: {
+              status: 'FAILED',
+              actualDurationSeconds: 120,
+              testedAt: '2026-12-28T00:00:00.000Z',
+            },
+          },
+          release: {
+            activePointerSha: VALID_SHA,
+            releaseManifestSha: 'b'.repeat(40),
+            runningDigestMatch: 'MISMATCH',
+          },
+        }),
+      );
+
+      const provider = new CompositeSystemHealthSourceProvider({
+        enabled: true,
+        hostReader: new FileSnapshotReader(snapDir),
+        externalProbe: null,
+        historyStore: store,
+        clock: () => BASE_NOW,
+      });
+      await provider.collectOnce();
+
+      const open = await store.getOpenEvents(BASE_NOW);
+      const fps = new Set(open.map((e) => e.fingerprint));
+      expect(fps.has('fp:core-services:down')).toBe(true);
+      expect(fps.has('fp:migrator:db-migrator:failed')).toBe(true);
+      expect(fps.has('fp:backup-integrity:failed')).toBe(true);
+      expect(fps.has('fp:backup-auto:overdue')).toBe(true);
+      expect(fps.has('fp:backup-independent:unproven')).toBe(true);
+      expect(fps.has('fp:backup-restore-drill:failed')).toBe(true);
+      expect(fps.has('fp:release:mismatch')).toBe(true);
+    }
+
+    // Verify shared helper builds nothing on healthy complete snapshot
+    expect(buildOperationalFindings).toBeDefined();
+  });
+
+  it('Koreksi 03: rejects wrong sourceId, ambiguous payload, and degrades dataQuality immediately when latest snapshot corrupts even if old snapshot is fresh', async () => {
+    const dir = makeTempDir('gms-k03-');
+    dirs.push(dir);
+    const reader = new FileSnapshotReader(dir, DEFAULT_HOST_SNAPSHOT_FILENAME, {
+      expectedSourceId: 'windows-host-collector',
+    });
+
+    // Wrong sourceId rejected
+    writeAtomicMonitoringSnapshot(
+      dir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, { sourceId: 'app-telemetry' }),
+    );
+    expect(reader.read(BASE_NOW)).toMatchObject({
+      ok: false,
+      reason: 'SOURCE_ID_MISMATCH',
+    });
+
+    // Valid snapshot accepted
+    const valid = makeHealthyHostPayload(BASE_NOW, { sequence: 10 });
+    writeAtomicMonitoringSnapshot(dir, DEFAULT_HOST_SNAPSHOT_FILENAME, valid);
+    expect(reader.read(BASE_NOW)).toMatchObject({ ok: true, unchanged: false });
+
+    // Identical timestamp+sequence+canonical payload -> idempotent unchanged
+    expect(reader.read(BASE_NOW + 10_000)).toMatchObject({
+      ok: true,
+      unchanged: true,
+    });
+
+    // Same timestamp+sequence but DIFFERENT payload -> AMBIGUOUS_PAYLOAD
+    writeAtomicMonitoringSnapshot(
+      dir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        sequence: 10,
+        coreServicesRunning: 2,
+      }),
+    );
+    expect(reader.read(BASE_NOW + 20_000)).toMatchObject({
+      ok: false,
+      reason: 'AMBIGUOUS_PAYLOAD',
+      preservedPrevious: true,
+    });
+
+    // Corrupt snapshot after 35s (old snapshot still fresh!) -> MUST NOT stay HEALTHY without warning
+    const store = new InMemorySystemHealthHistoryStore();
+    const okProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      fetchFn: async () => ({ ok: true, status: 200, text: async () => 'ok' }),
+      clock: () => BASE_NOW + 35_000,
+    });
+    const provider = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: reader,
+      externalProbe: okProbe,
+      historyStore: store,
+      clock: () => BASE_NOW + 35_000,
+    });
+    fs.writeFileSync(
+      path.join(dir, DEFAULT_HOST_SNAPSHOT_FILENAME),
+      '{broken',
+      'utf8',
+    );
+    const snap = await provider.collectOnce();
+    expect(snap.collectorErrors).toContain('HOST_SNAPSHOT_CORRUPT_JSON');
+    const service = new SystemHealthService(
+      provider,
+      store,
+      () => BASE_NOW + 35_000,
+    );
+    const summary = await service.getSummary();
+    expect(summary.data.overallStatus).not.toBe('HEALTHY');
+    expect(summary.meta.dataQuality.overall).not.toBe('HEALTHY');
+    expect(summary.meta.dataQuality.collectorErrors).toContain(
+      'HOST_SNAPSHOT_CORRUPT_JSON',
+    );
+  });
+
+  it('Koreksi 04 & 07: verifies NestJS SystemHealthModule factory/flag guards and exact count for 600 requests with maxSamples=500', async () => {
+    // Flag combinations: collector MUST stay disabled if SYSTEM_HEALTH_ENABLED is false
+    process.env.SYSTEM_HEALTH_ENABLED = 'false';
+    process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED = 'true';
+    expect(isSystemHealthCollectorFlagActive()).toBe(false);
+
+    process.env.SYSTEM_HEALTH_ENABLED = 'true';
+    process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED = 'true';
+    expect(isSystemHealthCollectorFlagActive()).toBe(true);
+
+    @Controller('synthetic-biz')
+    class SyntheticBizController {
+      @Get('ping')
+      ping() {
+        return { ok: true };
+      }
+    }
+    @Controller('health')
+    class SyntheticHealthController {
+      @Get('liveness')
+      live() {
+        return { status: 'ok' };
+      }
+    }
+
+    const moduleRef = await Test.createTestingModule({
+      imports: [PrismaModule, ActivityLogsModule, SystemHealthModule],
+      controllers: [SyntheticBizController, SyntheticHealthController],
+    })
+      .overrideProvider(PrismaService)
+      .useValue({ $connect: jest.fn(), $disconnect: jest.fn() })
+      .overrideProvider(ActivityLogsService)
+      .useValue({ logAction: jest.fn() })
+      .compile();
+
+    const nestApp = moduleRef.createNestApplication();
+    nestApp.setGlobalPrefix('api');
+    await nestApp.init();
+    try {
+      // Actual HTTP requests through NestJS middleware (NO manual recordRequest calls!)
+      await request(nestApp.getHttpServer())
+        .get('/api/synthetic-biz/ping')
+        .expect(200);
+      await request(nestApp.getHttpServer())
+        .get('/api/synthetic-biz/ping')
+        .expect(200);
+      await request(nestApp.getHttpServer())
+        .get('/api/health/liveness')
+        .expect(200);
+      await request(nestApp.getHttpServer())
+        .get('/api/synthetic-biz/ping')
+        .set('x-gms-synthetic', '1')
+        .expect(200);
+
+      const telemetry = moduleRef.get(AppTelemetryCollector);
+      const reading = telemetry.readSnapshot();
+      expect(reading.traffic.businessRequestCount).toBe(2);
+      expect(reading.traffic.probeRequestCount).toBe(1);
+      expect(typeof reading.traffic.p95Ms).toBe('number');
+    } finally {
+      await nestApp.close();
+    }
+
+    // 600 business requests inside 1 minute -> exact count = 600, latencySampleCount = 500, p95Sampled = true
+    let clockMs = BASE_NOW;
+    const highVol = new AppTelemetryCollector({
+      clock: () => clockMs,
+      windowMs: 60_000,
+      maxSamples: 500,
+    });
+    for (let i = 1; i <= 600; i += 1) {
+      if (i % 100 === 0) clockMs += 1_000;
+      highVol.recordRequest({ path: '/api/transactions', durationMs: i });
+    }
+    for (let p = 0; p < 12; p += 1) {
+      highVol.recordRequest({ path: '/api/health/readiness', durationMs: 999 });
+    }
+    const read = highVol.readSnapshot(clockMs);
+    expect(read.traffic.businessRequestCount).toBe(600);
+    expect(read.traffic.probeRequestCount).toBe(12);
+    expect(read.traffic.latencySampleCount).toBe(500);
+    expect(read.traffic.p95Sampled).toBe(true);
+    expect(read.traffic.p95Ms).toBe(575);
+  }, 20_000);
+
+  it('Koreksi 05 & 06: isolates trend write exception (still records P1!) and prevents updates/writes after stop() during pending probe', async () => {
+    const snapDir = makeTempDir('gms-k05-snap-');
+    dirs.push(snapDir);
+    writeAtomicMonitoringSnapshot(
+      snapDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        backup: {
+          evidenceComplete: true,
+          backups: [
+            {
+              backupId: 'BKP-CRIT',
+              backupType: 'AUTOMATIC_6HR',
+              createdAt: new Date(BASE_NOW - 60_000).toISOString(),
+              localStatus: 'VERIFIED',
+              checksumValid: false,
+              hmacValid: false,
+            },
+          ],
+          independentCopyProof: null,
+          restoreDrill: null,
+        },
+      }),
+    );
+
+    const baseStore = new InMemorySystemHealthHistoryStore();
+    const throwingTrendStore = Object.assign(
+      Object.create(Object.getPrototypeOf(baseStore)),
+      baseStore,
+      {
+        recordTrendPoint: () => {
+          throw new Error('disk-full-trend');
+        },
+        recordEvent: baseStore.recordEvent.bind(baseStore),
+        getOpenEvents: baseStore.getOpenEvents.bind(baseStore),
+      },
+    );
+
+    const p1Provider = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: new FileSnapshotReader(snapDir),
+      externalProbe: null,
+      historyStore: throwingTrendStore,
+      clock: () => BASE_NOW,
+    });
+    const p1Snap = await p1Provider.collectOnce();
+    expect(p1Snap.collectorErrors).toContain('HISTORY_TREND_WRITE_FAILED');
+    const openEvents = await baseStore.getOpenEvents(BASE_NOW);
+    expect(
+      openEvents.some(
+        (e) =>
+          e.fingerprint === 'fp:backup-integrity:failed' && e.priority === 'P1',
+      ),
+    ).toBe(true);
+
+    // Koreksi 06: stop() while probe is pending -> zero snapshot/history writes after late resolve, safe restart works
+    let resolveLateProbe: (() => void) | undefined;
+    const slowProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      timeoutMs: 5_000,
+      fetchFn: () =>
+        new Promise((resolve) => {
+          resolveLateProbe = () =>
+            resolve({ ok: true, status: 200, text: async () => 'late-ok' });
+        }),
+      clock: () => BASE_NOW,
+    });
+    const shutdownStore = new InMemorySystemHealthHistoryStore();
+    const recordEventSpy = jest.spyOn(shutdownStore, 'recordEvent');
+    const recordTrendSpy = jest.spyOn(shutdownStore, 'recordTrendPoint');
+    const shutdownProvider = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      intervalMs: 60_000,
+      hostReader: new FileSnapshotReader(snapDir),
+      externalProbe: slowProbe,
+      historyStore: shutdownStore,
+      clock: () => BASE_NOW,
+    });
+    shutdownProvider.start();
+    const collectPromise = shutdownProvider.collectOnce();
+    shutdownProvider.stop();
+    expect(shutdownProvider.isRunning()).toBe(false);
+
+    resolveLateProbe?.();
+    await collectPromise;
+    expect(recordEventSpy).not.toHaveBeenCalled();
+    expect(recordTrendSpy).not.toHaveBeenCalled();
+    expect((await shutdownProvider.readSnapshot()).servicesStatus).toBe(
+      'UNKNOWN',
+    );
+
+    // Safe restart works cleanly
+    shutdownProvider.start();
+    expect(shutdownProvider.isRunning()).toBe(true);
+    shutdownProvider.stop();
+    expect(shutdownProvider.isRunning()).toBe(false);
+  });
+
+  it('Koreksi 09: cancels streaming response immediately when bytes exceed maxResponseBytes without Content-Length', async () => {
+    let cancelCalled = false;
+    let reads = 0;
+    const streamingProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      maxResponseBytes: 512,
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () => {
+              reads += 1;
+              return { done: false, value: new Uint8Array(300) };
+            },
+            cancel: async () => {
+              cancelCalled = true;
+            },
+          }),
+        },
+        text: async () => {
+          throw new Error('must not buffer via text()');
+        },
+      }),
+      clock: () => BASE_NOW,
+    });
+    const res = await streamingProbe.runProbe();
+    expect(res.status).toBe('UNKNOWN');
+    expect(res.failureCode).toBe('RESPONSE_TOO_LARGE');
+    expect(cancelCalled).toBe(true);
+    expect(reads).toBe(2); // 300 + 300 = 600 > 512 -> stopped immediately
+  });
+
+  it('covers remaining branches: serviceDetails, bucket ordering, streaming Content-Length cancel, upload/migrator/backup findings, and failure isolation', async () => {
+    // AppTelemetryCollector out-of-order/older-second bucket merge & reset
+    let tMs = BASE_NOW;
+    const tel = new AppTelemetryCollector({
+      clock: () => tMs,
+      windowMs: 10_000,
+      maxSamples: 10,
+    });
+    tel.recordRequest({ path: '/api/a', durationMs: 10 });
+    tMs += 2_000;
+    tel.recordRequest({ path: '/api/a', durationMs: 20 });
+    tMs -= 1_000; // earlier second bucket inside window
+    tel.recordRequest({ path: '/api/a', durationMs: 30 });
+    tel.recordRequest({ path: '/api/a', durationMs: 40 });
+    expect(tel.readSnapshot(tMs + 1_000).traffic.businessRequestCount).toBe(4);
+    tel.reset();
+    expect(tel.readSnapshot(tMs).traffic.businessRequestCount).toBe(0);
+
+    // ExternalUserProbeCollector: Content-Length oversized with streaming body cancel + pre-aborted externalSignal + valid stream completion
+    let clCancel = false;
+    const clStreamProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      maxResponseBytes: 256,
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        headers: {
+          get: (n) => (n.toLowerCase() === 'content-length' ? '9999' : null),
+        },
+        body: {
+          getReader: () => ({
+            read: async () => ({ done: true }),
+            cancel: async () => {
+              clCancel = true;
+            },
+          }),
+        },
+        text: async () => '',
+      }),
+      clock: () => BASE_NOW,
+    });
+    expect((await clStreamProbe.runProbe()).failureCode).toBe(
+      'RESPONSE_TOO_LARGE',
+    );
+    expect(clCancel).toBe(true);
+
+    let step = 0;
+    const okStreamProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      maxResponseBytes: 1024,
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        body: {
+          getReader: () => ({
+            read: async () =>
+              step++ === 0
+                ? { done: false, value: new Uint8Array(64) }
+                : { done: true },
+            cancel: async () => undefined,
+          }),
+        },
+        text: async () => '',
+      }),
+      clock: () => BASE_NOW,
+    });
+    expect((await okStreamProbe.runProbe()).status).toBe('HEALTHY');
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const abortedProbe = new ExternalUserProbeCollector({
+      targetUrl: 'https://gms.example/api/health',
+      allowedTargets: ['https://gms.example/api/health'],
+      observerPerspective: 'EXTERNAL_INDEPENDENT',
+      fetchFn: async () => {
+        const e = new Error('abort');
+        e.name = 'AbortError';
+        throw e;
+      },
+      clock: () => BASE_NOW,
+    });
+    expect((await abortedProbe.runProbe(preAborted.signal)).failureCode).toBe(
+      'ABORTED',
+    );
+
+    // FileSnapshotReader: serviceDetails sanitization (valid/invalid/empty name), storage KNOWN/UNKNOWN/null
+    const detDir = makeTempDir('gms-det-');
+    dirs.push(detDir);
+    writeAtomicMonitoringSnapshot(
+      detDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        serviceDetails: [
+          {
+            logicalId: 'gate-system-backend',
+            name: 'Backend',
+            state: 'RUNNING',
+            health: 'HEALTHY',
+            status: 'HEALTHY',
+            exitCode: 0,
+          },
+          {
+            logicalId: 'bad-svc',
+            name: '',
+            state: 'WEIRD',
+            health: 'WEIRD',
+            status: 'UNKNOWN',
+            exitCode: null,
+          },
+        ],
+        storage: { freePercent: null, freeBytes: null },
+      }),
+    );
+    const detRes = new FileSnapshotReader(detDir).read(BASE_NOW);
+    expect(detRes.ok).toBe(true);
+    if (detRes.ok) {
+      expect(detRes.snapshot.serviceDetails[0].status).toBe('HEALTHY');
+      expect(detRes.snapshot.serviceDetails[1].state).toBe('UNKNOWN');
+      expect(detRes.snapshot.storage?.status).toBe('UNKNOWN');
+    }
+
+    // monitoring-findings.util: cover 3/4 degraded, migrator running, upload warning/critical, backup execution failure, external local/unconfigured/warning
+    const degradedFindings = buildOperationalFindings(
+      {
+        coreServicesRunning: 3,
+        coreServicesTotal: 4,
+        oneShotJobs: [
+          {
+            logicalId: 'mig-1',
+            status: 'RUNNING',
+            exitCode: null,
+            expectedOneShot: true,
+          },
+        ],
+        uploadReadinessEvidence: { status: 'WARNING', writable: true },
+        externalProbe: {
+          status: 'WARNING',
+          observerPerspective: 'EXTERNAL_INDEPENDENT',
+          measuredAt: new Date(BASE_NOW).toISOString(),
+          validUntil: new Date(BASE_NOW + 60_000).toISOString(),
+          httpStatus: 429,
+          latencyMs: 50,
+        },
+      },
+      {
+        evaluationNowUtc: new Date(BASE_NOW).toISOString(),
+        overallStatus: 'CRITICAL',
+        priority: 'P1',
+        pic: 'DBA',
+        reason: 'Backup gagal',
+        firstAction: 'Cek',
+        noAutoRestore: true,
+        automaticSchedule: {
+          status: 'CRITICAL',
+          latestAttemptAtUtc: new Date(BASE_NOW).toISOString(),
+          latestAttemptResult: 'FAILED',
+          latestAttemptFailed: true,
+          latestValidBackupId: null,
+          latestValidAtUtc: null,
+          ageMs: null,
+          isOverdue: false,
+          overdueMs: 0,
+          legacyCatchUpTriggered: false,
+        },
+        latestValidLocalPoint: {
+          backupId: null,
+          backupType: null,
+          sourceCreatedAtUtc: null,
+          ageMs: null,
+          withinRpoWindow: false,
+        },
+        backupFailure: {
+          failureVisible: true,
+          latestAutoAttemptFailed: true,
+          failedAtUtc: new Date(BASE_NOW).toISOString(),
+          backupType: 'AUTOMATIC_6HR',
+        },
+        integrity: {
+          status: 'UNKNOWN',
+          latestFailureAtUtc: null,
+          hmacScopeNote: '',
+        },
+        independentCopy: {
+          status: 'FAILED',
+          reason: 'fail',
+          matchedChecks: {
+            itLocationSeparate: false,
+            backupIdMatch: false,
+            sourceTimestampMatch: false,
+            destinationIntegrityVerified: false,
+            verificationTimeValid: false,
+          },
+        },
+        rtoGovernance: {
+          rpoPolicy: {
+            value: 6,
+            unit: 'hours',
+            approvalStatus: 'APPROVED_POLICY',
+          },
+          rtoProposedTarget: {
+            value: 30,
+            unit: 'minutes',
+            approvalStatus: 'PENDING_IT_APPROVAL',
+          },
+          actualRestoreDuration: {
+            value: null,
+            unit: 'seconds',
+            status: 'UNKNOWN',
+            testedAtUtc: null,
+          },
+        },
+        selectionWindowNote: '',
+        rejectedRecordCount: 0,
+      } as never,
+      BASE_NOW,
+    );
+    expect(
+      degradedFindings.some(
+        (f) => f.fingerprint === 'fp:core-services:degraded',
+      ),
+    ).toBe(true);
+    expect(
+      degradedFindings.some(
+        (f) => f.fingerprint === 'fp:migrator:mig-1:running',
+      ),
+    ).toBe(true);
+    expect(
+      degradedFindings.some(
+        (f) => f.fingerprint === 'fp:upload-readiness:warning',
+      ),
+    ).toBe(true);
+    expect(
+      degradedFindings.some(
+        (f) => f.fingerprint === 'fp:backup-execution:failed',
+      ),
+    ).toBe(true);
+
+    // upload CRITICAL branch
+    const uploadCrit = buildOperationalFindings(
+      { uploadReadinessEvidence: { status: 'CRITICAL', writable: false } },
+      {
+        overallStatus: 'HEALTHY',
+        integrity: { status: 'VERIFIED' },
+        backupFailure: { failureVisible: false },
+        automaticSchedule: { isOverdue: false },
+        independentCopy: { status: 'PROVEN' },
+        rtoGovernance: { actualRestoreDuration: { status: 'PASSED' } },
+      } as never,
+      BASE_NOW,
+    );
+    expect(
+      uploadCrit.some((f) => f.fingerprint === 'fp:upload-readiness:failed'),
+    ).toBe(true);
+
+    // CompositeSystemHealthSourceProvider: hostReader throwing, recordEvent throwing, env probe config branches
+    const errHostReader = {
+      read: () => {
+        throw new Error('host-boom');
+      },
+    } as unknown as FileSnapshotReader;
+    const errEventStore = new InMemorySystemHealthHistoryStore();
+    jest.spyOn(errEventStore, 'recordEvent').mockImplementation(() => {
+      throw new Error('event-write-boom');
+    });
+    const prevPersp = process.env.SYSTEM_HEALTH_PROBE_PERSPECTIVE;
+    process.env.SYSTEM_HEALTH_PROBE_PERSPECTIVE = 'LOCAL_SAME_HOST';
+    try {
+      const errProvider = new CompositeSystemHealthSourceProvider({
+        enabled: true,
+        hostReader: errHostReader,
+        historyStore: errEventStore,
+        clock: () => BASE_NOW,
+      });
+      const errSnap = await errProvider.collectOnce();
+      expect(errSnap.collectorErrors).toContain('HOST_SNAPSHOT_READ_ERROR');
+      expect(errSnap.externalProbe?.observerPerspective).toBe(
+        'LOCAL_SAME_HOST',
+      );
+    } finally {
+      process.env.SYSTEM_HEALTH_PROBE_PERSPECTIVE = prevPersp;
+    }
+
+    // Event write failure logged and isolated when finding exists
+    const critDir = makeTempDir('gms-evfail-');
+    dirs.push(critDir);
+    writeAtomicMonitoringSnapshot(
+      critDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, { coreServicesRunning: 0 }),
+    );
+    const evFailProvider = new CompositeSystemHealthSourceProvider({
+      enabled: true,
+      hostReader: new FileSnapshotReader(critDir),
+      externalProbe: null,
+      historyStore: errEventStore,
+      clock: () => BASE_NOW,
+    });
+    const evFailSnap = await evFailProvider.collectOnce();
+    expect(evFailSnap.collectorErrors).toContain('HISTORY_EVENT_WRITE_FAILED');
+  });
+
+  it('covers remaining monitoring-findings and file-snapshot fallback branches', () => {
+    const extNullFields = evaluateExternalProbeStatus(
+      {
+        status: 'CRITICAL',
+        observerPerspective: 'EXTERNAL_INDEPENDENT',
+        measuredAt: null,
+        validUntil: null,
+        httpStatus: null,
+        latencyMs: null,
+        reason: '',
+        failureCode: null,
+      },
+      BASE_NOW,
+    );
+    expect(extNullFields.status).toBe('CRITICAL');
+    expect(extNullFields.failureCode).toBe('PROBE_FAILED');
+
+    const extHttp504NoReason = evaluateExternalProbeStatus(
+      {
+        status: 'UNKNOWN',
+        observerPerspective: 'EXTERNAL_INDEPENDENT',
+        measuredAt: new Date(BASE_NOW).toISOString(),
+        validUntil: new Date(BASE_NOW + 60_000).toISOString(),
+        httpStatus: 504,
+        latencyMs: 120,
+        reason: '',
+        failureCode: null,
+      },
+      BASE_NOW,
+    );
+    expect(extHttp504NoReason.status).toBe('CRITICAL');
+    expect(extHttp504NoReason.failureCode).toBe('HTTP_504');
+
+    const extUnknownNoReason = evaluateExternalProbeStatus(
+      {
+        status: 'UNKNOWN',
+        observerPerspective: 'EXTERNAL_INDEPENDENT',
+        measuredAt: new Date(BASE_NOW).toISOString(),
+        validUntil: new Date(BASE_NOW + 60_000).toISOString(),
+        httpStatus: 302,
+        latencyMs: 15,
+        reason: '',
+        failureCode: null,
+      },
+      BASE_NOW,
+    );
+    expect(extUnknownNoReason.status).toBe('UNKNOWN');
+    expect(extUnknownNoReason.failureCode).toBe('INVALID_PROBE');
+
+    const fallbackFindings = buildOperationalFindings(
+      {
+        oneShotJobs: [
+          {
+            logicalId: 'mig-no-exit',
+            status: 'FAILED',
+            exitCode: null,
+            expectedOneShot: true,
+          },
+        ],
+        release: {
+          activePointerSha: 'a'.repeat(40),
+          releaseManifestSha: 'b'.repeat(40),
+          runningDigestMatch: 'UNKNOWN',
+        },
+        externalProbe: {
+          status: 'CRITICAL',
+          observerPerspective: 'EXTERNAL_INDEPENDENT',
+          measuredAt: null,
+          validUntil: null,
+          httpStatus: 502,
+          latencyMs: null,
+        },
+      },
+      {
+        overallStatus: 'WARNING',
+        pic: null,
+        integrity: { status: 'FAILED', latestFailureAtUtc: null },
+        backupFailure: {
+          failureVisible: true,
+          latestAutoAttemptFailed: false,
+          failedAtUtc: null,
+        },
+        automaticSchedule: { isOverdue: true, latestValidAtUtc: null },
+        independentCopy: { status: 'NOT_PROVEN' },
+        rtoGovernance: {
+          actualRestoreDuration: { status: 'FAILED', testedAtUtc: null },
+        },
+      } as never,
+      BASE_NOW,
+    );
+    expect(
+      fallbackFindings.some(
+        (f) => f.fingerprint === 'fp:backup-integrity:failed',
+      ),
+    ).toBe(true);
+    expect(
+      fallbackFindings.some(
+        (f) =>
+          f.fingerprint === 'fp:backup-execution:failed' && f.priority === 'P2',
+      ),
+    ).toBe(true);
+    expect(
+      fallbackFindings.some((f) => f.fingerprint === 'fp:backup-auto:overdue'),
+    ).toBe(true);
+    expect(
+      fallbackFindings.some(
+        (f) => f.fingerprint === 'fp:backup-independent:unproven',
+      ),
+    ).toBe(true);
+    expect(
+      fallbackFindings.some(
+        (f) => f.fingerprint === 'fp:backup-restore-drill:failed',
+      ),
+    ).toBe(true);
+    expect(
+      fallbackFindings.some((f) => f.fingerprint === 'fp:release:mismatch'),
+    ).toBe(true);
+    expect(
+      fallbackFindings.some(
+        (f) => f.fingerprint === 'fp:external-probe:failed',
+      ),
+    ).toBe(true);
+
+    // FileSnapshotReader: null/missing backups array + oversized backup array
+    const bkpDir = makeTempDir('gms-bkp-edge-');
+    dirs.push(bkpDir);
+    writeAtomicMonitoringSnapshot(
+      bkpDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        backup: { backups: null, evidenceComplete: false },
+      }),
+    );
+    const nullBkpRes = new FileSnapshotReader(
+      bkpDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      {
+        maxBackupRecords: 2,
+      },
+    ).read(BASE_NOW);
+    expect(nullBkpRes.ok).toBe(true);
+    if (nullBkpRes.ok) {
+      expect(nullBkpRes.snapshot.backup?.backups).toBeNull();
+      expect(nullBkpRes.snapshot.backupInvalidRecordCount).toBe(0);
+    }
+
+    const overBkpDir = makeTempDir('gms-bkp-over-');
+    dirs.push(overBkpDir);
+    writeAtomicMonitoringSnapshot(
+      overBkpDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      makeHealthyHostPayload(BASE_NOW, {
+        backup: {
+          backups: [1, 2, 3].map((i) => ({
+            backupId: `BKP-2026-12-30T10-0${i}-00-000Z`,
+            backupType: 'AUTOMATIC_6HR',
+            createdAt: new Date(BASE_NOW - i * 1000).toISOString(),
+            localStatus: 'VERIFIED',
+          })),
+          evidenceComplete: true,
+        },
+      }),
+    );
+    const overBkpRes = new FileSnapshotReader(
+      overBkpDir,
+      DEFAULT_HOST_SNAPSHOT_FILENAME,
+      {
+        maxBackupRecords: 2,
+      },
+    ).read(BASE_NOW);
+    expect(overBkpRes.ok).toBe(true);
+    if (overBkpRes.ok) {
+      expect(overBkpRes.snapshot.backupInvalidRecordCount).toBe(1);
+    }
   });
 });

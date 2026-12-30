@@ -1,28 +1,30 @@
 import {
   Injectable,
+  Logger,
   type OnModuleDestroy,
   type OnModuleInit,
 } from '@nestjs/common';
-import {
-  evaluateBackupMonitoring,
-  evaluateOverallSystemHealth,
-  evaluateSourceFreshness,
-  type SourceFreshnessInput,
-} from '../system-health-indicators.util';
-import {
-  SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES,
-  type SystemHealthEventRecord,
-  type SystemHealthHistoryStore,
-  type SystemHealthSnapshot,
-  type SystemHealthSourceProvider,
+import type { SourceFreshnessInput } from '../system-health-indicators.util';
+import type {
+  SystemHealthHistoryStore,
+  SystemHealthSnapshot,
+  SystemHealthSourceProvider,
 } from '../system-health.types';
 import { AppTelemetryCollector } from './app-telemetry.collector';
-import { ExternalUserProbeCollector } from './external-user-probe.collector';
+import {
+  ExternalUserProbeCollector,
+  type ProbeObserverPerspective,
+} from './external-user-probe.collector';
 import {
   DEFAULT_HOST_SNAPSHOT_FILENAME,
   FileSnapshotReader,
   type ParsedHostSnapshot,
 } from './file-snapshot.reader';
+import {
+  buildOperationalFindings,
+  evaluateBackupMonitoring,
+  findingToEventRecord,
+} from './monitoring-findings.util';
 
 export const DEFAULT_COLLECTOR_INTERVAL_MS = 60_000;
 export const DEFAULT_HOST_MAX_AGE_MS = 180_000;
@@ -42,10 +44,15 @@ function emptyUnknownSnapshot(): SystemHealthSnapshot {
     sources: [],
     servicesStatus: 'UNKNOWN',
     coreServicesRunning: null,
+    coreServicesHealthy: null,
     coreServicesTotal: 4,
+    serviceDetails: [],
     oneShotJobs: [],
     traffic: null,
     uploadReadinessEvidence: null,
+    storage: null,
+    externalProbe: null,
+    collectorErrors: [],
     maintenanceActive: false,
     backup: {
       backups: null,
@@ -58,26 +65,47 @@ function emptyUnknownSnapshot(): SystemHealthSnapshot {
   };
 }
 
-function makeIncidentFingerprint(logicalId: string, priority: string): string {
-  return `fp:${logicalId}:${priority}`;
+function buildProbeFromEnv(clock: () => number): ExternalUserProbeCollector {
+  const targetUrl = process.env.SYSTEM_HEALTH_PROBE_URL?.trim() || null;
+  const allowedTargets = (process.env.SYSTEM_HEALTH_PROBE_ALLOWED_URLS || '')
+    .split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
+  const rawPerspective =
+    process.env.SYSTEM_HEALTH_PROBE_PERSPECTIVE?.trim().toUpperCase() || '';
+  const observerPerspective: ProbeObserverPerspective =
+    rawPerspective === 'EXTERNAL_INDEPENDENT' ||
+    rawPerspective === 'LOCAL_SAME_HOST'
+      ? rawPerspective
+      : 'UNCONFIGURED';
+  return new ExternalUserProbeCollector({
+    targetUrl,
+    allowedTargets,
+    observerPerspective,
+    clock,
+  });
 }
 
 /**
  * Isolated read-only SystemHealthSourceProvider combining:
- * 1. `app-telemetry` (in-memory, PII-free)
+ * 1. `app-telemetry` (in-memory, exact counts + bounded samples, PII-free)
  * 2. `windows-host-collector` (containment-safe file snapshot reader)
- * 3. `external-user-probe` (strict allowlist read-only probe)
+ * 3. `external-user-probe` (strict allowlist read-only probe, bounded streaming read)
  *
- * Critical guarantees:
+ * Guarantees:
  * - `readSnapshot()` returns ONLY the latest immutable in-memory snapshot (zero I/O inside GET!).
- * - `collectOnce()` runs outside GET endpoints and NEVER crashes backend startup on failure.
- * - Background timer is disabled unless `SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true'` and cleaned up on destroy.
- * - Missing/failed sources NEVER auto-close existing OPEN P1 incidents.
+ * - `collectOnce()` never rejects and isolates failures across sources, trend writes, and event writes.
+ * - Background timer runs ONLY when BOTH SYSTEM_HEALTH_ENABLED and SYSTEM_HEALTH_COLLECTOR_ENABLED are 'true'.
+ * - `stop()` / `onModuleDestroy()` abort in-flight probes and increment lifecycle generation so late
+ *   operations never overwrite snapshots or write history after shutdown.
  */
 @Injectable()
 export class CompositeSystemHealthSourceProvider
   implements SystemHealthSourceProvider, OnModuleInit, OnModuleDestroy
 {
+  private readonly logger = new Logger(
+    CompositeSystemHealthSourceProvider.name,
+  );
   private readonly enabled: boolean;
   private readonly intervalMs: number;
   private readonly telemetry: AppTelemetryCollector;
@@ -89,13 +117,17 @@ export class CompositeSystemHealthSourceProvider
   private currentSnapshot: SystemHealthSnapshot = emptyUnknownSnapshot();
   private timer: NodeJS.Timeout | null = null;
   private collecting = false;
+  private lifecycleGen = 0;
+  private stoppedExplicitly = false;
+  private activeProbeAbort: AbortController | null = null;
   private eventSeq = 0;
 
   constructor(options: CompositeCollectorOptions = {}) {
     this.enabled =
       typeof options.enabled === 'boolean'
         ? options.enabled
-        : process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true';
+        : process.env.SYSTEM_HEALTH_ENABLED === 'true' &&
+          process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true';
     this.intervalMs =
       typeof options.intervalMs === 'number' && options.intervalMs >= 5_000
         ? Math.floor(options.intervalMs)
@@ -112,13 +144,15 @@ export class CompositeSystemHealthSourceProvider
       options.hostReader !== undefined
         ? options.hostReader
         : snapshotDir
-          ? new FileSnapshotReader(snapshotDir, snapshotFile)
+          ? new FileSnapshotReader(snapshotDir, snapshotFile, {
+              expectedSourceId: 'windows-host-collector',
+            })
           : null;
 
     this.externalProbe =
       options.externalProbe !== undefined
         ? options.externalProbe
-        : new ExternalUserProbeCollector({ clock: this.clock });
+        : buildProbeFromEnv(this.clock);
 
     this.historyStore = options.historyStore ?? null;
   }
@@ -142,8 +176,12 @@ export class CompositeSystemHealthSourceProvider
 
   start(): void {
     if (!this.enabled || this.timer !== null) return;
+    this.stoppedExplicitly = false;
+    this.lifecycleGen += 1;
     this.timer = setInterval(() => {
-      void this.collectOnce();
+      void this.collectOnce().catch(() => {
+        // Guaranteed zero unhandled promise rejections from background timer.
+      });
     }, this.intervalMs);
     if (typeof this.timer.unref === 'function') {
       this.timer.unref();
@@ -151,14 +189,24 @@ export class CompositeSystemHealthSourceProvider
   }
 
   stop(): void {
+    this.stoppedExplicitly = true;
+    this.lifecycleGen += 1;
     if (this.timer !== null) {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.activeProbeAbort) {
+      try {
+        this.activeProbeAbort.abort();
+      } catch {
+        // ignore abort errors
+      }
+      this.activeProbeAbort = null;
+    }
   }
 
   /**
-   * Read-only snapshot access for GET endpoints (ZERO filesystem scan, ZERO OS command, ZERO history write).
+   * Read-only snapshot access for GET endpoints (zero filesystem scan, zero OS command, zero history write).
    */
   async readSnapshot(): Promise<SystemHealthSnapshot> {
     if (!this.enabled) {
@@ -170,129 +218,98 @@ export class CompositeSystemHealthSourceProvider
   private recordEvaluatedIncidentsAndTrends(
     snapshot: SystemHealthSnapshot,
     nowMs: number,
-  ): void {
+    expectedGen: number,
+  ): string[] {
+    const errors: string[] = [];
     const store = this.historyStore;
-    if (!store) return;
+    if (!store || this.stoppedExplicitly || expectedGen !== this.lifecycleGen) {
+      return errors;
+    }
 
     const nowIso = new Date(nowMs).toISOString();
 
-    // 1. Append business API P95 trend point (NO_TRAFFIC keeps value = null)
+    // 1. Trend recording — isolated so a trend write failure NEVER skips P1 event recording!
     if (typeof store.recordTrendPoint === 'function' && snapshot.traffic) {
-      store.recordTrendPoint(
-        {
-          logicalId: 'api-latency-p95',
-          label: 'Latensi API Bisnis (P95)',
-          unit: 'ms',
-          storageLayer: 'APPLICATION',
-          sourceId: 'app-telemetry',
-        },
-        {
-          measuredAtUtc: nowIso,
-          receivedAtUtc: nowIso,
-          value:
-            snapshot.traffic.businessRequestCount &&
-            snapshot.traffic.businessRequestCount > 0
-              ? (snapshot.traffic.p95Ms ?? null)
-              : null,
-          trafficState:
-            snapshot.traffic.businessRequestCount &&
-            snapshot.traffic.businessRequestCount > 0
-              ? 'ACTIVE'
-              : 'NO_TRAFFIC',
-          isProbe: false,
-          sampleCount: snapshot.traffic.businessRequestCount ?? 0,
-        },
-        nowMs,
-      );
+      try {
+        const hasTraffic =
+          typeof snapshot.traffic.businessRequestCount === 'number' &&
+          snapshot.traffic.businessRequestCount > 0;
+        store.recordTrendPoint(
+          {
+            logicalId: 'api-latency-p95',
+            label: 'Latensi API Bisnis (P95)',
+            unit: 'ms',
+            storageLayer: 'APPLICATION',
+            sourceId: 'app-telemetry',
+          },
+          {
+            measuredAtUtc: nowIso,
+            receivedAtUtc: nowIso,
+            value: hasTraffic ? (snapshot.traffic.p95Ms ?? null) : null,
+            trafficState: hasTraffic ? 'ACTIVE' : 'NO_TRAFFIC',
+            isProbe: false,
+            sampleCount: snapshot.traffic.businessRequestCount ?? 0,
+          },
+          nowMs,
+        );
+      } catch {
+        errors.push('HISTORY_TREND_WRITE_FAILED');
+        this.logger.warn(
+          'Gagal mencatat tren monitoring; evaluasi insiden tetap dilanjutkan.',
+        );
+      }
     }
 
-    // 2. Evaluate backup & freshness and record deduplicated OPEN incidents (never close on missing data!)
-    if (typeof store.recordEvent !== 'function') return;
-
-    const backupEval = evaluateBackupMonitoring(
-      snapshot.backup ?? { backups: null, evidenceComplete: false },
-      nowMs,
-    );
-    const freshnessResults = (snapshot.sources ?? []).map((src) =>
-      evaluateSourceFreshness(src, nowMs),
-    );
-    const overall = evaluateOverallSystemHealth(
-      {
-        servicesStatus: snapshot.servicesStatus ?? 'UNKNOWN',
-        backup: backupEval,
-        sources: freshnessResults,
-        criticalSourceIds: [...SYSTEM_HEALTH_DEFAULT_CRITICAL_SOURCES],
-        openEvents: [],
-      },
-      nowMs,
-    );
-
-    const priority =
-      backupEval.priority === 'P1'
-        ? 'P1'
-        : backupEval.priority === 'P2'
-          ? 'P2'
-          : overall.priority === 'P1'
-            ? 'P1'
-            : overall.priority === 'P2'
-              ? 'P2'
-              : null;
-
-    if (priority) {
-      const event: SystemHealthEventRecord = {
-        eventId: `EVT-COL-${nowMs}-${++this.eventSeq}`,
-        fingerprint: makeIncidentFingerprint(
-          backupEval.priority !== 'NONE'
-            ? 'backup-protection'
-            : 'system-health',
-          priority,
-        ),
-        logicalId:
-          backupEval.priority !== 'NONE'
-            ? 'backup-protection'
-            : 'system-health',
-        priority,
-        state: 'OPEN',
-        metricValue: null,
-        unit: 'status',
-        reason:
-          backupEval.priority !== 'NONE' ? backupEval.reason : overall.reason,
-        firstDetectedAtUtc: nowIso,
-        incidentStartedAtUtc:
-          backupEval.automaticSchedule.isOverdue &&
-          backupEval.automaticSchedule.latestValidAtUtc
-            ? new Date(
-                Date.parse(backupEval.automaticSchedule.latestValidAtUtc) +
-                  6 * 60 * 60 * 1000,
-              ).toISOString()
-            : nowIso,
-        detectedAtUtc: nowIso,
-        measuredAtUtc: nowIso,
-        receivedAtUtc: nowIso,
-        validUntilUtc: null,
-        acknowledgedAtUtc: null,
-        repeatCount: 1,
-        pic: backupEval.pic ?? 'IT Infrastructure',
-        firstAction:
-          backupEval.firstAction ??
-          'Tinjau bukti sumber monitoring sesuai prosedur operasional.',
-        runbookRef: null,
-      };
-      store.recordEvent(event, nowMs);
+    if (this.stoppedExplicitly || expectedGen !== this.lifecycleGen) {
+      return errors;
     }
+
+    // 2. Distinct incident recording (shared single policy helper; preserves ALL P1 + P2 simultaneously!)
+    if (typeof store.recordEvent === 'function') {
+      let backupEval;
+      try {
+        backupEval = evaluateBackupMonitoring(
+          snapshot.backup ?? { backups: null, evidenceComplete: false },
+          nowMs,
+        );
+      } catch {
+        errors.push('BACKUP_EVAL_FAILED');
+        return errors;
+      }
+
+      const findings = buildOperationalFindings(snapshot, backupEval, nowMs);
+      for (const finding of findings) {
+        if (this.stoppedExplicitly || expectedGen !== this.lifecycleGen) break;
+        try {
+          const record = findingToEventRecord(
+            finding,
+            `EVT-COL-${nowMs}-${++this.eventSeq}`,
+            nowIso,
+          );
+          store.recordEvent(record, nowMs);
+        } catch {
+          errors.push('HISTORY_EVENT_WRITE_FAILED');
+          this.logger.warn(`Gagal mencatat insiden ${finding.logicalId}.`);
+        }
+      }
+    }
+
+    return errors;
   }
 
   /**
-   * Executes one safe, isolated collection cycle outside GET requests.
-   * Never throws: source failures degrade gracefully to UNKNOWN/preserved previous evidence.
+   * Executes one isolated collection cycle outside GET requests.
+   * Never throws or leaves unhandled rejections. Respects stop()/onModuleDestroy() lifecycle generation.
    */
   async collectOnce(): Promise<SystemHealthSnapshot> {
-    if (!this.enabled || this.collecting) {
+    if (!this.enabled || this.stoppedExplicitly || this.collecting) {
       return this.currentSnapshot;
     }
+    const gen = this.lifecycleGen;
     this.collecting = true;
     const nowMs = this.clock();
     const nowIso = new Date(nowMs).toISOString();
+    const collectorErrors: string[] = [];
 
     try {
       const sources: SourceFreshnessInput[] = [];
@@ -306,6 +323,7 @@ export class CompositeSystemHealthSourceProvider
         traffic = tel.traffic;
         maintenanceActive = tel.maintenanceActive;
       } catch {
+        collectorErrors.push('TELEMETRY_READ_FAILED');
         sources.push({
           sourceId: 'app-telemetry',
           measuredAt: null,
@@ -314,27 +332,38 @@ export class CompositeSystemHealthSourceProvider
         });
       }
 
-      // 2. windows-host-collector (file snapshot, preserves lastAccepted on read error)
+      // 2. windows-host-collector (separates latest read state from preserved snapshot freshness!)
       let hostSnap: ParsedHostSnapshot | null = null;
       if (this.hostReader) {
-        const readRes = this.hostReader.read(nowMs);
-        if (readRes.ok) {
-          hostSnap = readRes.snapshot;
+        try {
+          const readRes = this.hostReader.read(nowMs);
+          if (readRes.ok) {
+            hostSnap = readRes.snapshot;
+            sources.push({
+              sourceId: 'windows-host-collector',
+              measuredAt: hostSnap.measuredAtUtc,
+              receivedAt: nowIso,
+              validUntil: hostSnap.validUntilUtc,
+              maxAgeMs: hostSnap.maxAgeMs ?? DEFAULT_HOST_MAX_AGE_MS,
+            });
+          } else {
+            collectorErrors.push(`HOST_SNAPSHOT_${readRes.reason}`);
+            hostSnap = readRes.previousSnapshot;
+            sources.push({
+              sourceId: 'windows-host-collector',
+              measuredAt: hostSnap ? hostSnap.measuredAtUtc : null,
+              receivedAt: nowIso,
+              validUntil: hostSnap ? hostSnap.validUntilUtc : null,
+              maxAgeMs: hostSnap?.maxAgeMs ?? DEFAULT_HOST_MAX_AGE_MS,
+            });
+          }
+        } catch {
+          collectorErrors.push('HOST_SNAPSHOT_READ_ERROR');
           sources.push({
             sourceId: 'windows-host-collector',
-            measuredAt: hostSnap.measuredAtUtc,
+            measuredAt: null,
             receivedAt: nowIso,
-            validUntil: hostSnap.validUntilUtc,
-            maxAgeMs: hostSnap.maxAgeMs ?? DEFAULT_HOST_MAX_AGE_MS,
-          });
-        } else {
-          hostSnap = readRes.previousSnapshot;
-          sources.push({
-            sourceId: 'windows-host-collector',
-            measuredAt: hostSnap ? hostSnap.measuredAtUtc : null,
-            receivedAt: nowIso,
-            validUntil: hostSnap ? hostSnap.validUntilUtc : null,
-            maxAgeMs: hostSnap?.maxAgeMs ?? DEFAULT_HOST_MAX_AGE_MS,
+            validUntil: null,
           });
         }
       } else {
@@ -346,18 +375,54 @@ export class CompositeSystemHealthSourceProvider
         });
       }
 
-      // 3. external-user-probe
+      // 3. external-user-probe (abortable on stop()/shutdown!)
+      let externalProbe: SystemHealthSnapshot['externalProbe'] = null;
       if (this.externalProbe) {
+        const probeController = new AbortController();
+        this.activeProbeAbort = probeController;
         try {
-          const probeRes = await this.externalProbe.runProbe();
+          const probeRes = await this.externalProbe.runProbe(
+            probeController.signal,
+          );
+          if (this.stoppedExplicitly || gen !== this.lifecycleGen) {
+            return this.currentSnapshot;
+          }
           sources.push(probeRes.source);
+          externalProbe = {
+            status: probeRes.status,
+            observerPerspective: probeRes.observerPerspective,
+            measuredAt: probeRes.source.measuredAt,
+            validUntil: probeRes.source.validUntil,
+            httpStatus: probeRes.httpStatus,
+            latencyMs: probeRes.latencyMs,
+            reason: probeRes.reason,
+            failureCode: probeRes.failureCode,
+          };
         } catch {
+          if (this.stoppedExplicitly || gen !== this.lifecycleGen) {
+            return this.currentSnapshot;
+          }
+          collectorErrors.push('EXTERNAL_PROBE_ERROR');
           sources.push({
             sourceId: 'external-user-probe',
             measuredAt: null,
             receivedAt: nowIso,
             validUntil: null,
           });
+          externalProbe = {
+            status: 'UNKNOWN',
+            observerPerspective: 'UNCONFIGURED',
+            measuredAt: null,
+            validUntil: null,
+            httpStatus: null,
+            latencyMs: null,
+            reason: 'Adapter probe mengalami kegagalan internal.',
+            failureCode: 'PROBE_EXCEPTION',
+          };
+        } finally {
+          if (this.activeProbeAbort === probeController) {
+            this.activeProbeAbort = null;
+          }
         }
       } else {
         sources.push({
@@ -368,14 +433,24 @@ export class CompositeSystemHealthSourceProvider
         });
       }
 
-      const nextSnapshot: SystemHealthSnapshot = Object.freeze({
+      // Re-check lifecycle guard after async probe before publishing snapshot or writing history!
+      if (this.stoppedExplicitly || gen !== this.lifecycleGen) {
+        return this.currentSnapshot;
+      }
+
+      const candidateSnapshot: SystemHealthSnapshot = {
         sources: Object.freeze(sources) as SourceFreshnessInput[],
         servicesStatus: hostSnap?.servicesStatus ?? 'UNKNOWN',
         coreServicesRunning: hostSnap?.coreServicesRunning ?? null,
+        coreServicesHealthy: hostSnap?.coreServicesHealthy ?? null,
         coreServicesTotal: hostSnap?.coreServicesTotal ?? 4,
+        serviceDetails: hostSnap?.serviceDetails ?? [],
         oneShotJobs: hostSnap?.oneShotJobs ?? [],
         traffic,
         uploadReadinessEvidence: hostSnap?.uploadReadinessEvidence ?? null,
+        storage: hostSnap?.storage ?? null,
+        externalProbe,
+        collectorErrors: [...collectorErrors],
         maintenanceActive,
         backup: hostSnap?.backup ?? {
           backups: null,
@@ -385,11 +460,25 @@ export class CompositeSystemHealthSourceProvider
         },
         backupInvalidRecordCount: hostSnap?.backupInvalidRecordCount ?? 0,
         release: hostSnap?.release ?? null,
+      };
+
+      const historyErrors = this.recordEvaluatedIncidentsAndTrends(
+        candidateSnapshot,
+        nowMs,
+        gen,
+      );
+      if (this.stoppedExplicitly || gen !== this.lifecycleGen) {
+        return this.currentSnapshot;
+      }
+
+      const mergedErrors = [...collectorErrors, ...historyErrors];
+      const finalSnapshot: SystemHealthSnapshot = Object.freeze({
+        ...candidateSnapshot,
+        collectorErrors: Object.freeze(mergedErrors) as string[],
       });
 
-      this.currentSnapshot = nextSnapshot;
-      this.recordEvaluatedIncidentsAndTrends(nextSnapshot, nowMs);
-      return nextSnapshot;
+      this.currentSnapshot = finalSnapshot;
+      return finalSnapshot;
     } finally {
       this.collecting = false;
     }

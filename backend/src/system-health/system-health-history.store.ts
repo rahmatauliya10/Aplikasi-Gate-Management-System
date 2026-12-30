@@ -243,6 +243,37 @@ export class InMemorySystemHealthHistoryStore implements SystemHealthHistoryStor
     return this.integrityState;
   }
 
+  recordEvent(
+    rawEvent: SystemHealthEventRecord,
+    evaluationNowMs: number,
+  ): SystemHealthEventRecord | null {
+    const normalized = validateAndNormalizeEventRecord(
+      rawEvent,
+      evaluationNowMs,
+    );
+    if (!normalized) return null;
+
+    const { events, capacityInfo } = deduplicateAndCapEvents(
+      [...this.events, normalized],
+      evaluationNowMs,
+      this.retentionDays,
+    );
+    this.events = events;
+    if (capacityInfo.corruptRecordCount > 0) {
+      this.diskCorruptRecordCount += capacityInfo.corruptRecordCount;
+      if (this.integrityState !== 'CORRUPT_STATE') {
+        this.integrityState = 'INVALID_DATA';
+      }
+    }
+    return (
+      this.events.find(
+        (e) =>
+          e.fingerprint === normalized.fingerprint &&
+          e.state === normalized.state,
+      ) ?? normalized
+    );
+  }
+
   seedEventsForIsolatedUse(records: SystemHealthEventRecord[]): void {
     this.events = Array.isArray(records) ? [...records] : [];
     this.lastOpenEventsCorruptCount = 0;

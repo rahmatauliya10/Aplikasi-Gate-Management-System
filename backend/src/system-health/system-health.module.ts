@@ -1,4 +1,5 @@
 import {
+  Inject,
   MiddlewareConsumer,
   Module,
   NestModule,
@@ -30,6 +31,13 @@ function setNoStoreHeaders(
   next();
 }
 
+export function isSystemHealthCollectorFlagActive(): boolean {
+  return (
+    process.env.SYSTEM_HEALTH_ENABLED === 'true' &&
+    process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true'
+  );
+}
+
 @Module({
   imports: [PrismaModule],
   controllers: [SystemHealthController],
@@ -59,7 +67,7 @@ function setNoStoreHeaders(
         historyStore: SystemHealthHistoryStore,
       ) =>
         new CompositeSystemHealthSourceProvider({
-          enabled: process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true',
+          enabled: isSystemHealthCollectorFlagActive(),
           telemetry,
           historyStore,
         }),
@@ -71,7 +79,7 @@ function setNoStoreHeaders(
         defaultProvider: DefaultSystemHealthSourceProvider,
         compositeProvider: CompositeSystemHealthSourceProvider,
       ) =>
-        process.env.SYSTEM_HEALTH_COLLECTOR_ENABLED === 'true'
+        isSystemHealthCollectorFlagActive()
           ? compositeProvider
           : defaultProvider,
       inject: [
@@ -87,6 +95,11 @@ function setNoStoreHeaders(
   exports: [SystemHealthService, AppTelemetryCollector],
 })
 export class SystemHealthModule implements NestModule {
+  constructor(
+    @Inject(AppTelemetryCollector)
+    private readonly telemetryCollector: AppTelemetryCollector,
+  ) {}
+
   configure(consumer: MiddlewareConsumer): void {
     // Apply no-store headers to ALL verbs (including 404 on POST/PUT/PATCH/DELETE)
     consumer
@@ -95,5 +108,12 @@ export class SystemHealthModule implements NestModule {
         { path: 'admin/system-health', method: RequestMethod.ALL },
         { path: 'admin/system-health/{*splat}', method: RequestMethod.ALL },
       );
+
+    // Wire lightweight PII-free telemetry middleware ONLY when BOTH monitoring & collector flags are active.
+    if (isSystemHealthCollectorFlagActive()) {
+      consumer
+        .apply(this.telemetryCollector.createMiddleware())
+        .forRoutes({ path: '{*splat}', method: RequestMethod.ALL });
+    }
   }
 }

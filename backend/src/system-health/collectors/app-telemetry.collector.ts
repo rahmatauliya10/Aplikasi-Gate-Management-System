@@ -14,6 +14,11 @@ interface LatencySample {
   durationMs: number;
 }
 
+interface SecondBucket {
+  secEpoch: number;
+  count: number;
+}
+
 export interface AppTelemetryConfig {
   windowMs?: number;
   maxSamples?: number;
@@ -23,7 +28,10 @@ export interface AppTelemetryConfig {
 
 export interface AppTelemetryReading {
   source: SourceFreshnessInput;
-  traffic: TrafficLatencyInput;
+  traffic: TrafficLatencyInput & {
+    latencySampleCount: number;
+    p95Sampled: boolean;
+  };
   maintenanceActive: boolean;
   sequence: number;
 }
@@ -42,6 +50,10 @@ export function classifyTelemetryRequestPath(
   return 'BUSINESS';
 }
 
+/**
+ * Nearest-rank P95 percentile calculation over finite latency samples.
+ * Returns null when empty; preserves genuine numeric 0.
+ */
 function computeP95(values: number[]): number | null {
   if (values.length === 0) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -52,9 +64,48 @@ function computeP95(values: number[]): number | null {
   return Math.round(sorted[idx] * 100) / 100;
 }
 
+function incrementBucket(
+  buckets: SecondBucket[],
+  nowSec: number,
+  minSec: number,
+): SecondBucket[] {
+  const pruned =
+    buckets.length > 0 && buckets[0].secEpoch < minSec
+      ? buckets.filter((b) => b.secEpoch >= minSec)
+      : buckets;
+  const last = pruned[pruned.length - 1];
+  if (last && last.secEpoch === nowSec) {
+    last.count += 1;
+    return pruned;
+  }
+  const existing = pruned.find((b) => b.secEpoch === nowSec);
+  if (existing) {
+    existing.count += 1;
+    return pruned;
+  }
+  pruned.push({ secEpoch: nowSec, count: 1 });
+  return pruned;
+}
+
+function sumBuckets(
+  buckets: SecondBucket[],
+  minSec: number,
+  nowSec: number,
+): number {
+  let total = 0;
+  for (const b of buckets) {
+    if (b.secEpoch >= minSec && b.secEpoch <= nowSec) {
+      total += b.count;
+    }
+  }
+  return total;
+}
+
 /**
  * Lightweight, privacy-safe in-memory telemetry collector for GMS business API latency.
  *
+ * Separates EXACT rolling-window request counters (1-second buckets, O(windowSec) memory)
+ * from bounded latency sample ring buffer (capped at `maxSamples`, default 500).
  * Strictly NEVER stores request/response bodies, passwords, tokens, cookies, user IDs,
  * vehicle plate numbers, transaction IDs, or any PII.
  * Preserves real numeric `0` latency and reports `p95Ms: null` on `NO_TRAFFIC`.
@@ -66,8 +117,9 @@ export class AppTelemetryCollector {
   private readonly maxAgeMs: number;
   private readonly clock: () => number;
 
+  private businessBuckets: SecondBucket[] = [];
+  private probeBuckets: SecondBucket[] = [];
   private businessSamples: LatencySample[] = [];
-  private probeTimestamps: number[] = [];
   private maintenanceActive = false;
   private sequence = 0;
 
@@ -87,16 +139,28 @@ export class AppTelemetryCollector {
     this.clock = config.clock ?? (() => Date.now());
   }
 
+  private minValidSec(nowMs: number): number {
+    return Math.floor((nowMs - this.windowMs) / 1000);
+  }
+
   private prune(nowMs: number): void {
-    const cutoff = nowMs - this.windowMs;
-    if (this.businessSamples.length > 0) {
-      this.businessSamples = this.businessSamples.filter(
-        (s) => s.measuredAtMs >= cutoff && s.measuredAtMs <= nowMs,
+    const cutoffMs = nowMs - this.windowMs;
+    const minSec = this.minValidSec(nowMs);
+    const nowSec = Math.floor(nowMs / 1000);
+
+    if (this.businessBuckets.length > 0) {
+      this.businessBuckets = this.businessBuckets.filter(
+        (b) => b.secEpoch >= minSec && b.secEpoch <= nowSec,
       );
     }
-    if (this.probeTimestamps.length > 0) {
-      this.probeTimestamps = this.probeTimestamps.filter(
-        (t) => t >= cutoff && t <= nowMs,
+    if (this.probeBuckets.length > 0) {
+      this.probeBuckets = this.probeBuckets.filter(
+        (b) => b.secEpoch >= minSec && b.secEpoch <= nowSec,
+      );
+    }
+    if (this.businessSamples.length > 0) {
+      this.businessSamples = this.businessSamples.filter(
+        (s) => s.measuredAtMs >= cutoffMs && s.measuredAtMs <= nowMs,
       );
     }
   }
@@ -118,23 +182,29 @@ export class AppTelemetryCollector {
       return;
     }
     const nowMs = this.clock();
-    this.prune(nowMs);
+    const nowSec = Math.floor(nowMs / 1000);
+    const minSec = this.minValidSec(nowMs);
 
     const category = classifyTelemetryRequestPath(
       input.path,
       input.isSynthetic === true,
     );
     if (category === 'PROBE') {
-      this.probeTimestamps.push(nowMs);
-      if (this.probeTimestamps.length > this.maxSamples) {
-        this.probeTimestamps = this.probeTimestamps.slice(-this.maxSamples);
-      }
+      this.probeBuckets = incrementBucket(this.probeBuckets, nowSec, minSec);
       return;
     }
     if (category === 'MONITORING' || category === 'SYNTHETIC') {
       return;
     }
 
+    // Exact business count is NEVER capped by maxSamples!
+    this.businessBuckets = incrementBucket(
+      this.businessBuckets,
+      nowSec,
+      minSec,
+    );
+
+    // Bounded latency sample buffer (retains latest maxSamples samples)
     this.businessSamples.push({
       measuredAtMs: nowMs,
       durationMs: input.durationMs,
@@ -148,8 +218,11 @@ export class AppTelemetryCollector {
     this.prune(evaluationNowMs);
     this.sequence += 1;
 
-    const businessCount = this.businessSamples.length;
-    const probeCount = this.probeTimestamps.length;
+    const minSec = this.minValidSec(evaluationNowMs);
+    const nowSec = Math.floor(evaluationNowMs / 1000);
+    const businessCount = sumBuckets(this.businessBuckets, minSec, nowSec);
+    const probeCount = sumBuckets(this.probeBuckets, minSec, nowSec);
+    const sampleCount = this.businessSamples.length;
     const p95Ms =
       businessCount === 0
         ? null
@@ -171,6 +244,8 @@ export class AppTelemetryCollector {
         businessRequestCount: businessCount,
         probeRequestCount: probeCount,
         p95Ms,
+        latencySampleCount: sampleCount,
+        p95Sampled: businessCount > sampleCount,
         maintenanceActive: this.maintenanceActive,
       },
       maintenanceActive: this.maintenanceActive,
@@ -179,15 +254,15 @@ export class AppTelemetryCollector {
   }
 
   reset(): void {
+    this.businessBuckets = [];
+    this.probeBuckets = [];
     this.businessSamples = [];
-    this.probeTimestamps = [];
     this.maintenanceActive = false;
     this.sequence = 0;
   }
 
   /**
-   * Optional lightweight Express middleware (only registered when collector flag is explicitly true).
-   * Captures ONLY path category and high-resolution duration.
+   * Lightweight Express middleware capturing ONLY path category and high-resolution duration.
    */
   createMiddleware() {
     return (

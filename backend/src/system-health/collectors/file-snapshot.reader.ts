@@ -1,3 +1,4 @@
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import {
@@ -19,6 +20,10 @@ import {
   sanitizeHealthStatus,
   sanitizeIdentifier,
 } from '../system-health-sanitizer.util';
+import type {
+  SystemHealthServiceDetailInput,
+  SystemHealthStorageInput,
+} from '../system-health.types';
 
 export const ALLOWED_SNAPSHOT_SOURCE_IDS = [
   'windows-host-collector',
@@ -47,6 +52,38 @@ const ALLOWED_JOB_STATUS = new Set([
   'FAILED',
   'UNKNOWN',
 ]);
+const ALLOWED_SVC_STATES = new Set([
+  'RUNNING',
+  'EXITED',
+  'RESTARTING',
+  'NOT_FOUND',
+  'ERROR',
+  'UNKNOWN',
+]);
+const ALLOWED_SVC_HEALTH = new Set([
+  'HEALTHY',
+  'UNHEALTHY',
+  'STARTING',
+  'NONE',
+  'UNKNOWN',
+]);
+
+function stableCanonicalHash(value: unknown): string {
+  const stringify = (v: unknown): string => {
+    if (v === null || typeof v !== 'object') {
+      return JSON.stringify(v) ?? 'undefined';
+    }
+    if (Array.isArray(v)) {
+      return `[${v.map(stringify).join(',')}]`;
+    }
+    const obj = v as Record<string, unknown>;
+    return `{${Object.keys(obj)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stringify(obj[k])}`)
+      .join(',')}}`;
+  };
+  return crypto.createHash('sha256').update(stringify(value)).digest('hex');
+}
 
 export interface ParsedHostSnapshot {
   schemaVersion: '1.0.0';
@@ -56,9 +93,12 @@ export interface ParsedHostSnapshot {
   validUntilUtc: string | null;
   maxAgeMs: number | null;
   sequence: number | null;
+  canonicalHash: string;
   servicesStatus: HealthStatus;
   coreServicesRunning: number | null;
+  coreServicesHealthy: number | null;
   coreServicesTotal: number | null;
+  serviceDetails: SystemHealthServiceDetailInput[];
   oneShotJobs: Array<{
     logicalId: string;
     status: 'COMPLETED' | 'RUNNING' | 'FAILED' | 'UNKNOWN';
@@ -71,10 +111,7 @@ export interface ParsedHostSnapshot {
     measuredAt: string | null;
     validUntil: string | null;
   } | null;
-  storage: {
-    freePercent: number | null;
-    freeBytes: number | null;
-  } | null;
+  storage: SystemHealthStorageInput | null;
   backup: {
     backups: BackupRecordInput[] | null;
     evidenceComplete: boolean;
@@ -89,23 +126,28 @@ export interface ParsedHostSnapshot {
   } | null;
 }
 
+export type SnapshotReadFailureReason =
+  | 'MISSING'
+  | 'PATH_REJECTED'
+  | 'OVERSIZED'
+  | 'CORRUPT_JSON'
+  | 'INVALID_SCHEMA'
+  | 'SOURCE_ID_MISMATCH'
+  | 'FUTURE_TIMESTAMP'
+  | 'OUT_OF_ORDER'
+  | 'AMBIGUOUS_PAYLOAD'
+  | 'READ_ERROR';
+
 export type SnapshotReadResult =
   | {
       ok: true;
       snapshot: ParsedHostSnapshot;
+      unchanged: boolean;
       preservedPrevious: false;
     }
   | {
       ok: false;
-      reason:
-        | 'MISSING'
-        | 'PATH_REJECTED'
-        | 'OVERSIZED'
-        | 'CORRUPT_JSON'
-        | 'INVALID_SCHEMA'
-        | 'FUTURE_TIMESTAMP'
-        | 'OUT_OF_ORDER'
-        | 'READ_ERROR';
+      reason: SnapshotReadFailureReason;
       message: string;
       preservedPrevious: boolean;
       previousSnapshot: ParsedHostSnapshot | null;
@@ -163,8 +205,7 @@ function sanitizeBackupRecords(
       continue;
     }
 
-    // IMPORTANT: Presence of a checksum or signature string NEVER proves validity.
-    // Only explicit boolean flags from an authorized verifier are honored.
+    // Presence of hash/signature string NEVER proves validity; only explicit booleans count.
     const checksumValid =
       typeof item.checksumValid === 'boolean' ? item.checksumValid : null;
     const hmacValid =
@@ -199,7 +240,6 @@ function sanitizeIndependentProof(
   raw: unknown,
 ): IndependentCopyProofInput | null {
   if (!isPlainObject(raw)) return null;
-  // NAS is NEVER assumed to be SEPARATE_PHYSICAL_LOCATION unless explicitly confirmed by IT.
   const itLoc =
     raw.itLocationClassification === 'SEPARATE_PHYSICAL_LOCATION' ||
     raw.itLocationClassification === 'SAME_HOST' ||
@@ -238,6 +278,46 @@ function sanitizeRestoreDrill(raw: unknown): RestoreDrillInput | null {
   };
 }
 
+function sanitizeServiceDetails(
+  raw: unknown,
+): SystemHealthServiceDetailInput[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter(isPlainObject)
+    .slice(0, 8)
+    .map((svc) => {
+      const stateRaw =
+        typeof svc.state === 'string'
+          ? svc.state.trim().toUpperCase()
+          : 'UNKNOWN';
+      const healthRaw =
+        typeof svc.health === 'string'
+          ? svc.health.trim().toUpperCase()
+          : 'UNKNOWN';
+      const logicalId =
+        sanitizeIdentifier(svc.logicalId, 'service', 64) ?? 'service';
+      const name =
+        typeof svc.name === 'string' && svc.name.trim()
+          ? svc.name.trim().slice(0, 40)
+          : logicalId;
+      return {
+        logicalId,
+        name,
+        state: (ALLOWED_SVC_STATES.has(stateRaw)
+          ? stateRaw
+          : 'UNKNOWN') as SystemHealthServiceDetailInput['state'],
+        health: (ALLOWED_SVC_HEALTH.has(healthRaw)
+          ? healthRaw
+          : 'UNKNOWN') as SystemHealthServiceDetailInput['health'],
+        status: sanitizeHealthStatus(svc.status),
+        exitCode:
+          typeof svc.exitCode === 'number' && Number.isInteger(svc.exitCode)
+            ? svc.exitCode
+            : null,
+      };
+    });
+}
+
 export function writeAtomicMonitoringSnapshot(
   allowedDir: string,
   filename: string,
@@ -260,23 +340,26 @@ export function writeAtomicMonitoringSnapshot(
 
 /**
  * Containment-safe, size-bounded reader for monitoring snapshot JSON files.
- * - Rejects symlinks/junctions and paths outside the allowed monitoring directory.
+ * - Enforces `expectedSourceId` (default `windows-host-collector`).
+ * - Rejects ambiguous payloads (same timestamp+sequence with differing canonical JSON).
+ * - Rejects out-of-order sequences/timestamps and future timestamps.
  * - Never exposes internal filesystem paths in returned messages.
- * - Preserves original `measuredAtUtc` (never resets evidence age on re-read).
- * - Preserves last-known-good snapshot on corrupt/oversized/out-of-order/future inputs.
+ * - Preserves original `measuredAtUtc` and last-known-good snapshot on errors.
  */
 export class FileSnapshotReader {
   private lastAccepted: ParsedHostSnapshot | null = null;
   private readonly maxBytes: number;
   private readonly maxBackupRecords: number;
-  private readonly allowedSources = new Set<string>(
-    ALLOWED_SNAPSHOT_SOURCE_IDS,
-  );
+  private readonly expectedSourceId: string;
 
   constructor(
     private readonly allowedDir: string,
     private readonly filename: string = DEFAULT_HOST_SNAPSHOT_FILENAME,
-    options: { maxBytes?: number; maxBackupRecords?: number } = {},
+    options: {
+      maxBytes?: number;
+      maxBackupRecords?: number;
+      expectedSourceId?: string;
+    } = {},
   ) {
     this.maxBytes =
       typeof options.maxBytes === 'number' && options.maxBytes >= 1024
@@ -287,6 +370,8 @@ export class FileSnapshotReader {
       options.maxBackupRecords >= 1
         ? options.maxBackupRecords
         : DEFAULT_BACKUP_RECORD_LIMIT;
+    this.expectedSourceId =
+      options.expectedSourceId?.trim() || 'windows-host-collector';
   }
 
   getLastAccepted(): ParsedHostSnapshot | null {
@@ -294,7 +379,7 @@ export class FileSnapshotReader {
   }
 
   private fail(
-    reason: Exclude<SnapshotReadResult, { ok: true }>['reason'],
+    reason: SnapshotReadFailureReason,
     message: string,
   ): SnapshotReadResult {
     return {
@@ -368,12 +453,19 @@ export class FileSnapshotReader {
     if (
       !isPlainObject(parsed) ||
       parsed.schemaVersion !== '1.0.0' ||
-      typeof parsed.sourceId !== 'string' ||
-      !this.allowedSources.has(parsed.sourceId.trim())
+      typeof parsed.sourceId !== 'string'
     ) {
       return this.fail(
         'INVALID_SCHEMA',
         'Skema atau identitas sumber file snapshot tidak sesuai kontrak.',
+      );
+    }
+
+    const incomingSourceId = parsed.sourceId.trim();
+    if (incomingSourceId !== this.expectedSourceId) {
+      return this.fail(
+        'SOURCE_ID_MISMATCH',
+        'Identitas sumber snapshot tidak sesuai dengan reader yang dikonfigurasi.',
       );
     }
 
@@ -398,6 +490,7 @@ export class FileSnapshotReader {
       parsed.sequence >= 0
         ? parsed.sequence
         : null;
+    const canonicalHash = stableCanonicalHash(parsed);
 
     if (this.lastAccepted) {
       if (measuredParsed.ms < this.lastAccepted.measuredAtMs) {
@@ -414,6 +507,23 @@ export class FileSnapshotReader {
         return this.fail(
           'OUT_OF_ORDER',
           'Urutan sequence snapshot mundur dan ditolak.',
+        );
+      }
+      if (
+        measuredParsed.ms === this.lastAccepted.measuredAtMs &&
+        seq === this.lastAccepted.sequence
+      ) {
+        if (canonicalHash === this.lastAccepted.canonicalHash) {
+          return {
+            ok: true,
+            snapshot: this.lastAccepted,
+            unchanged: true,
+            preservedPrevious: false,
+          };
+        }
+        return this.fail(
+          'AMBIGUOUS_PAYLOAD',
+          'Payload snapshot berbeda pada timestamp dan sequence yang sama; ditolak sebagai ambigu.',
         );
       }
     }
@@ -450,6 +560,15 @@ export class FileSnapshotReader {
       ? parsed.uploadReadinessEvidence
       : null;
     const rawStorage = isPlainObject(parsed.storage) ? parsed.storage : null;
+    const freePercent = toFiniteNonNeg(rawStorage?.freePercent);
+    const freeBytes = toFiniteNonNeg(rawStorage?.freeBytes);
+    const storage: SystemHealthStorageInput | null =
+      rawStorage && (freePercent !== null || freeBytes !== null)
+        ? { status: 'KNOWN', freePercent, freeBytes }
+        : rawStorage
+          ? { status: 'UNKNOWN', freePercent: null, freeBytes: null }
+          : null;
+
     const rawRelease = isPlainObject(parsed.release) ? parsed.release : null;
     const digestMatch =
       rawRelease?.runningDigestMatch === 'MATCH' ||
@@ -465,15 +584,18 @@ export class FileSnapshotReader {
 
     const snapshot: ParsedHostSnapshot = {
       schemaVersion: '1.0.0',
-      sourceId: parsed.sourceId.trim(),
+      sourceId: incomingSourceId,
       measuredAtUtc: measuredParsed.isoUtc,
       measuredAtMs: measuredParsed.ms,
       validUntilUtc,
       maxAgeMs,
       sequence: seq,
+      canonicalHash,
       servicesStatus: sanitizeHealthStatus(parsed.servicesStatus),
       coreServicesRunning: toFiniteNonNeg(parsed.coreServicesRunning),
+      coreServicesHealthy: toFiniteNonNeg(parsed.coreServicesHealthy),
       coreServicesTotal: toFiniteNonNeg(parsed.coreServicesTotal),
+      serviceDetails: sanitizeServiceDetails(parsed.serviceDetails),
       oneShotJobs,
       uploadReadinessEvidence: rawUpload
         ? {
@@ -492,12 +614,7 @@ export class FileSnapshotReader {
                 : null,
           }
         : null,
-      storage: rawStorage
-        ? {
-            freePercent: toFiniteNonNeg(rawStorage.freePercent),
-            freeBytes: toFiniteNonNeg(rawStorage.freeBytes),
-          }
-        : null,
+      storage,
       backup: {
         backups: backupRecords,
         evidenceComplete:
@@ -521,6 +638,7 @@ export class FileSnapshotReader {
     return {
       ok: true,
       snapshot,
+      unchanged: false,
       preservedPrevious: false,
     };
   }

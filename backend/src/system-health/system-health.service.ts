@@ -17,6 +17,7 @@ import {
   type SourceFreshnessResult,
 } from './system-health-indicators.util';
 import { PRIORITY_RANK } from './system-health-history.store';
+import { evaluateExternalProbeStatus } from './collectors/monitoring-findings.util';
 import {
   ALLOWED_JOB_STATUSES,
   isPlainObject,
@@ -265,7 +266,40 @@ export class SystemHealthService implements OnModuleInit {
     const normalized: SystemHealthSnapshot = {
       servicesStatus: sanitizeHealthStatus(obj.servicesStatus),
       coreServicesRunning: safeFiniteNumber(obj.coreServicesRunning),
+      coreServicesHealthy: safeFiniteNumber(obj.coreServicesHealthy),
       coreServicesTotal: safeFiniteNumber(obj.coreServicesTotal),
+      serviceDetails: Array.isArray(obj.serviceDetails)
+        ? obj.serviceDetails
+            .filter(isPlainObject)
+            .slice(0, 8)
+            .map((svc) => ({
+              logicalId:
+                sanitizeIdentifier(svc.logicalId, 'service', 64) ?? 'service',
+              name:
+                typeof svc.name === 'string' && svc.name.trim()
+                  ? svc.name.trim().slice(0, 40)
+                  : 'service',
+              state: (typeof svc.state === 'string'
+                ? svc.state.trim().toUpperCase()
+                : 'UNKNOWN') as NonNullable<
+                SystemHealthSnapshot['serviceDetails']
+              >[number]['state'],
+              health: (typeof svc.health === 'string'
+                ? svc.health.trim().toUpperCase()
+                : 'UNKNOWN') as NonNullable<
+                SystemHealthSnapshot['serviceDetails']
+              >[number]['health'],
+              status: sanitizeHealthStatus(svc.status),
+              exitCode: safeFiniteNumber(svc.exitCode),
+            }))
+        : [],
+      collectorErrors: Array.isArray(obj.collectorErrors)
+        ? obj.collectorErrors
+            .filter(
+              (e): e is string => typeof e === 'string' && e.trim().length > 0,
+            )
+            .slice(0, 20)
+        : [],
       maintenanceActive: obj.maintenanceActive === true,
     };
 
@@ -308,7 +342,53 @@ export class SystemHealthService implements OnModuleInit {
         ),
         probeRequestCount: safeFiniteNumber(obj.traffic.probeRequestCount),
         p95Ms: safeFiniteNumber(obj.traffic.p95Ms),
+        latencySampleCount: safeFiniteNumber(obj.traffic.latencySampleCount),
+        p95Sampled: obj.traffic.p95Sampled === true,
         maintenanceActive: obj.traffic.maintenanceActive === true,
+      };
+    }
+
+    if (isPlainObject(obj.storage)) {
+      const freePct = safeFiniteNumber(obj.storage.freePercent);
+      const freeBytes = safeFiniteNumber(obj.storage.freeBytes);
+      normalized.storage = {
+        status:
+          obj.storage.status === 'KNOWN' &&
+          (freePct !== null || freeBytes !== null)
+            ? 'KNOWN'
+            : 'UNKNOWN',
+        freePercent: freePct,
+        freeBytes,
+      };
+    }
+
+    if (isPlainObject(obj.externalProbe)) {
+      const ep = obj.externalProbe;
+      const persp =
+        ep.observerPerspective === 'EXTERNAL_INDEPENDENT' ||
+        ep.observerPerspective === 'LOCAL_SAME_HOST'
+          ? ep.observerPerspective
+          : 'UNCONFIGURED';
+      normalized.externalProbe = {
+        status: sanitizeHealthStatus(ep.status),
+        observerPerspective: persp,
+        measuredAt: ep.measuredAt as string | number | Date | null | undefined,
+        validUntil: ep.validUntil as string | number | Date | null | undefined,
+        httpStatus: safeFiniteNumber(ep.httpStatus),
+        latencyMs: safeFiniteNumber(ep.latencyMs),
+        reason:
+          typeof ep.reason === 'string' && ep.reason.trim()
+            ? sanitizeControlledText(
+                ep.reason,
+                null,
+                'Probe tidak tersedia.',
+                200,
+              )
+            : null,
+        failureCode:
+          typeof ep.failureCode === 'string' && ep.failureCode.trim()
+            ? sanitizeIdentifier(ep.failureCode, null, 64)
+            : null,
       };
     }
 
@@ -920,6 +1000,25 @@ export class SystemHealthService implements OnModuleInit {
       runbookRef?: string | null;
     }> = [];
 
+    const externalProbeResult = evaluateExternalProbeStatus(
+      snapshot?.externalProbe,
+      evaluationNowMs,
+    );
+    const collectorErrors = snapshot?.collectorErrors ?? [];
+    const hasCollectorErrors = collectorErrors.length > 0;
+
+    if (externalProbeResult.status === 'CRITICAL') {
+      extraOpenEvents.push({
+        priority: 'P1',
+        reason: externalProbeResult.reason,
+        pic: 'SRE / Network',
+        firstAction:
+          'Periksa gateway eksternal, Nginx, dan konektivitas pengguna.',
+        sinceUtc: externalProbeResult.measuredAtUtc,
+        runbookRef: 'RUNBOOK-EXT-PROBE-01',
+      });
+    }
+
     if (
       serviceCheck.releaseDigestStatus === 'WARNING' &&
       serviceCheck.releaseReason
@@ -972,14 +1071,24 @@ export class SystemHealthService implements OnModuleInit {
 
     if (
       finalOverallStatus === 'HEALTHY' &&
-      (hasHistoryDataQualityIssue || totalInvalidBackupRecords > 0)
+      (hasHistoryDataQualityIssue ||
+        totalInvalidBackupRecords > 0 ||
+        hasCollectorErrors ||
+        externalProbeResult.status === 'STALE' ||
+        (externalProbeResult.status === 'UNKNOWN' &&
+          snapshot?.externalProbe !== undefined))
     ) {
-      finalOverallStatus = 'UNKNOWN';
+      finalOverallStatus =
+        externalProbeResult.status === 'STALE' ? 'STALE' : 'UNKNOWN';
       finalPriority = 'NONE';
       finalPic = 'IT Infrastructure';
       finalReason = hasHistoryDataQualityIssue
         ? 'Penyimpanan riwayat kejadian gagal dibaca atau tidak valid.'
-        : 'Terdapat metadata backup yang tidak valid pada snapshot.';
+        : hasCollectorErrors
+          ? 'Pembacaan atau penyimpanan terbaru dari salah satu collector mengalami gangguan.'
+          : totalInvalidBackupRecords > 0
+            ? 'Terdapat metadata backup yang tidak valid pada snapshot.'
+            : externalProbeResult.reason;
       finalFirstAction = 'Periksa integritas dan ketersediaan sumber data.';
     }
 
@@ -1018,6 +1127,16 @@ export class SystemHealthService implements OnModuleInit {
         pic: backupResult.pic,
         firstAction: backupResult.firstAction,
         runbookRef: 'RUNBOOK-BKP-01',
+      };
+    } else if (externalProbeResult.status === 'CRITICAL') {
+      topImpact = {
+        priority: 'P1',
+        summary: externalProbeResult.reason,
+        sinceUtc: externalProbeResult.measuredAtUtc,
+        pic: 'SRE / Network',
+        firstAction:
+          'Periksa gateway eksternal, Nginx, dan konektivitas pengguna.',
+        runbookRef: 'RUNBOOK-EXT-PROBE-01',
       };
     } else if (p1OpenEvent) {
       topImpact = {
@@ -1101,7 +1220,8 @@ export class SystemHealthService implements OnModuleInit {
     const combinedSourceQuality =
       snapshotState !== 'OK' ||
       hasHistoryDataQualityIssue ||
-      hasBackupDataQualityIssue
+      hasBackupDataQualityIssue ||
+      hasCollectorErrors
         ? overall.dimensions.sourceQuality === 'UNKNOWN'
           ? 'UNKNOWN'
           : 'PARTIAL'
@@ -1123,6 +1243,7 @@ export class SystemHealthService implements OnModuleInit {
           historyStore: historyState,
           corruptRecordCount,
           rejectedBackupRecordCount: totalInvalidBackupRecords,
+          collectorErrors,
           missingCriticalSourceIds: overall.missingCriticalSourceIds,
           sources: evaluatedSources.map((s) => ({
             sourceId: s.sourceId,
@@ -1148,6 +1269,12 @@ export class SystemHealthService implements OnModuleInit {
               total: snapshot?.coreServicesTotal ?? 4,
               unit: 'service',
             },
+            coreServicesHealthy: {
+              value: snapshot?.coreServicesHealthy ?? null,
+              total: snapshot?.coreServicesTotal ?? 4,
+              unit: 'service',
+            },
+            serviceDetails: snapshot?.serviceDetails ?? [],
             oneShotJobs: snapshot?.oneShotJobs ?? [],
             apiLatencyP95: {
               value: trafficResult.p95Ms,
@@ -1156,6 +1283,8 @@ export class SystemHealthService implements OnModuleInit {
               label: trafficResult.label,
               businessRequestCount: trafficResult.businessRequestCount,
               probeRequestCount: trafficResult.probeRequestCount,
+              latencySampleCount: snapshot?.traffic?.latencySampleCount ?? null,
+              p95Sampled: snapshot?.traffic?.p95Sampled === true,
             },
             uploadReadinessEvidence: {
               status: serviceCheck.uploadStatus,
@@ -1177,6 +1306,12 @@ export class SystemHealthService implements OnModuleInit {
             rtoGovernance: backupResult.rtoGovernance,
             selectionWindowNote: backupResult.selectionWindowNote,
             rejectedRecordCount: totalInvalidBackupRecords,
+          },
+          externalProbe: externalProbeResult,
+          storage: snapshot?.storage ?? {
+            status: 'UNKNOWN',
+            freePercent: null,
+            freeBytes: null,
           },
           releaseIdentity: {
             activePointerSha: snapshot?.release?.activePointerSha ?? null,

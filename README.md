@@ -368,7 +368,7 @@ Dokumen khusus operator yang mengandung informasi internal server disimpan secar
 | Branch and tag protection | Enabled |
 | Golden Baseline release | Pending publication |
 | Physical recovery archive | Pending acceptance |
-| Centralized monitoring and alerting | In Review (v6.1.0 PR-1–PR-5, all flags default `false`) |
+| Centralized monitoring and alerting | In Review (v6.1.0 PR-1–PR-5 hardened, all flags default `false`) |
 | Independent offsite backup | Planned |
 | Full disaster recovery verification | Planned |
 | Continuous business improvements | Ongoing |

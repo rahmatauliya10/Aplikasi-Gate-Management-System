@@ -523,6 +523,40 @@
                 <div class="text-[11px] text-slate-700 dark:text-slate-300 space-y-0.5 tabular-nums">
                   <div>Permintaan bisnis: {{ serviceView.latency.businessRequestCountText }}</div>
                   <div>Permintaan probe (terpisah): {{ serviceView.latency.probeRequestCountText }}</div>
+                  <div v-if="serviceView.latency.sampleNote" class="text-[10px] text-slate-500 dark:text-slate-400">{{ serviceView.latency.sampleNote }}</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- External Probe & Storage Summary (Separate from Internal Services) -->
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div data-testid="sh-external-probe-card" class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                <div class="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">Akses Eksternal Independen</div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <span :class="['inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] font-bold', (summary.externalProbe?.statusMeta || getStatusMeta('UNKNOWN')).badgeClass]">
+                    <span class="material-icons text-xs">{{ (summary.externalProbe?.statusMeta || getStatusMeta('UNKNOWN')).icon }}</span>
+                    {{ (summary.externalProbe?.statusMeta || getStatusMeta('UNKNOWN')).label }}
+                  </span>
+                  <span v-if="summary.externalProbe?.httpStatus !== null && summary.externalProbe?.httpStatus !== undefined" class="text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                    HTTP {{ summary.externalProbe.httpStatus }}
+                  </span>
+                  <span v-if="summary.externalProbe?.latencyMs !== null && summary.externalProbe?.latencyMs !== undefined" class="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                    {{ summary.externalProbe.latencyMs }} ms
+                  </span>
+                </div>
+                <div class="text-[11px] text-slate-600 dark:text-slate-300">{{ summary.externalProbe?.reason || 'Titik pengamatan eksternal independen belum dikonfigurasi.' }}</div>
+                <div v-if="summary.externalProbe" class="text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                  Perspektif: {{ summary.externalProbe.observerPerspective }} · Diukur: {{ summary.externalProbe.measuredAtText }}
+                </div>
+              </div>
+
+              <div data-testid="sh-storage-card" class="p-4 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 space-y-1.5">
+                <div class="text-[10px] font-bold uppercase text-slate-500 dark:text-slate-400">Kapasitas Penyimpanan Host</div>
+                <div class="text-base font-black text-slate-900 dark:text-white tabular-nums">
+                  {{ summary.storage?.status === 'KNOWN' && summary.storage.freePercent !== null ? summary.storage.freePercent + '% kosong' : 'Belum diketahui' }}
+                </div>
+                <div class="text-[11px] text-slate-600 dark:text-slate-300">
+                  {{ summary.storage?.status === 'KNOWN' ? 'Bukti kapasitas diterima dari host collector (tanpa jalur internal).' : 'Kapasitas penyimpanan belum tersedia dari sumber collector.' }}
                 </div>
               </div>
             </div>
